@@ -94,9 +94,11 @@ jobs:
           unzip -q "$RUNNER_TEMP/kotlinc.zip" -d "$RUNNER_TEMP"
           curl -fsSLo "$RUNNER_TEMP/jna.jar" https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.18.1/jna-5.18.1.jar
           curl -fsSLo "$RUNNER_TEMP/coroutines.jar" https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar
+          set -o pipefail
           export PATH="$RUNNER_TEMP/kotlinc/bin:$PATH" JNA_JAR="$RUNNER_TEMP/jna.jar" COROUTINES_JAR="$RUNNER_TEMP/coroutines.jar"
           python3 tools/test_build.py | tee "$RUNNER_TEMP/build.log"
           grep -q "Kotlin compiled" "$RUNNER_TEMP/build.log"
+          ! grep -q "Kotlin skipped" "$RUNNER_TEMP/build.log"
   swift:
     runs-on: macos-15
     timeout-minutes: 20

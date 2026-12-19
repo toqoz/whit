@@ -227,6 +227,10 @@ CONFIG_CASES = [
     case("custom type with imports",
          '[bindings.kotlin.custom_types.BigInteger]\nimports = ["java.math.BigInteger"]\n'
          'lift = "java.math.BigInteger({})"\nlower = "{}.toString()"\n'),
+    case("renamed custom type with imports",
+         '[bindings.kotlin.rename]\nBigInteger = "BigDecimal"\n'
+         '[bindings.kotlin.custom_types.BigDecimal]\nimports = ["java.math.BigDecimal"]\n'
+         'lift = "java.math.BigDecimal({})"\nlower = "{}.toPlainString()"\n'),
     case("renamed application type",
          '[bindings.kotlin.rename]\nFailure = "Problem"\n[bindings.swift.rename]\nFailure = "Problem"\n'),
     case("excluded constructor", '[bindings.kotlin]\nexclude = ["WhitTrace.new"]\n',
@@ -237,6 +241,12 @@ CONFIG_CASES = [
          failure='rename "SearchSnapshot.revision" = "rev" changes SearchSnapshot.revision'),
     case("renamed label", '[bindings.swift.rename]\n"SearchStore.observe.key" = "query"\n',
          failure="SearchStore.observe"),
+    case("swapped methods",
+         '[bindings.swift.rename]\n"SearchStore.refresh" = "discard"\n"SearchStore.discard" = "refresh"\n',
+         failure='rename "SearchStore.refresh" = "discard" changes SearchStore.refresh'),
+    case("swapped variants",
+         '[bindings.kotlin.rename]\n"SearchPayload.Missing" = "Unchanged"\n"SearchPayload.Unchanged" = "Missing"\n',
+         failure="changes SearchPayload.Missing"),
     case("unknown setting", "[bindings.swift]\nfuture_option = true\n",
          failure="[bindings.swift] future_option is not a UniFFI 0.33 setting"),
     case("unknown setting without query", "[bindings.swift]\nfuture_option = true\n",

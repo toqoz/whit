@@ -229,7 +229,11 @@ pub(crate) struct View {
     sections: HashMap<String, Section>,
     namespaces: HashMap<String, String>,
     renames: HashMap<String, toml::Table>,
+    /// Each crate's interface as compiled, after exclusions, and after
+    /// exclusions and renames. Renames keep every list in order, so the
+    /// last two match item by item.
     original: HashMap<String, ComponentInterface>,
+    excluded: HashMap<String, ComponentInterface>,
     changed: HashMap<String, ComponentInterface>,
 }
 
@@ -255,13 +259,16 @@ impl View {
             .map(|(k, s)| (k.clone(), s.rename.clone()))
             .collect();
         let mut original = HashMap::new();
+        let mut excluded = HashMap::new();
         let mut changed = HashMap::new();
         for (name, group) in groups {
             let ci = interface(group)?;
-            let mut after = ci.clone();
-            apply_exclusions(&mut after, &sections[name].exclude);
+            let mut kept = ci.clone();
+            apply_exclusions(&mut kept, &sections[name].exclude);
+            let mut after = kept.clone();
             rename(&mut after, &renames);
             original.insert(name.clone(), ci);
+            excluded.insert(name.clone(), kept);
             changed.insert(name.clone(), after);
         }
         Ok(Self {
@@ -274,6 +281,7 @@ impl View {
             sections,
             renames,
             original,
+            excluded,
             changed,
         })
     }
@@ -347,6 +355,7 @@ impl View {
             namespaces: HashMap::new(),
             renames: HashMap::new(),
             original: HashMap::new(),
+            excluded: HashMap::new(),
             changed: HashMap::new(),
         }
     }
@@ -363,7 +372,7 @@ impl View {
                     for import in self
                         .section(krate)
                         .custom_imports
-                        .get(name)
+                        .get(self.renamed(krate, name))
                         .into_iter()
                         .flatten()
                     {
@@ -398,62 +407,27 @@ impl View {
         found
     }
 
+    /// Whether the item still reaches the same Rust member under the same
+    /// name. A name that now belongs to another member, as when two
+    /// methods swap names, does not count.
     fn survives(&self, item: &Use) -> bool {
-        let (Some(before), Some(after)) = (
-            self.original.get(&item.crate_name),
-            self.changed.get(&item.crate_name),
-        ) else {
+        let krate = &item.crate_name;
+        let (Some(kept), Some(after)) = (self.excluded.get(krate), self.changed.get(krate)) else {
             return true;
         };
-        // Look members up under the type's new name: renaming a type the
-        // file never spells is harmless, and a spelled one is a Name use.
-        let name = self.renamed(&item.crate_name, &item.type_name);
-        let labels = self.language == Language::Swift && !self.omit_labels();
-        let args = |a: Vec<&uniffi_bindgen::interface::Argument>| {
-            a.iter().map(|a| a.name().to_owned()).collect::<Vec<_>>()
-        };
-        match &item.member {
-            Member::Name => defines(after, &item.type_name) || !defines(before, &item.type_name),
-            Member::Call(method, want) => {
-                let calls = |ci: &ComponentInterface| -> Option<Vec<Vec<String>>> {
-                    if let Some(o) = ci.get_object_definition(name) {
-                        let mut found: Vec<_> = o
-                            .methods()
-                            .into_iter()
-                            .filter(|m| m.name() == method)
-                            .map(|m| args(m.arguments()))
-                            .collect();
-                        found.extend(
-                            o.constructors()
-                                .into_iter()
-                                .filter(|c| c.name() == method)
-                                .map(|c| args(c.arguments())),
-                        );
-                        Some(found)
-                    } else {
-                        ci.get_callback_interface_definition(name).map(|c| {
-                            c.methods()
-                                .into_iter()
-                                .filter(|m| m.name() == method)
-                                .map(|m| args(m.arguments()))
-                                .collect()
-                        })
-                    }
-                };
-                calls(after).is_some_and(|after| after.iter().any(|a| !labels || a == want))
-            }
-            Member::Field(field) => after
-                .get_record_definition(name)
-                .is_some_and(|r| r.fields().iter().any(|f| f.name() == field)),
-            Member::Variant(variant, fields) => after.get_enum_definition(name).is_some_and(|e| {
-                e.variants().iter().any(|v| {
-                    v.name() == variant
-                        && fields
-                            .iter()
-                            .all(|f| v.fields().iter().any(|x| x.name() == f))
-                })
-            }),
+        let name = &item.type_name;
+        if let Member::Name = item.member {
+            // The type is spelled by name, so it must keep that name, and
+            // no other type may take it.
+            let taken = self.renames.get(crate_of(krate)).is_some_and(|t| {
+                t.iter()
+                    .any(|(k, v)| !k.contains('.') && k != name && v.as_str() == Some(name))
+            });
+            return defines(kept, name) && self.renamed(krate, name) == name && !taken;
         }
+        let labels = self.language == Language::Swift && !self.omit_labels();
+        let renamed = self.renamed(krate, name);
+        same_member(kept, after, name, renamed, &item.member, labels)
     }
 
     fn explain(&self, item: &Use, file: &str) -> String {
@@ -463,6 +437,21 @@ impl View {
         // Settings whose key names this item, its type or one argument.
         let hits = |key: &str| {
             key == item.type_name || key == path || key.starts_with(&format!("{path}."))
+        };
+        // Renames that give another member of the same type, or another
+        // type, this item's name.
+        let own = match &item.member {
+            Member::Name => item.type_name.as_str(),
+            Member::Call(n, _) | Member::Field(n) | Member::Variant(n, _) => n.as_str(),
+        };
+        let takes = |key: &str, value: &toml::Value| {
+            let sibling = match item.member {
+                Member::Name => !key.contains('.'),
+                _ => key
+                    .strip_prefix(&format!("{}.", item.type_name))
+                    .is_some_and(|m| !m.contains('.')),
+            };
+            sibling && value.as_str() == Some(own)
         };
         let mut causes: Vec<String> = section
             .exclude
@@ -474,7 +463,7 @@ impl View {
             causes.extend(
                 table
                     .iter()
-                    .filter(|(k, _)| hits(k))
+                    .filter(|(k, v)| hits(k) || takes(k, v))
                     .map(|(k, v)| format!("rename \"{k}\" = {v}")),
             );
         }
@@ -488,7 +477,7 @@ impl View {
             Member::Variant(..) => "matches",
         };
         format!(
-            "{}: [bindings.{name}] {} changes {path}, which Whit's {file} {what}. Remove that entry, or the generated {file} will not compile",
+            "{}: [bindings.{name}] {} changes {path}, which Whit's {file} {what}. Remove that entry, or {file} will fail to compile or reach a different Rust member",
             section.path,
             causes.join(" and ")
         )
@@ -497,6 +486,91 @@ impl View {
 
 fn crate_of(module_path: &str) -> &str {
     module_path.split("::").next().unwrap_or(module_path)
+}
+
+/// Find `want` in `before` and check that the item at the same place in
+/// `after` has that name and no other item does.
+fn same<T>(before: &[T], after: &[T], name: impl Fn(&T) -> &str, want: &str) -> Option<usize> {
+    let i = before.iter().position(|x| name(x) == want)?;
+    let unique = after.iter().filter(|x| name(x) == want).count() == 1;
+    (after.len() == before.len() && name(&after[i]) == want && unique).then_some(i)
+}
+
+/// Whether a member of type `name` in `before` is the member with the same
+/// name in `after`, where the type is called `renamed`.
+fn same_member(
+    before: &ComponentInterface,
+    after: &ComponentInterface,
+    name: &str,
+    renamed: &str,
+    member: &Member,
+    labels: bool,
+) -> bool {
+    use uniffi_bindgen::interface::{Argument, Method};
+    fn args(a: Vec<&Argument>) -> Vec<String> {
+        a.iter().map(|a| a.name().to_owned()).collect()
+    }
+    /// Methods, and constructors as [name, labels..].
+    fn methods<'a>(
+        ci: &'a ComponentInterface,
+        ty: &str,
+    ) -> Option<(Vec<&'a Method>, Vec<Vec<String>>)> {
+        if let Some(o) = ci.get_object_definition(ty) {
+            let constructors = o
+                .constructors()
+                .iter()
+                .map(|c| {
+                    std::iter::once(c.name().to_owned())
+                        .chain(args(c.arguments()))
+                        .collect()
+                })
+                .collect();
+            Some((o.methods(), constructors))
+        } else {
+            ci.get_callback_interface_definition(ty)
+                .map(|c| (c.methods(), Vec::new()))
+        }
+    }
+    match member {
+        Member::Name => defines(after, renamed),
+        Member::Call(method, want) => {
+            let (Some((m0, c0)), Some((m1, c1))) = (methods(before, name), methods(after, renamed))
+            else {
+                return false;
+            };
+            if let Some(i) = same(&m0, &m1, |m| m.name(), method) {
+                return !labels || args(m1[i].arguments()) == *want;
+            }
+            // Constructors, as [name, labels..].
+            same(&c0, &c1, |c| c[0].as_str(), method)
+                .is_some_and(|i| !labels || c1[i][1..] == want[..])
+        }
+        Member::Field(field) => {
+            match (
+                before.get_record_definition(name),
+                after.get_record_definition(renamed),
+            ) {
+                (Some(r0), Some(r1)) => {
+                    same(r0.fields(), r1.fields(), |f| f.name(), field).is_some()
+                }
+                _ => false,
+            }
+        }
+        Member::Variant(variant, fields) => {
+            let (Some(e0), Some(e1)) = (
+                before.get_enum_definition(name),
+                after.get_enum_definition(renamed),
+            ) else {
+                return false;
+            };
+            same(e0.variants(), e1.variants(), |v| v.name(), variant).is_some_and(|i| {
+                let (v0, v1) = (&e0.variants()[i], &e1.variants()[i]);
+                fields
+                    .iter()
+                    .all(|f| same(v0.fields(), v1.fields(), |x| x.name(), f).is_some())
+            })
+        }
+    }
 }
 
 fn defines(ci: &ComponentInterface, name: &str) -> bool {
@@ -548,16 +622,8 @@ pub(crate) fn ensure_present(view: &View, uses: &[Use]) -> Result<()> {
         let Some(ci) = view.original.get(&item.crate_name) else {
             continue;
         };
-        let probe = View {
-            language: Language::Swift,
-            component: item.crate_name.clone(),
-            sections: HashMap::new(),
-            namespaces: HashMap::new(),
-            renames: HashMap::new(),
-            original: HashMap::from([(item.crate_name.clone(), ci.clone())]),
-            changed: HashMap::from([(item.crate_name.clone(), ci.clone())]),
-        };
-        if !probe.survives(item) {
+        let name = &item.type_name;
+        if !same_member(ci, ci, name, name, &item.member, true) {
             bail!("Whit expected {} in the component's API", item.path());
         }
     }
