@@ -5,6 +5,7 @@ use cargo_metadata::{Message, MetadataCommand, PackageId};
 use std::{
     collections::HashMap,
     env, fs,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -203,7 +204,6 @@ path = "lib.rs"
         r#"//! Capture the environment Cargo provides to build scripts.
 fn main() {
     std::fs::write("flags", std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap()).unwrap();
-    std::fs::write("home", std::env::var("CARGO_HOME").unwrap()).unwrap();
 }"#,
     )?;
     let status = check
@@ -222,19 +222,42 @@ fn main() {
         .ancestors()
         .find(|dir| dir.join(".git").exists() || dir.join("vendor/whit/Cargo.toml").is_file())
         .unwrap_or(workspace);
-    let registry = Utf8PathBuf::from(fs::read_to_string(root.join("home"))?).join("registry/src");
-    ensure!(
-        !checkout.as_str().contains('\x1f') && !registry.as_str().contains('\x1f'),
-        "source path cannot be represented in CARGO_ENCODED_RUSTFLAGS"
-    );
+    // CARGO_HOME is an optional input to Cargo. A relative value uses the
+    // component's working directory, not the temporary build script's.
+    let cwd = check
+        .get_current_dir()
+        .context("locating the component directory")?;
+    let home = match env::var_os("CARGO_HOME").filter(|p| !p.is_empty()) {
+        Some(path) => cwd.join(path),
+        None => env::home_dir()
+            .context("locating the Cargo home")?
+            .join(".cargo"),
+    };
+    let mut flags = vec![remap(checkout.as_std_path(), "/workspace")?];
+    for (cache, dest) in [("registry/src", "/registry"), ("git/checkouts", "/git")] {
+        let path = home.join(cache);
+        flags.push(remap(&path, dest)?);
+        // Git checkouts can retain the alias while path dependencies use
+        // the resolved path. A clean build may not have a cache yet.
+        if let Ok(real) = path.canonicalize()
+            && real != path
+        {
+            flags.push(remap(&real, dest)?);
+        }
+    }
     // The last matching mapping wins. Preserve explicit user remaps.
-    let mut flags = format!(
-        "--remap-path-prefix={checkout}=/workspace\x1f--remap-path-prefix={registry}=/registry"
-    );
     let previous = fs::read_to_string(root.join("flags"))?;
     if !previous.is_empty() {
-        flags.push('\x1f');
-        flags.push_str(&previous);
+        flags.push(previous);
     }
-    Ok(flags)
+    Ok(flags.join("\x1f"))
+}
+
+fn remap(source: &Path, destination: &str) -> Result<String> {
+    let path = source.to_str().context("non-UTF-8 source path")?;
+    ensure!(
+        !path.contains('\x1f'),
+        "source path cannot be represented in CARGO_ENCODED_RUSTFLAGS"
+    );
+    Ok(format!("--remap-path-prefix={path}={destination}"))
 }
