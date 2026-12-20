@@ -1,0 +1,22 @@
+name: Story latency
+on:
+  push:
+    branches: [codex/ios-story-latency]
+    paths:
+      - 'experiments/ios-device/**'
+      - '.github/workflows/ios-latency.yml'
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build dependencies for the browser input stream
+        working-directory: experiments/ios-device/bridge
+        run: |
+          cargo test
+          cat Cargo.lock
