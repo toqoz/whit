@@ -71,7 +71,6 @@ struct State {
     driver: Driver,
     paused: bool,
     stopped: bool,
-    retry_sync: bool,
     // A manual refresh waits for the next sync, never for an already
     // running one. Releasing the senders wakes all callers together.
     waiters: Vec<mpsc::Sender<()>>,
@@ -136,7 +135,6 @@ impl Engine {
                     driver,
                     paused: options.start_paused,
                     stopped: false,
-                    retry_sync: false,
                     waiters: Vec::new(),
                 }),
                 changed: Condvar::new(),
@@ -185,7 +183,8 @@ impl Handle {
         self.0.send(Event::Scheduled);
     }
 
-    /// Push, pull once, then push anything scheduled meanwhile.
+    /// Push, pull once, then push anything scheduled meanwhile. An explicit
+    /// refresh gets one attempt even during an outage backoff.
     pub fn refresh(&self) {
         self.0.send(Event::Refresh);
     }
@@ -226,26 +225,13 @@ impl Worker {
     /// attempt has published its result. Requests before that job starts
     /// share the same completion. A request during a job targets the next.
     ///
-    /// If paused, stopped, blocked by credentials or an outage, or called
-    /// on the worker itself, record the request without waiting for recovery.
+    /// The explicit attempt bypasses an outage deadline once. If paused,
+    /// stopped, blocked by credentials, or called on the worker itself,
+    /// record the request without waiting for recovery.
     /// Observe the actual outcome through [`Handler::finished`].
     pub fn refresh_and_wait(&self) {
-        self.request_and_wait(false);
-    }
-
-    /// Request a sync with job, outage and delivery backoffs reset for
-    /// its first attempt. A retry during a job applies to the next sync,
-    /// including any failures still to be recorded by the current job.
-    /// Like [`Self::refresh_and_wait`], this respects pauses, shutdown and
-    /// authorization blocks and never waits on the worker itself.
-    pub fn retry_sync_and_wait(&self) {
-        self.request_and_wait(true);
-    }
-
-    fn request_and_wait(&self, retry: bool) {
         let (tx, rx) = mpsc::channel();
         let mut state = self.shared.lock();
-        state.retry_sync |= retry;
         state
             .driver
             .on_event(Event::Refresh, self.shared.options.clock.now());
@@ -380,12 +366,6 @@ fn work(shared: &Shared, handler: &mut impl Handler) {
             continue;
         }
         let now = shared.options.clock.now();
-        // The preceding job has now recorded all failures. Clear backoffs
-        // only when the requested sync can actually start.
-        let retry = !state.driver.is_unauthorized() && std::mem::take(&mut state.retry_sync);
-        if retry {
-            state.driver.on_event(Event::Resumed, now);
-        }
         let (job, kind) = match state.driver.poll(now) {
             Next::Push(job) => (job, JobKind::Push),
             Next::Sync(job) => (job, JobKind::Sync),
@@ -406,11 +386,8 @@ fn work(shared: &Shared, handler: &mut impl Handler) {
             }
         };
         let waiters = std::mem::take(&mut state.waiters);
-        debug_assert!(kind == JobKind::Sync || (!retry && waiters.is_empty()));
+        debug_assert!(waiters.is_empty() || kind == JobKind::Sync);
         drop(state);
-        if retry {
-            shared.runner.retry_now();
-        }
         let (report, batch) = catch_unwind(AssertUnwindSafe(|| {
             handler.started(kind);
             run_job(shared, kind, handler)
@@ -568,10 +545,10 @@ mod tests {
         );
         assert_eq!(started.recv_timeout(LONG).unwrap(), JobKind::Sync);
         let (done, returned) = mpsc::channel();
-        for request in [Worker::refresh_and_wait, Worker::retry_sync_and_wait] {
+        for _ in 0..2 {
             let (worker, done) = (worker.clone(), done.clone());
             std::thread::spawn(move || {
-                request(&worker);
+                worker.refresh_and_wait();
                 done.send(()).unwrap();
             });
         }
@@ -589,38 +566,59 @@ mod tests {
     }
 
     #[test]
-    fn a_blocked_refresh_does_not_wait_for_recovery() {
-        for failure in [Failure::Unauthorized, Failure::Outage] {
-            let (began, started) = mpsc::channel();
-            let (release, gate) = mpsc::channel();
-            let now = std::time::Instant::now();
-            let engine = Engine::new(Options {
-                clock: Arc::new(move || now),
-                ..Options::default()
-            });
-            let worker = engine
+    fn an_explicit_refresh_during_an_outage_waits_for_one_attempt() {
+        let (began, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let now = std::time::Instant::now();
+        let engine = Engine::new(Options {
+            clock: Arc::new(move || now),
+            ..Options::default()
+        });
+        let worker = Arc::new(
+            engine
                 .spawn(WaitTest {
                     began,
                     release: gate,
-                    result: Err(failure),
+                    result: Err(Failure::Outage),
                 })
-                .unwrap();
-            started.recv_timeout(LONG).unwrap();
-            release.send(()).unwrap();
-            let (done, returned) = mpsc::channel();
-            std::thread::spawn(move || {
-                worker.refresh_and_wait();
-                if failure == Failure::Unauthorized {
-                    worker.retry_sync_and_wait();
-                    assert!(worker.is_unauthorized());
-                }
-                worker.pause();
-                worker.refresh_and_wait();
-                worker.retry_sync_and_wait();
-                assert!(worker.shared.lock().paused);
-                done.send(()).unwrap();
-            });
-            returned.recv_timeout(LONG).unwrap();
-        }
+                .unwrap(),
+        );
+        started.recv_timeout(LONG).unwrap();
+        release.send(()).unwrap();
+        let (done, returned) = mpsc::channel();
+        let other = worker.clone();
+        std::thread::spawn(move || {
+            other.refresh_and_wait();
+            done.send(()).unwrap();
+        });
+        assert_eq!(started.recv_timeout(LONG).unwrap(), JobKind::Sync);
+        assert!(returned.try_recv().is_err());
+        release.send(()).unwrap();
+        returned.recv_timeout(LONG).unwrap();
+        // The clock never advanced. No automatic retry may bypass the deadline.
+        assert!(started.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_blocked_refresh_does_not_wait_for_recovery() {
+        let (began, started) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let worker = Engine::default()
+            .spawn(WaitTest {
+                began,
+                release: gate,
+                result: Err(Failure::Unauthorized),
+            })
+            .unwrap();
+        started.recv_timeout(LONG).unwrap();
+        release.send(()).unwrap();
+        let (done, returned) = mpsc::channel();
+        std::thread::spawn(move || {
+            worker.refresh_and_wait();
+            worker.pause();
+            worker.refresh_and_wait();
+            done.send(()).unwrap();
+        });
+        returned.recv_timeout(LONG).unwrap();
     }
 }

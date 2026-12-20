@@ -244,18 +244,13 @@ batch after the driver records the result, including errors. A deferred
 pull reports `pulled == false` and waits for another refresh.
 
 Refreshes received before a job starts share that sync. Refreshes during
-it request one follow-up sync. Call either method off the UI thread.
-
-- `worker.refresh_and_wait()` respects outage and delivery backoffs. It
-  returns without waiting for an outage to clear.
-- `worker.retry_sync_and_wait()` lets a user explicitly retry now. The next
-  sync resets job, outage and delivery backoffs once, including failures
-  recorded by a job still running at the time of the request. The transport
-  remains responsible for any server-imposed rate limits.
-
-Both wait through the applicable `finished` hook, including a failed attempt.
-Neither waits for a pause or credential block to clear. Subsequent retries
-have their own start and finish.
+it request one follow-up sync. For a pull-to-refresh control, call
+`worker.refresh_and_wait()` off the UI thread. It waits through the
+applicable `finished` hook, including a failed attempt. It returns
+without waiting for a pause or credential block to clear. An explicit refresh
+bypasses an outage deadline for one attempt; if that attempt fails again,
+automatic retries still honor the exponential backoff.
+Subsequent retries have their own start and finish.
 
 Return a `Failure` from a step to end the job early. The engine records
 which phase failed, so a failed pull does not hold back pushes: a
@@ -301,7 +296,7 @@ progress can be tested with a simulated clock, as in
 | `Scheduled` | Push now. A push already running is followed by another. |
 | `Wake` | Same as `Scheduled`, for writes from another process. Call it from the platform's own notification. Whit does not poll. |
 | `Resumed` | Launch, foreground or regained connectivity. Push now and clear job and outage backoffs. Also call `Runner::retry_now`. |
-| `Refresh` | Push, pull once, then push anything scheduled meanwhile. |
+| `Refresh` | Push, pull once, then push anything scheduled meanwhile. Bypass an outage deadline for this explicit attempt without resetting the failure count. |
 | `Completed(job, report)` | Ends that job. Reports for any other job are ignored. |
 | `Authorized` | New credentials. Resumes after `Failure::Unauthorized`. |
 
