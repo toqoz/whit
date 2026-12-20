@@ -1,0 +1,107 @@
+"""Connect a single disposable AVD to the catalog over an ADB forward."""
+import csv
+import json
+import os
+from pathlib import Path
+import secrets
+import signal
+import subprocess as sp
+import sys
+import time
+
+PKG = 'dev.whit.stories'
+OUT = Path(os.environ['WHIT_OUT'])
+SERIAL = os.environ['WHIT_SERIAL']
+
+
+def adb(*args, timeout=20):
+    return sp.check_output(['adb', '-s', SERIAL, *args], timeout=timeout)
+
+
+def guest(name):
+    return adb('exec-out', 'run-as', PKG, 'cat', 'files/' + name).decode().strip()
+
+
+def verify():
+    trace = json.loads((OUT/'browser.json').read_text())
+    contacts = list(csv.reader(guest('contacts.csv').splitlines()))
+    events = trace['inputs']
+    assert len(contacts) == len(events), (len(contacts), len(events))
+    for (serial, phase, x, y, _, generation), event in zip(contacts, events):
+        assert int(serial) == event['id'] and phase == 'BME'[event['phase']], (serial, phase, event)
+        assert generation == '0'
+        assert abs(float(x)-event['x']) * 960 < 1.1 and abs(float(y)-event['y']) * 576 < 1.1, (x, y, event)
+    print('Matched', len(events), 'browser contacts with Compose', flush=True)
+
+
+def idle():
+    def sample():
+        # Linux CI. Sum the owned emulator process group only.
+        ticks = pages = 0
+        for path in Path('/proc').glob('[0-9]*/stat'):
+            try:
+                fields = path.read_text().rsplit(')', 1)[1].split()
+                if fields[2] == os.environ['WHIT_EMULATOR_PID']:
+                    ticks += int(fields[11]) + int(fields[12])
+                    pages += int(fields[21])
+            except (OSError, ValueError):
+                pass
+        return time.monotonic(), ticks / os.sysconf('SC_CLK_TCK'), pages * os.sysconf('SC_PAGE_SIZE') / 2**20
+    start, cpu, _ = sample()
+    time.sleep(8)
+    end, used, rss = sample()
+    report = dict(seconds=end-start, cpuPct=100*(used-cpu)/(end-start), rssMiB=rss)
+    print('Idle', report, flush=True)
+    (OUT/'idle.json').write_text(json.dumps(report, indent=2)+'\n')
+
+
+def main(tmp):
+    token = secrets.token_hex(16)
+    adb('install', '-t', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
+    port = bridge = None
+    try:
+        adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token, timeout=60)
+        for _ in range(80):
+            bounds = guest('bounds')
+            if bounds.split()[2:] == ['960', '576']:
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError('No 960x576 Compose view: ' + bounds)
+        print('Compose bounds', bounds, flush=True)
+        (OUT/'bounds').write_text(bounds+'\n')
+        port = int(adb('forward', 'tcp:0', 'localabstract:whit_'+token))
+        bridge = sp.Popen([tmp/'target/release/whit-ios-probe', '--android', str(port)],
+                          env=dict(os.environ, WHIT_SOCKET_TOKEN=token), stdout=sp.PIPE, text=True)
+        url = bridge.stdout.readline().strip()
+        if not url.startswith('http://127.0.0.1:'):
+            raise RuntimeError('No catalog endpoint')
+        (tmp/'url').write_text(url)
+        if os.environ.get('TEST_BROWSER') == '1':
+            sp.run(['node', '../ios-device/browser-test.mjs', tmp, OUT], timeout=180, check=True)
+            verify()
+            if sys.platform == 'linux':
+                idle()
+            (OUT/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))
+        else:
+            print(url, flush=True)
+            sys.exit(bridge.wait())
+    except Exception:
+        log = adb('logcat', '-d', '-s', 'AndroidRuntime:E', 'WhitStory:E').decode(errors='replace')
+        print(log.replace(token, '<session>')[-3000:], file=sys.stderr)
+        raise
+    finally:
+        if bridge is not None:
+            bridge.terminate()
+            bridge.wait(timeout=4)
+        if port is not None:
+            adb('forward', '--remove', 'tcp:'+str(port))
+        (OUT/'contacts.csv').write_text(guest('contacts.csv')+'\n')
+
+
+if __name__ == '__main__':
+    def stop(signum, _frame):
+        raise SystemExit(128+signum)
+
+    signal.signal(signal.SIGTERM, stop)
+    main(Path(sys.argv[1]).resolve())

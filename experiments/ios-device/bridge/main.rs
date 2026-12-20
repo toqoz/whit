@@ -161,6 +161,7 @@ struct Session {
     input: mpsc::Sender<Input>,
     history: History,
     baseline: bool,
+    android: bool,
 }
 
 impl Session {
@@ -195,6 +196,9 @@ impl Session {
                 }
                 received = socket.next() => match received {
                     Some(Ok(Message::Text(line))) if line.as_str() == "ack" && pending => pending = false,
+                    Some(Ok(Message::Text(line))) if self.android && line.as_str() == "reset" => {
+                        if down.is_none() && self.input.try_send((3, 0., 0., 0)).is_err() { break; }
+                    }
                     Some(Ok(Message::Text(line))) => {
                         let Some(event) = touch(line.as_str()) else { break; };
                         if !self.submit(event) { break; }
@@ -224,7 +228,15 @@ impl Session {
             (&Method::GET, "") => reply(
                 200,
                 "text/html; charset=utf-8",
-                include_bytes!("../index.html").as_slice(),
+                if self.android {
+                    include_str!("../index.html")
+                        .replace("iOS Simulator", "Android Emulator")
+                        .replace("UIKit", "Jetpack Compose")
+                        .replace("iOS preview", "Android preview")
+                        .replace(r#"<button type="button" id="size""#, r#"<button id="reset">Reset</button><button type="button" id="size""#)
+                } else {
+                    include_str!("../index.html").to_owned()
+                },
             ),
             (&Method::GET, "app.js") => reply(
                 200,
@@ -331,13 +343,28 @@ async fn run() -> io::Result<()> {
     let server = TcpListener::bind("127.0.0.1:0").await?;
     let host = server.local_addr()?.to_string();
     let prefix = format!("/{:032x}/", u128::from_ne_bytes(key));
-    let mut helper = Command::new(args.next().expect("macOS host executable"))
-        .args(args)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut pixels = helper.stdout.take().unwrap();
-    let mut controls = helper.stdin.take().unwrap();
+    let endpoint = args.next().expect("host executable or --android");
+    let android = endpoint == "--android";
+    let mut helper = None;
+    let (mut pixels, mut controls): (Box<dyn Read + Send>, Box<dyn Write + Send>);
+    if android {
+        let port: u16 = args.next().unwrap().to_str().unwrap().parse().unwrap();
+        let token = env::var("WHIT_SOCKET_TOKEN").expect("ADB session");
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+        stream.set_nodelay(true)?;
+        writeln!(stream, "{token}")?;
+        pixels = Box::new(stream.try_clone()?);
+        controls = Box::new(stream);
+    } else {
+        let mut child = Command::new(endpoint)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()?;
+        pixels = Box::new(child.stdout.take().unwrap());
+        controls = Box::new(child.stdin.take().unwrap());
+        helper = Some(child);
+    }
     let (publish, frames) = watch::channel(Frame::default());
     let history: History = Arc::new(Mutex::new([(0, 0.); 256]));
     let timestamps = Arc::clone(&history);
@@ -361,13 +388,19 @@ async fn run() -> io::Result<()> {
                 }
             }
         }
-        let _ = helper.kill();
-        let _ = helper.wait();
+        if let Some(mut child) = helper {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
         std::process::exit(1);
     });
     std::thread::spawn(move || {
         while let Some((phase, x, y, id)) = events.blocking_recv() {
-            let line = format!("{phase} {x} {y} {id}\n");
+            let line = if android && phase == 3 {
+                "reset\n".to_owned()
+            } else {
+                format!("{phase} {x} {y} {id}\n")
+            };
             if controls.write_all(line.as_bytes()).is_err() {
                 break;
             }
@@ -381,6 +414,7 @@ async fn run() -> io::Result<()> {
         frames,
         input,
         history,
+        android,
         baseline: env::var("WHIT_BASELINE").as_deref() == Ok("1"),
     });
     loop {

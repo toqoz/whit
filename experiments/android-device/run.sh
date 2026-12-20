@@ -1,0 +1,15 @@
+#!/bin/bash
+set -euo pipefail
+out=${1:-"$PWD/android-observations"}
+mkdir -p "$out"
+out=$(cd "$out" && pwd)
+cd "$(dirname "$0")"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+gradle :app:assembleDebug --no-daemon
+export CARGO_TARGET_DIR="$tmp/target"
+cargo build --locked --release --manifest-path ../ios-device/bridge/Cargo.toml
+if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
+    npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+fi
+python3 emulator.py "$out" -- python3 launch.py "$tmp"

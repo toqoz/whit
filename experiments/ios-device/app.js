@@ -181,6 +181,12 @@
   }
   for (const type of ['pagehide', 'blur']) window.addEventListener(type, () => end());
   document.addEventListener('visibilitychange', () => { if (document.hidden) end(); });
+  el('reset')?.addEventListener('click', () => {
+    if (active !== null || !transmit) return;
+    transmit('reset');
+    el('xy').textContent = '—';
+    el('phase').textContent = 'Ready';
+  });
   size.addEventListener('click', () => {
     end();
     size.setAttribute('aria-pressed', String(size.getAttribute('aria-pressed') !== 'true'));
