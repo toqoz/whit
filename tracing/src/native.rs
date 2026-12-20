@@ -5,6 +5,9 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use tracing::{Instrument, Level, Span, instrument::Instrumented};
 use tracing_subscriber::filter::Targets;
 
+mod panic;
+pub use panic::{PanicOptions, PanicReporter};
+
 fn label(name: &str) -> &str {
     if !name.is_empty()
         && name.len() <= 80
