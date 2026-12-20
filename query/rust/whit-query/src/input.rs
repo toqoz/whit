@@ -2,7 +2,7 @@
 //! chooses the deadlines and does I/O outside its lock. There is no timer here.
 use std::{
     sync::{Arc, Mutex, MutexGuard},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 /// Identifies an edit within one [Autosave]. A later write can cover several edits.
@@ -26,6 +26,9 @@ struct Progress {
     settled: u64,
     writing: bool,
     deadline: Option<Instant>,
+    max_wait: Option<Duration>,
+    // Fixed by the first edit not included in a snapshot.
+    limit: Option<Instant>,
     failures: u32,
 }
 
@@ -76,17 +79,34 @@ impl Drop for Save {
 }
 
 impl Autosave {
+    /// Bound the debounce window from the first edit since a write started
+    /// or the buffer was replaced. [Self::default] has no bound.
+    ///
+    /// This limits the requested wake time. A previous write or command may
+    /// still delay the next save. Retries have their own deadlines.
+    pub fn with_max_wait(max_wait: Duration) -> Self {
+        Self(Arc::new(Mutex::new(Progress {
+            max_wait: Some(max_wait),
+            ..Progress::default()
+        })))
+    }
+
     fn progress(&self) -> MutexGuard<'_, Progress> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Debounce from this edit. Once a write is due, further typing cannot
-    /// postpone it. Use a zero delay for changes that must wake a sleeping writer.
-    pub fn edit(&mut self, now: Instant, delay: std::time::Duration) -> Revision {
+    /// postpone it. A new edit supersedes a future retry without clearing the
+    /// failure count. Use a zero delay to wake a sleeping writer immediately.
+    pub fn edit(&mut self, now: Instant, delay: Duration) -> Revision {
         let mut p = self.progress();
         p.revision += 1;
         if p.deadline.is_none_or(|due| due > now) {
-            p.deadline = Some(now.checked_add(delay).unwrap_or(now));
+            if p.limit.is_none() {
+                p.limit = p.max_wait.and_then(|wait| now.checked_add(wait));
+            }
+            let due = now.checked_add(delay).unwrap_or(now);
+            p.deadline = Some(p.limit.map_or(due, |limit| due.min(limit)));
         }
         Revision(p.revision)
     }
@@ -134,6 +154,7 @@ impl Autosave {
         }
         p.writing = true;
         p.deadline = None;
+        p.limit = None;
         Some(Save {
             progress: self.0.clone(),
             revision: p.revision,
@@ -147,6 +168,7 @@ impl Autosave {
         let mut p = self.progress();
         p.settled = p.revision;
         p.deadline = None;
+        p.limit = None;
         p.failures = 0;
     }
 }
@@ -154,9 +176,78 @@ impl Autosave {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     const TICK: Duration = Duration::from_millis(400);
+    const LIMIT: Duration = Duration::from_secs(2);
+
+    #[test]
+    fn five_minutes_of_typing_with_and_without_pauses() {
+        for interval in [300, 390, 410] {
+            let mut input = Autosave::with_max_wait(LIMIT);
+            let mut unbounded = Autosave::default();
+            let t = Instant::now();
+            let mut first = t;
+            let mut writes = 0;
+            for ms in (0..300_000).step_by(interval) {
+                let now = t + Duration::from_millis(ms);
+                if let Some(due) = input.deadline().filter(|due| *due <= now) {
+                    assert_eq!(due, first + if interval < 400 { LIMIT } else { TICK });
+                    input.begin_due(due).unwrap().saved();
+                    writes += 1;
+                    first = now;
+                }
+                input.edit(now, TICK);
+                assert_eq!(input.deadline(), Some((now + TICK).min(first + LIMIT)));
+                if interval < 400 {
+                    assert!(unbounded.begin_due(now).is_none());
+                    unbounded.edit(now, TICK);
+                }
+            }
+            assert!(writes > 0);
+        }
+    }
+
+    #[test]
+    fn typing_during_io_starts_its_own_window_even_if_the_write_fails() {
+        for failed in [false, true] {
+            let mut input = Autosave::with_max_wait(LIMIT);
+            let t = Instant::now();
+            input.edit(t, TICK);
+            let save = input.begin().unwrap();
+            let first = t + TICK;
+            input.edit(first, 2 * LIMIT);
+            let due = first + LIMIT;
+            assert_eq!(input.deadline(), Some(due));
+            assert!(input.begin_due(due).is_none());
+            input.edit(due + TICK, TICK);
+            if failed {
+                save.failed(Some(due + LIMIT));
+            } else {
+                save.saved();
+            }
+            assert_eq!(input.deadline(), Some(due));
+            input.begin_due(due + TICK).unwrap().saved();
+        }
+    }
+
+    #[test]
+    fn retry_and_replacement_do_not_inherit_the_previous_limit() {
+        let mut input = Autosave::with_max_wait(LIMIT);
+        let t = Instant::now();
+        input.edit(t, 2 * LIMIT);
+        let retry = t + 3 * LIMIT;
+        input.begin_due(t + LIMIT).unwrap().failed(Some(retry));
+        assert_eq!(input.deadline(), Some(retry));
+        assert!(input.begin_due(t + LIMIT).is_none());
+
+        let edit = t + LIMIT + TICK;
+        input.edit(edit, 2 * LIMIT);
+        assert_eq!(input.deadline(), Some(edit + LIMIT));
+        assert_eq!(input.failures(), 1);
+        input.replace();
+        input.edit(edit + TICK, 2 * LIMIT);
+        assert_eq!(input.deadline(), Some(edit + TICK + LIMIT));
+    }
 
     #[test]
     fn late_timer_cannot_flush_a_replacement_or_postpone_an_urgent_edit() {
