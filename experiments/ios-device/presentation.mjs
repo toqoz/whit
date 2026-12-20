@@ -122,13 +122,8 @@ try {
   result.pid = info?.processInfo.find(p => p.type === 'browser')?.id ?? null;
   await cdp.detach();
   const context = await browser.newContext({viewport:{width:800,height:580}, deviceScaleFactor:1});
-  // Avoid the 4 ms rounding of non-isolated presentation times. Intercept
-  // just the initial document, leaving the live socket and script untouched.
-  if (!plain) await context.route(u => u.href === url, async route => {
-    const response = await route.fetch();
-    await route.fulfill({response, headers:{...response.headers(),
-      'cross-origin-opener-policy':'same-origin', 'cross-origin-embedder-policy':'require-corp'}});
-  }, {times:1});
+  // Keep the catalog's normal response headers, including for diagnostics.
+  // Presentation timestamps on a non-isolated document may be rounded.
   page = await context.newPage();
   page.on('pageerror', error => console.error(error.message));
   page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text().replaceAll(url.split('?')[0], '[session]')); });
@@ -138,6 +133,7 @@ try {
   await page.waitForFunction(() => window.probe.ready && document.visibilityState === 'visible',
     null, {timeout:45000,polling:100});
   result.title = await page.title();
+  result.focus = await page.evaluate(() => document.hasFocus());
   const rect = result.rect = await page.locator('#screen').boundingBox();
   assert(rect.width === 320 && rect.height === 192 && rect.x >= 0 && rect.y >= 0 &&
     rect.x + rect.width <= 800 && rect.y + rect.height <= 580, JSON.stringify(rect));
@@ -151,6 +147,14 @@ try {
     if (plain) {
       // No extra DOM, canvas readback, page polling or per-event CDP query.
       await sleep(i === 0 ? 850 : 200);
+      // A loaded VM can take more than one interval. Hold the contact
+      // without any further page queries until the window catches up.
+      for (let attempt = 0; attempt < 80; ++attempt) {
+        const seen = readFileSync(out+'/watch.csv','utf8').trim().split('\n').at(-1).split(',');
+        if (seen[2] === (phase === 2 ? 'R' : 'G') &&
+            Math.abs(Number(seen[3])-x)<2 && Math.abs(Number(seen[4])-y)<2) break;
+        await sleep(25);
+      }
       continue;
     }
     await page.waitForFunction(i => {

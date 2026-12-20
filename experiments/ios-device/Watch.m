@@ -7,7 +7,7 @@
 
 static FILE *trace;
 static double msPerTick, scale, originX, originY;
-static BOOL ready;
+static BOOL ready, web;
 static SCStream *stream;
 
 typedef struct { int count; double x, y; } Dot;
@@ -20,7 +20,7 @@ static char detect(CVPixelBufferRef image, Dot *dot) {
     // Afterwards stay inside the pad, away from the page's mint logo.
     int left = MAX(0, floor(ready ? originX : w * .5 - 24 * scale));
     int right = MIN(w, ceil(ready ? originX + 320 * scale : w * .5 + 24 * scale));
-    int top = MAX(0, floor(ready ? originY : 0));
+    int top = MAX(0, floor(ready ? originY : (web ? h * .5 : 0)));
     int bottom = MIN(h, ceil(ready ? originY + 192 * scale : h));
     Dot dots[3] = {0};
     for (int y = top; y < bottom; ++y) {
@@ -156,7 +156,8 @@ int main(int argc, const char *argv[]) {
         if (!trace) { perror("watch.csv"); return 1; }
         fputs("display,received,color,x,y,count\n", trace);
         fflush(trace);
-        findWindow((pid_t)pid, !strcmp(argv[1], "web") ? @"Whit Stories" : @"Whit Metal", 30);
+        web = !strcmp(argv[1], "web");
+        findWindow((pid_t)pid, web ? @"Whit Stories" : @"Whit Metal", 30);
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 12 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
             if (!ready) { NSLog(@"No initial blue marker before timeout"); exit(1); }
         });
