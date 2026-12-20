@@ -92,7 +92,12 @@ async function measure(browser, config, flags, round) {
     const trace = await page.evaluate(()=>window.samples);
     assert.equal(trace.events.length,20);
     assert.equal(trace.worker,flags.includes('worker'));
-    if (flags.includes('raw')) assert(trace.raw);
+    if (flags.includes('raw') || flags === 'combined') {
+      assert(trace.raw);
+      assert(trace.events.filter(e=>e.phase===1).every(e=>e.kind==='pointerrawupdate'));
+    } else {
+      assert(!trace.raw);
+    }
     for (const e of trace.events) {
       assert(e.sourceAt <= e.at + .2 && e.at <= e.frame.drawn + .2 && e.frame.drawn <= e.tick + .2);
     }
@@ -124,10 +129,15 @@ async function run(config,args,variants) {
   }
 }
 
-const order = ['main','defer','worker','raw','worker&raw','main'];
-if (process.env.WHIT_PUSH === '1') order.reverse();
+const paired = process.env.WHIT_COMPARE === 'paired';
+const order = paired ? ['main','combined','combined','main']
+  : ['main','defer','worker','raw','worker&raw','main'];
+if (process.env.WHIT_PUSH === '1') {
+  if (paired) order.splice(0,4,'combined','main','main','combined');
+  else order.reverse();
+}
 await run('stock',[],order);
-if (process.env.WHIT_VIEW !== '1') {
+if (!paired && process.env.WHIT_VIEW !== '1') {
   // Diagnostic only. Keep these results out of the default browser sample.
   await run('timer',['--enable-features=ForceMacVSyncTimerForDebugging'],['main','worker','raw','main']);
 }

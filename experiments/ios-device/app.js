@@ -76,8 +76,12 @@
   const el = id => document.getElementById(id);
   const canvas = el('screen');
   const size = el('size');
-  const raw = options.has('raw') && isSecureContext && 'onpointerrawupdate' in window;
-  const deferLabels = options.has('defer');
+  // The comparison runner can turn individual optimizations off. Interactive
+  // sessions use both by default, with pointermove on unsupported browsers.
+  const combined = !baseline && !['main','worker','raw','defer'].some(k => options.has(k));
+  const raw = (combined || options.has('raw')) && isSecureContext && 'onpointerrawupdate' in window;
+  const deferLabels = combined || options.has('defer');
+  let labelTimer;
   const check = options.has('check');
   let active = null, last, frames = 0, pending = [], busy = false, stopped = false;
   let serial = 0, transmit;
@@ -94,12 +98,18 @@
     el('phase').textContent = ['Pressed', 'Dragging', 'Released'][phase];
   }
 
+  function refreshLabels() {
+    clearTimeout(labelTimer);
+    labelTimer = undefined;
+    labels(last);
+  }
+
   function report(frame) {
     if (frame.error) return fail(frame.error);
     frame.reported = performance.now();
     if (!frames) el('status').textContent = 'Live';
     el('frames').textContent = String(++frames);
-    if (deferLabels && last) labels(last);
+    if (labelTimer !== undefined) refreshLabels();
     canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: frame}));
   }
 
@@ -138,7 +148,10 @@
     } else {
       transmit([phase, x, y, serial].join(' '));
     }
+    // Avoid scheduling an unrelated DOM paint in the input handler. A
+    // non-changing component still needs a coordinate readout.
     if (!deferLabels) labels(last);
+    else labelTimer ??= setTimeout(refreshLabels, 120);
     canvas.dispatchEvent(new CustomEvent('whit-input', {detail: last}));
   }
 

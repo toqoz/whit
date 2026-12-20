@@ -195,7 +195,7 @@ elif [[ "$backend" == browser ]]; then
             status=1
         fi
         collect_traces
-        if [[ "${WHIT_COMPARE:-0}" == 1 && -s "$pass/browser.json" ]]; then
+        if [[ "${WHIT_COMPARE:-0}" != 0 && -s "$pass/browser.json" ]]; then
             node compare-input.mjs "$tmp" "$pass" 2>&1 | tee "$pass/input.log" || status=$?
         fi
         stop_bridge
