@@ -7,7 +7,7 @@
 use crate::Language;
 use anyhow::{Context, Result};
 use camino::{Utf8Path, Utf8PathBuf};
-use heck::ToSnakeCase;
+use heck::ToUpperCamelCase;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
@@ -81,10 +81,10 @@ pub(crate) struct View {
 #[derive(Default)]
 pub(crate) struct Reserved {
     pub(crate) types: BTreeMap<String, BTreeSet<String>>,
-    /// The types whose names the generated files spell.
+    /// The types whose names the generated files spell. Others are only
+    /// inferred or matched by their members, so they may be renamed but
+    /// not excluded.
     pub(crate) spelled: BTreeSet<String>,
-    /// Type names the generated files declare themselves.
-    pub(crate) declared: BTreeSet<String>,
 }
 
 impl Settings {
@@ -189,6 +189,21 @@ impl View {
         self.language == Language::Swift && self.omit_labels
     }
 
+    /// The name UniFFI gives one of the component's types: its rename in
+    /// this section, in upper camel case.
+    pub(crate) fn type_label(&self, name: &str) -> String {
+        self.rename
+            .iter()
+            .find(|(k, _)| k == name)
+            .map_or(name, |(_, v)| v.as_str())
+            .to_upper_camel_case()
+    }
+
+    /// Whether this section's exclude removes the type itself.
+    pub(crate) fn excludes(&self, name: &str) -> bool {
+        self.exclude.iter().any(|e| e == name)
+    }
+
     /// UniFFI's Kotlin package for the component.
     pub(crate) fn package(&self, namespace: &str) -> String {
         self.package
@@ -198,13 +213,7 @@ impl View {
 
     /// Settings that would break the generated file: unknown keys, and
     /// renames or exclusions that touch what Whit generates and uses.
-    /// `types` holds the names of the types the component declares.
-    pub(crate) fn problems(
-        &self,
-        reserved: &Reserved,
-        types: &BTreeSet<String>,
-        file: &str,
-    ) -> Vec<String> {
+    pub(crate) fn problems(&self, reserved: &Reserved, file: &str) -> Vec<String> {
         let place = format!("{}: [bindings.{}]", self.path, section_name(self.language));
         let mut found: Vec<String> = self
             .unknown
@@ -216,44 +225,31 @@ impl View {
             })
             .collect();
         // A key names a type, a member, or a member's argument or field.
-        let used = |key: &str| -> Option<String> {
+        let used = |key: &str, exclude: bool| -> Option<String> {
             let (ty, rest) = key.split_once('.').unwrap_or((key, ""));
             let paths = reserved.types.get(ty)?;
             if rest.is_empty() {
-                reserved
-                    .spelled
-                    .contains(ty)
-                    .then(|| format!("{ty}, which {file} names"))
+                if reserved.spelled.contains(ty) {
+                    Some(format!("{ty}, which {file} names"))
+                } else {
+                    exclude.then(|| format!("{ty}, which {file} uses"))
+                }
             } else {
                 paths
                     .contains(rest)
                     .then(|| format!("{key}, which {file} uses"))
             }
         };
-        let same = |a: &str, b: &str| a.to_snake_case() == b.to_snake_case();
         let fix = "Remove that entry: Whit relies on the names its macros give these items";
         for key in &self.exclude {
-            if let Some(what) = used(key) {
+            if let Some(what) = used(key, true) {
                 found.push(format!("{place} exclude \"{key}\" removes {what}. {fix}"));
             }
         }
         for (key, value) in &self.rename {
             let entry = format!("{place} rename \"{key}\" = \"{value}\"");
-            if let Some(what) = used(key) {
+            if let Some(what) = used(key, false) {
                 found.push(format!("{entry} renames {what}. {fix}"));
-                continue;
-            }
-            // Nor may a type take a name the file declares. Other clashes,
-            // such as two types with one name, break UniFFI's own bindings,
-            // and a method that takes a used name is a legal overload.
-            let taken = (!key.contains('.') && types.contains(key))
-                .then(|| reserved.declared.iter().find(|n| same(n, value)))
-                .flatten()
-                .map(|n| format!("{n}, which {file} declares"));
-            if let Some(what) = taken {
-                found.push(format!(
-                    "{entry} gives another item the name of {what}. {fix}"
-                ));
             }
         }
         found
@@ -280,25 +276,28 @@ mod tests {
     }
 
     fn problems(toml: &str) -> Vec<String> {
+        // SearchSnapshot is used through inference, so the file never
+        // spells its name.
         let reserved = Reserved {
-            types: BTreeMap::from([(
-                "SearchStore".into(),
-                BTreeSet::from([
-                    "refresh".into(),
-                    "discard".into(),
-                    "observe".into(),
-                    "observe.key".into(),
-                ]),
-            )]),
+            types: BTreeMap::from([
+                (
+                    "SearchStore".into(),
+                    BTreeSet::from([
+                        "refresh".into(),
+                        "discard".into(),
+                        "observe".into(),
+                        "observe.key".into(),
+                    ]),
+                ),
+                ("SearchSnapshot".into(), BTreeSet::from(["error".into()])),
+            ]),
             spelled: BTreeSet::from(["SearchStore".into()]),
-            declared: BTreeSet::from(["SearchQueries".into()]),
         };
-        let types = BTreeSet::from(["SearchStore".into(), "Item".into()]);
         Settings::parse(toml)
             .unwrap()
             .view(Language::Swift)
             .unwrap()
-            .problems(&reserved, &types, "WhitModels.swift")
+            .problems(&reserved, "WhitModels.swift")
     }
 
     #[test]
@@ -307,7 +306,7 @@ mod tests {
         for toml in [
             "",
             "[bindings.swift]\nexclude = [\"SearchStore.last_read_us\", \"Item\"]\n",
-            "[bindings.swift.rename]\n\"SearchStore.last_read_us\" = \"refresh\"\nItem = \"Row\"\nsearch = \"SearchQueries\"\n\"SearchStore.prefetch.key\" = \"refresh\"\n",
+            "[bindings.swift.rename]\n\"SearchStore.last_read_us\" = \"refresh\"\nItem = \"Row\"\nsearch = \"SearchQueries\"\n\"SearchStore.prefetch.key\" = \"refresh\"\nSearchSnapshot = \"Shot\"\n",
             "[bindings.kotlin.rename]\nSearchStore = \"Other\"\n",
         ] {
             assert_eq!(problems(toml), Vec::<String>::new(), "{toml}");
@@ -326,8 +325,8 @@ mod tests {
                 "renames SearchStore.refresh",
             ),
             (
-                "[bindings.swift.rename]\nItem = \"SearchQueries\"\n",
-                "name of SearchQueries, which WhitModels.swift declares",
+                "[bindings.swift]\nexclude = [\"SearchSnapshot\"]\n",
+                "removes SearchSnapshot, which WhitModels.swift uses",
             ),
             (
                 "[bindings.swift]\nfuture = true\n",

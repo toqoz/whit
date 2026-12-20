@@ -19,19 +19,19 @@ fun @NAME@Queries(scope: CoroutineScope, store: @NAME@Store, parallelism: Int = 
     store::positionAnchor,
 @ELSE_POSITION@
 @END_POSITION@
-    @NAME@::switchFilter, @NAME@Rows::items, @NAME@Snapshot::error,
+    @HANDLE@::switchFilter, @NAME@Rows::items, @NAME@Snapshot::error,
 )
 
 class @NAME@Queries<@TYPES@> internal constructor(
     scope: CoroutineScope,
     private val store: @NAME@Store,
     parallelism: Int,
-    private val open: (@KEY@, @ANCHOR@) -> @NAME@,
+    private val open: (@KEY@, @ANCHOR@) -> @HANDLE@,
 @IF_POSITION@
     private val anchorAt: (@KEY@, String) -> @ANCHOR@,
 @ELSE_POSITION@
 @END_POSITION@
-    private val switchTo: (@NAME@, @KEY@, Boolean, UInt) -> Unit,
+    private val switchTo: (@HANDLE@, @KEY@, Boolean, UInt) -> Unit,
     private val rows: (@NAME@Rows) -> List<@VALUE@>,
     private val failure: (@NAME@Snapshot) -> @ERROR@?,
 ) {
@@ -89,7 +89,7 @@ class @NAME@Queries<@TYPES@> internal constructor(
             val initialPosition = saved.takeIf { restored != null }
 @ELSE_POSITION@
 @END_POSITION@
-            val stream = driver.pages<@NAME@, @VALUE@, @ERROR@>(
+            val stream = driver.pages<@HANDLE@, @VALUE@, @ERROR@>(
                 ranges = ranges,
 @IF_POSITION@
                 open = {

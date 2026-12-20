@@ -203,6 +203,23 @@ fn items(key: u32) -> Result<Item, Failure> { Ok(Item { id: key }) }
 // Link the other crate, whose own export returns its Item.
 pub use shared::make_item;
 """
+# Search's generated names once included WhitSearchStore, which is UniFFI's
+# name for this query's store.
+WHIT_PREFIX = """
+#[whit_query_uniffi::query(WhitSearch)]
+fn whit_search(key: String) -> Result<String, Failure> { Ok(key) }
+"""
+# Kotlin's model classes have type parameters named K, V and E.
+SINGLE_LETTER = """
+#[whit_query_uniffi::query(K)]
+fn k(key: String) -> Result<String, Failure> { Ok(key) }
+"""
+# Swift nests a protocol named Store in each model class, which must not hide
+# this query's handle.
+NESTED_NAME = """
+#[whit_query_uniffi::query(Store)]
+fn store(key: String) -> Result<String, Failure> { Ok(key) }
+"""
 SHARED_RENAME = '[bindings.kotlin.rename]\nItem = "OtherItem"\n[bindings.swift.rename]\nItem = "OtherItem"\n'
 
 
@@ -226,7 +243,21 @@ CONFIG_CASES = [
          '[bindings.swift]\nomit_argument_labels = true\n[bindings.swift.rename]\n"SearchStore.observe.key" = "query"\n'),
     case("type renamed to a generated name",
          '[bindings.kotlin.rename]\nFailure = "SearchQueries"\n',
-         failure="name of SearchQueries, which WhitModels.kt declares"),
+         failure="WhitModels.kt declares SearchQueries, and so does the component's Failure"),
+    case("type named like a generated one",
+         code="#[derive(uniffi::Record)]\npub struct SearchQueries { pub id: u32 }\n",
+         failure="WhitModels.swift declares SearchQueries, and so does the component's SearchQueries"),
+    case("type named like a runtime one",
+         code="#[derive(uniffi::Record)]\npub struct QueryDriver { pub id: u32 }\n",
+         failure="WhitModels.swift uses QueryDriver from outside the component"),
+    case("query named with a Whit prefix", code=WHIT_PREFIX),
+    case("query named like a type parameter", code=SINGLE_LETTER),
+    case("query named like a nested protocol", code=NESTED_NAME),
+    case("handle renamed in Swift", '[bindings.swift.rename]\nSearch = "SearchHandle"\n'),
+    case("inferred type renamed",
+         '[bindings.swift.rename]\nSearchPhase = "SearchState"\n'),
+    case("inferred type excluded", '[bindings.swift]\nexclude = ["SearchPhase"]\n',
+         failure='exclude "SearchPhase" removes SearchPhase, which WhitModels.swift uses'),
     case("unused member excluded",
          '[bindings.kotlin]\nexclude = ["SearchStore.last_read_us"]\n'
          '[bindings.swift]\nexclude = ["SearchStore.last_read_us"]\n'),

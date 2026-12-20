@@ -169,25 +169,33 @@ custom types and their imports, packages of other crates.
 
 Whit reads only the component's `uniffi.toml`, and only the sections for
 the languages it generates. The types Whit's macros generate (`…Store`,
-`…Command`, their snapshots, payloads and outcomes, and `WhitTrace`) keep
-the names the macros give them.
+`…Command`, their snapshots, payloads and outcomes, and `WhitTrace`) must
+stay in the bindings. Those whose names the files write must also keep the
+names the macros give them; the others, such as Swift's `SearchPhase`, may
+be renamed.
 
 | Setting | Effect on the generated files |
 | --- | --- |
 | Kotlin `package_name` | Used for the generated files. |
 | Swift `omit_argument_labels` | Calls and conformances omit labels to match. |
 | `rename`, `exclude`, `custom_types` of your own types or of members the files do not use | Followed by inference. Nothing is printed. |
-| `rename`, `exclude` of a Whit type, or of a member, Swift argument label or enum field the files use | Refused (see below). |
+| `exclude` of a Whit type, `rename` of a Whit type whose name the files write, or either for a member, Swift argument label or enum field the files use | Refused (see below). |
 | Other UniFFI 0.33 keys | None. Compile the Swift files into the module of the Swift bindings. |
 
 | When | Query build (`--query`, `whit query generate`) | Tracing helpers only |
 | --- | --- | --- |
 | No `uniffi.toml`, or settings that leave Whit's types alone | Nothing | Nothing |
 | A `rename` or `exclude` key names a Whit type or something the files use | Error naming the entry and the item | Warning. That language's helpers are skipped |
-| A type is renamed to a name the files declare, such as `SearchQueries` | Error | Warning. That language's helpers are skipped |
+| One of your types takes a name the files declare, such as `SearchQueries`, or one they use from Whit or the platform, such as `QueryDriver` or `Duration` | Error naming both. Rename your type in Rust or with `rename` | Warning. That language's helpers are skipped |
 | An unknown key in the section of a generated language | Error. Remove it, or update Whit for a newer UniFFI | Warning. That language's helpers are skipped |
 | A value of the wrong type, such as `omit_argument_labels = "yes"`, which UniFFI also rejects | Error | Warning. That language's helpers are skipped |
 | A section for another language, such as `[bindings.python]` | Nothing | Nothing |
+
+Whit finds these clashes by reading the files it has just generated, so
+the check follows the templates. Names the files declare inside their own
+classes, such as Swift's `SearchQueries.Store` or Kotlin's type
+parameters, never hide your types: Swift reaches the query handle through
+an associated type and Kotlin writes it with its package.
 
 Unknown keys are refused because UniFFI ignores keys it does not know, so a
 setting from a newer UniFFI could change the API without Whit noticing.

@@ -3,10 +3,12 @@ use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use config::View;
 use heck::ToUpperCamelCase;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 mod config;
 mod manifest;
+mod names;
 use uniffi_meta::{Metadata, MetadataGroup, Type};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -18,6 +20,7 @@ pub enum Language {
 
 /// A query. The application's types are never spelled in the generated
 /// files: they are inferred from UniFFI's declarations of the Whit types.
+#[derive(Clone, Copy)]
 struct Model<'a> {
     name: &'a str,
     /// Whether the value is a list, so rows can be reconciled by key.
@@ -120,8 +123,14 @@ fn position_blocks(mut template: &str, enabled: bool) -> String {
 }
 
 impl Model<'_> {
-    fn render(&self, view: &View, template: &str) -> Result<String> {
+    fn render(&self, view: &View, ns: &str, template: &str) -> Result<String> {
         let name = self.name.to_upper_camel_case();
+        // Kotlin names the handle with its package: a type parameter such as
+        // K would otherwise hide a query named K.
+        let handle = match view.language {
+            Language::Swift => name.clone(),
+            Language::Kotlin => format!("{}.{name}", view.package(ns)),
+        };
         let swift = view.language == Language::Swift;
         // Swift reads the types from associated types of the Whit protocols,
         // Kotlin from type parameters inferred by the factory function.
@@ -164,10 +173,12 @@ impl Model<'_> {
             .replace("@PLACEHOLDER@", &format!("{value}?"))
             .replace("@VALUE@", value)
             .replace("@ERROR@", error)
+            .replace("@HANDLE@", &handle)
             .replace("@NAME@", &name))
     }
 }
 
+#[derive(Clone, Copy)]
 struct Action<'a> {
     traced: bool,
     name: &'a str,
@@ -255,7 +266,7 @@ impl Action<'_> {
             ("", "")
         };
         let requirement = if self.output {
-            "    associatedtype WhitOutput\n    static func success(value: WhitOutput) -> Self\n"
+            "        associatedtype WhitOutput\n        static func success(value: WhitOutput) -> Self\n"
         } else {
             ""
         };
@@ -346,19 +357,24 @@ pub fn render(
         );
     }
     let settings = config::Settings::read(config(&group.namespace.crate_name).as_deref())?;
-    let mut views = Vec::new();
+    let mut files = Vec::new();
     for &language in languages {
         let view = settings.view(language)?;
-        let problems = problems(group, &view, &found, &writes, trace)?;
-        if !problems.is_empty() {
+        let checked = checked(group, &view, &found, &writes, trace)?;
+        if !checked.settings.is_empty() {
             bail!(
                 "uniffi.toml does not fit the generated Whit files:\n  {}",
-                problems.join("\n  ")
+                checked.settings.join("\n  ")
             );
         }
-        views.push(view);
+        if !checked.clashes.is_empty() {
+            bail!(
+                "the generated Whit files clash with the component's type names:\n  {}",
+                checked.clashes.join("\n  ")
+            );
+        }
+        files.extend(checked.files);
     }
-    let files = sources(ns, &views, &found, &writes, trace)?;
     println!(
         "Generated {} query models and {} actions for {ns}",
         found.len(),
@@ -392,23 +408,27 @@ pub fn render_tracing(
             return Ok(Vec::new());
         }
     };
-    let mut views = Vec::new();
+    let mut files = Vec::new();
     for &language in languages {
         let checked = settings
             .view(language)
-            .and_then(|view| Ok((problems(group, &view, &[], &[], true)?, view)));
+            .and_then(|view| checked(group, &view, &[], &[], true));
         match checked {
-            Ok((problems, view)) if problems.is_empty() => views.push(view),
-            Ok((problems, _)) => eprintln!(
+            Ok(checked) if !checked.settings.is_empty() => eprintln!(
                 "warning: skipping the {language:?} tracing helpers because uniffi.toml does not fit them:\n  {}",
-                problems.join("\n  ")
+                checked.settings.join("\n  ")
             ),
+            Ok(checked) if !checked.clashes.is_empty() => eprintln!(
+                "warning: skipping the {language:?} tracing helpers because they clash with the component's type names:\n  {}",
+                checked.clashes.join("\n  ")
+            ),
+            Ok(checked) => files.extend(checked.files),
             Err(error) => {
                 eprintln!("warning: skipping the {language:?} tracing helpers: {error:#}")
             }
         }
     }
-    sources(&group.namespace.name, &views, &[], &[], true)
+    Ok(files)
 }
 
 fn file_name(language: Language) -> &'static str {
@@ -418,30 +438,154 @@ fn file_name(language: Language) -> &'static str {
     }
 }
 
-/// Settings that would break the generated file: keys Whit does not know,
-/// and renames or exclusions of what the file uses.
-fn problems(
+type Files = Vec<(Language, &'static str, String)>;
+
+/// One language's files, with what would break them.
+struct Checked {
+    files: Files,
+    /// Keys Whit does not know, and renames or exclusions of what the
+    /// files use.
+    settings: Vec<String>,
+    /// Names the files declare or use that the component's types take.
+    clashes: Vec<String>,
+}
+
+fn checked(
     group: &MetadataGroup,
     view: &View,
     models: &[Model<'_>],
     actions: &[Action<'_>],
     trace: bool,
-) -> Result<Vec<String>> {
+) -> Result<Checked> {
     let reserved = manifest::reserved(view.language, view.omit_labels(), models, actions, trace);
     ensure_present(group, &reserved)?;
-    let types = group
-        .items
-        .iter()
-        .filter_map(|item| match item {
-            Metadata::Object(o) => Some(o.name.clone()),
-            Metadata::Record(r) => Some(r.name.clone()),
-            Metadata::Enum(e) => Some(e.name.clone()),
-            Metadata::CallbackInterface(c) => Some(c.name.clone()),
-            Metadata::CustomType(c) => Some(c.name.clone()),
-            _ => None,
-        })
-        .collect();
-    Ok(view.problems(&reserved, &types, file_name(view.language)))
+    let settings = view.problems(&reserved, file_name(view.language));
+    let ns = &group.namespace.name;
+    let files = sources(ns, std::slice::from_ref(view), models, actions, trace)?;
+    let clashes = if settings.is_empty() {
+        clashes(group, view, &reserved.spelled, models, actions, &files)?
+    } else {
+        Vec::new()
+    };
+    Ok(Checked {
+        files,
+        settings,
+        clashes,
+    })
+}
+
+/// Stands in for a query or action name to tell the names a template
+/// writes itself from the ones it derives from the component.
+const PROBE: &str = "WhitProbe";
+
+/// Compare the names the generated files declare and use, read from the
+/// files themselves, with the names UniFFI gives the component's types.
+fn clashes(
+    group: &MetadataGroup,
+    view: &View,
+    spelled: &BTreeSet<String>,
+    models: &[Model<'_>],
+    actions: &[Action<'_>],
+    files: &Files,
+) -> Result<Vec<String>> {
+    let swift = view.language == Language::Swift;
+    let fix = |orig: &str| {
+        format!("Rename {orig} in Rust, or give it another name with rename in uniffi.toml")
+    };
+    let mut labels = BTreeMap::new();
+    for item in &group.items {
+        let name = match item {
+            Metadata::Object(o) => &o.name,
+            Metadata::Record(r) => &r.name,
+            Metadata::Enum(e) => &e.name,
+            Metadata::CallbackInterface(c) => &c.name,
+            Metadata::CustomType(c) => &c.name,
+            _ => continue,
+        };
+        if !view.excludes(name) {
+            labels.insert(view.type_label(name), name.as_str());
+        }
+    }
+    let spelled: BTreeSet<String> = spelled.iter().map(|n| view.type_label(n)).collect();
+    let mut found = Vec::new();
+    for (_, file, contents) in files {
+        let names = names::scan(contents, swift);
+        for name in &names.top {
+            if let Some(orig) = labels.get(name) {
+                found.push(format!(
+                    "{file} declares {name}, and so does the component's {orig}. {}",
+                    fix(orig)
+                ));
+            }
+        }
+        for name in &names.refs {
+            if names.top.contains(name) || names.nested.contains(name) || spelled.contains(name) {
+                continue;
+            }
+            if let Some(orig) = labels.get(name) {
+                found.push(format!(
+                    "{file} uses {name} from outside the component, but the component's {orig} takes that name. {}",
+                    fix(orig)
+                ));
+            }
+        }
+    }
+    // Inside a generated class, a name the template declares hides a
+    // component type of the same name that the class refers to.
+    let mut probes = Vec::new();
+    for model in models {
+        let probe = Model {
+            name: PROBE,
+            ..*model
+        };
+        for template in model_templates(view.language, model.paged) {
+            probes.push((
+                model.name,
+                probe.render(view, &group.namespace.name, template)?,
+            ));
+        }
+    }
+    for action in actions {
+        let probe = Action {
+            name: PROBE,
+            ..*action
+        };
+        for template in action_templates(view.language) {
+            probes.push((action.name, probe.render(view, template)?));
+        }
+    }
+    for (name, probe) in probes {
+        let name = name.to_upper_camel_case();
+        let names = names::scan(&probe, swift);
+        for reference in names.refs.iter().filter(|r| r.contains(PROBE)) {
+            let real = reference.replace(PROBE, &name);
+            if names.nested.contains(&real) {
+                found.push(format!(
+                    "{} declares {real} in the code for {name}, which hides the component's {real} that the same code uses. Rename {real} in Rust",
+                    file_name(view.language)
+                ));
+            }
+        }
+    }
+    found.sort();
+    found.dedup();
+    Ok(found)
+}
+
+fn model_templates(language: Language, paged: bool) -> &'static [&'static str] {
+    match (language, paged) {
+        (Language::Swift, false) => &[include_str!("query.swift")],
+        (Language::Swift, true) => &[include_str!("pages.swift")],
+        (Language::Kotlin, false) => &[include_str!("query.kt"), include_str!("state.kt")],
+        (Language::Kotlin, true) => &[include_str!("pages.kt"), include_str!("lazy.kt")],
+    }
+}
+
+fn action_templates(language: Language) -> &'static [&'static str] {
+    match language {
+        Language::Swift => &[include_str!("action.swift")],
+        Language::Kotlin => &[include_str!("action.kt"), include_str!("remember.kt")],
+    }
 }
 
 /// Fail when the macros' metadata lacks something the manifest lists,
@@ -561,15 +705,14 @@ fn sources(
                     swift += include_str!("trace.swift");
                 }
                 for model in models {
-                    let template = if model.paged {
-                        include_str!("pages.swift")
-                    } else {
-                        include_str!("query.swift")
-                    };
-                    swift += &model.render(view, template)?;
+                    for template in model_templates(language, model.paged) {
+                        swift += &model.render(view, ns, template)?;
+                    }
                 }
                 for action in actions {
-                    swift += &action.render(view, include_str!("action.swift"))?;
+                    for template in action_templates(language) {
+                        swift += &action.render(view, template)?;
+                    }
                 }
                 let swift = swift_labels(&swift, view.omit_labels());
                 files.push((language, file_name(language), swift));
@@ -586,18 +729,21 @@ fn sources(
                 if trace {
                     kotlin += include_str!("trace.kt");
                 }
+                // The first template goes to the plain Kotlin file, the second
+                // to the Compose file.
                 for model in models {
-                    let (flow, state) = if model.paged {
-                        (include_str!("pages.kt"), include_str!("lazy.kt"))
-                    } else {
-                        (include_str!("query.kt"), include_str!("state.kt"))
+                    let [flow, state] = model_templates(language, model.paged) else {
+                        unreachable!("Kotlin models have two templates")
                     };
-                    kotlin += &model.render(view, flow)?;
-                    compose += &model.render(view, state)?;
+                    kotlin += &model.render(view, ns, flow)?;
+                    compose += &model.render(view, ns, state)?;
                 }
                 for action in actions {
-                    kotlin += &action.render(view, include_str!("action.kt"))?;
-                    compose += &action.render(view, include_str!("remember.kt"))?;
+                    let [flow, state] = action_templates(language) else {
+                        unreachable!("Kotlin actions have two templates")
+                    };
+                    kotlin += &action.render(view, flow)?;
+                    compose += &action.render(view, state)?;
                 }
                 files.push((language, file_name(language), kotlin));
                 if query {
@@ -857,10 +1003,18 @@ mod tests {
                 position: false,
             };
             let flow = model
-                .render(&View::plain(Language::Kotlin), include_str!("query.kt"))
+                .render(
+                    &View::plain(Language::Kotlin),
+                    "demo",
+                    include_str!("query.kt"),
+                )
                 .unwrap();
             let compose = model
-                .render(&View::plain(Language::Kotlin), include_str!("state.kt"))
+                .render(
+                    &View::plain(Language::Kotlin),
+                    "demo",
+                    include_str!("state.kt"),
+                )
                 .unwrap();
             assert_eq!(flow.contains("reuseRows"), list);
             assert_eq!(compose.contains("itemKey"), list);
@@ -878,13 +1032,25 @@ mod tests {
                 position,
             };
             let swift = model
-                .render(&View::plain(Language::Swift), include_str!("pages.swift"))
+                .render(
+                    &View::plain(Language::Swift),
+                    "demo",
+                    include_str!("pages.swift"),
+                )
                 .unwrap();
             let kotlin = model
-                .render(&View::plain(Language::Kotlin), include_str!("pages.kt"))
+                .render(
+                    &View::plain(Language::Kotlin),
+                    "demo",
+                    include_str!("pages.kt"),
+                )
                 .unwrap();
             let compose = model
-                .render(&View::plain(Language::Kotlin), include_str!("lazy.kt"))
+                .render(
+                    &View::plain(Language::Kotlin),
+                    "demo",
+                    include_str!("lazy.kt"),
+                )
                 .unwrap();
             assert_eq!(swift.contains("store.positionAnchor"), position);
             assert_eq!(kotlin.contains("store::positionAnchor"), position);

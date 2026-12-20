@@ -1,17 +1,4 @@
 
-/// Name the application's types through UniFFI's own declarations, so the
-/// file never spells them and follows any uniffi.toml rename.
-public protocol Whit@NAME@Command {
-    associatedtype WhitInput
-    func runCommand(⟪_ ⟫input: WhitInput) -> @NAME@Outcome
-}
-public protocol Whit@NAME@Outcome {
-    associatedtype WhitFailure
-    static func failed(reason: WhitFailure) -> Self
-@OUTPUT_REQUIREMENT@}
-extension @NAME@Command: Whit@NAME@Command {}
-extension @NAME@Outcome: Whit@NAME@Outcome {}
-
 public enum @NAME@ActionError: Error {
     case busy
     case failed(@ERROR@)
@@ -22,6 +9,17 @@ public enum @NAME@ActionError: Error {
 #endif
 @MainActor
 public final class @NAME@Action {
+    /// Name the application's types through UniFFI's own declarations, so the
+    /// file never spells them and follows any uniffi.toml rename.
+    public protocol Command {
+        associatedtype WhitInput
+        func runCommand(⟪_ ⟫input: WhitInput) -> @NAME@Outcome
+    }
+    public protocol Outcome {
+        associatedtype WhitFailure
+        static func failed(reason: WhitFailure) -> Self
+@OUTPUT_REQUIREMENT@    }
+
     private let command: @NAME@Command
     private let rejectsOverlap: Bool
     private var pending = 0
@@ -55,3 +53,6 @@ public final class @NAME@Action {
         }
     }
 }
+
+extension @NAME@Command: @NAME@Action.Command {}
+extension @NAME@Outcome: @NAME@Action.Outcome {}

@@ -10,17 +10,17 @@ private class @NAME@DriverWake(driver: QueryDriver) : @NAME@Wake {
  */
 fun @NAME@Queries(scope: CoroutineScope, store: @NAME@Store, parallelism: Int = 2) = @NAME@Queries(
     scope, store, parallelism, store::observe, store::invalidate, store::prefetch,
-    @NAME@::setKey, @NAME@Payload.Updated::value, @NAME@Snapshot::error,
+    @HANDLE@::setKey, @NAME@Payload.Updated::value, @NAME@Snapshot::error,
 )
 
 class @NAME@Queries<@TYPES@> internal constructor(
     scope: CoroutineScope,
     private val store: @NAME@Store,
     parallelism: Int,
-    private val open: (@KEY@, UInt, Boolean) -> @NAME@,
+    private val open: (@KEY@, UInt, Boolean) -> @HANDLE@,
     private val invalidateKey: (@KEY@) -> Unit,
     private val prefetchKey: (@KEY@) -> Boolean,
-    private val setKey: (@NAME@, @KEY@) -> Unit,
+    private val setKey: (@HANDLE@, @KEY@) -> Unit,
     private val updated: (@NAME@Payload.Updated) -> @VALUE@,
     private val failure: (@NAME@Snapshot) -> @ERROR@?,
 ) {
@@ -54,7 +54,7 @@ class @NAME@Queries<@TYPES@> internal constructor(
                 keys.collect { key -> setKey(handle, key); wake() }
             }
             try {
-                driver.observe<@NAME@, QueryResult<@VALUE@, @ERROR@>>(
+                driver.observe<@HANDLE@, QueryResult<@VALUE@, @ERROR@>>(
                     open = { handle },
                     token = { it.token() },
                     read = { h, old ->

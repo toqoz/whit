@@ -37,13 +37,10 @@ impl Builder {
         paths.insert(variant.to_owned());
         paths.extend(fields.iter().map(|f| format!("{variant}.{f}")));
     }
-    fn declares<const N: usize>(&mut self, names: [String; N]) {
-        self.reserved.declared.extend(names);
-    }
 }
 
 /// The Whit types, members, Swift argument labels and enum fields that the
-/// generated files use, and the type names they declare.
+/// generated files use.
 pub(crate) fn reserved(
     language: Language,
     omit_labels: bool,
@@ -61,8 +58,14 @@ pub(crate) fn reserved(
         let store = format!("{n}Store");
         let wake = format!("{n}Wake");
         let snapshot = format!("{n}Snapshot");
-        for ty in [n, &store, &wake, &snapshot] {
+        for ty in [&store, &wake, &snapshot] {
             b.named(ty);
+        }
+        // Swift reaches the handle through the store's associated type.
+        if swift {
+            b.paths(n);
+        } else {
+            b.named(n);
         }
         b.call(&wake, "wake", &[]);
         for method in [
@@ -89,17 +92,6 @@ pub(crate) fn reserved(
             &snapshot,
             &["revision", "error", "previous", "reader_panicked"],
         );
-        b.declares([format!("{n}Queries"), format!("{n}DriverWake")]);
-        if m.position {
-            b.declares([format!("{n}Position"), format!("{n}PositionSaver")]);
-        }
-        if swift {
-            b.declares([
-                format!("{n}Model"),
-                format!("Whit{n}Store"),
-                format!("Whit{n}Snapshot"),
-            ]);
-        }
         if m.paged {
             let rows = format!("{n}Rows");
             b.named(&rows);
@@ -125,9 +117,6 @@ pub(crate) fn reserved(
                     "anchor_exact",
                 ],
             );
-            if swift {
-                b.declares([format!("Whit{n}Rows")]);
-            }
         } else {
             let payload = format!("{n}Payload");
             let phase = format!("{n}Phase");
@@ -146,9 +135,6 @@ pub(crate) fn reserved(
             b.variant(&payload, "Updated", &["value"]);
             b.variant(&phase, "Queued", &[]);
             b.variant(&phase, "Fetching", &[]);
-            if swift {
-                b.declares([format!("Whit{n}Payload")]);
-            }
         }
     }
     for a in actions {
@@ -164,15 +150,9 @@ pub(crate) fn reserved(
         }
         b.variant(&outcome, "Busy", &[]);
         b.variant(&outcome, "Failed", &["reason"]);
-        b.declares([format!("{n}Action")]);
         if swift {
             let value: &[&str] = if a.output { &["value"] } else { &[] };
             b.variant(&outcome, "Success", value);
-            b.declares([
-                format!("Whit{n}Command"),
-                format!("Whit{n}Outcome"),
-                format!("{n}ActionError"),
-            ]);
         }
     }
     if trace || actions.iter().any(|a| a.traced) {
@@ -182,9 +162,6 @@ pub(crate) fn reserved(
         if swift {
             b.named("WhitLogSink");
             b.call("WhitLogSink", "write_line", &["line"]);
-            b.declares(["WhitTracing".to_owned(), "WhitSystemLog".to_owned()]);
-        } else {
-            b.declares(["WhitTraceElement".to_owned()]);
         }
     }
     b.reserved
