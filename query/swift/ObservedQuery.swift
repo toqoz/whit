@@ -1,19 +1,20 @@
+// Reached without a module name: Swift _Concurrency Observation
 #if canImport(SwiftUI) || WHIT_OBSERVATION
 import Observation
 #endif
 
 /// One complete value before stream coalescing. Transport deltas never reach the UI.
-public struct QueryFrame<Data: Sendable, Failure: Sendable>: Sendable {
-    public let revision: UInt64?
+public struct QueryFrame<Data: Swift.Sendable, Failure: Swift.Sendable>: Swift.Sendable {
+    public let revision: Swift.UInt64?
     public let data: Data?
     public let error: Failure?
-    public let isFetching: Bool
-    public let isPreviousData: Bool
-    public let readerPanicked: Bool
+    public let isFetching: Swift.Bool
+    public let isPreviousData: Swift.Bool
+    public let readerPanicked: Swift.Bool
     public let window: QueryWindow?
 
-    public init(revision: UInt64?, data: Data?, error: Failure?, isFetching: Bool,
-                isPreviousData: Bool, readerPanicked: Bool = false, window: QueryWindow? = nil) {
+    public init(revision: Swift.UInt64?, data: Data?, error: Failure?, isFetching: Swift.Bool,
+                isPreviousData: Swift.Bool, readerPanicked: Swift.Bool = false, window: QueryWindow? = nil) {
         self.revision = revision
         self.data = data
         self.error = error
@@ -24,16 +25,16 @@ public struct QueryFrame<Data: Sendable, Failure: Sendable>: Sendable {
     }
 }
 
-public struct QueryWindow: Sendable, Equatable {
-    public let anchorIndex: Int?
-    public let hasBefore: Bool
-    public let hasAfter: Bool
-    public let anchorExact: Bool
+public struct QueryWindow: Swift.Sendable, Swift.Equatable {
+    public let anchorIndex: Swift.Int?
+    public let hasBefore: Swift.Bool
+    public let hasAfter: Swift.Bool
+    public let anchorExact: Swift.Bool
     public let initialPosition: QueryPosition?
-    public let session: UInt64?
+    public let session: Swift.UInt64?
 
-    public init(anchorIndex: Int?, hasBefore: Bool, hasAfter: Bool, anchorExact: Bool = false,
-                initialPosition: QueryPosition? = nil, session: UInt64? = nil) {
+    public init(anchorIndex: Swift.Int?, hasBefore: Swift.Bool, hasAfter: Swift.Bool, anchorExact: Swift.Bool = false,
+                initialPosition: QueryPosition? = nil, session: Swift.UInt64? = nil) {
         self.anchorIndex = anchorIndex
         self.hasBefore = hasBefore
         self.hasAfter = hasAfter
@@ -46,21 +47,21 @@ public struct QueryWindow: Sendable, Equatable {
 /// Generated factories return one of these per view. Creating it opens no Rust
 /// observer. Each run owns a single subscription for the lifetime of the task.
 #if canImport(SwiftUI) || WHIT_OBSERVATION
-@Observable
+@Observation.Observable
 #endif
-@MainActor
-public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendable> {
+@_Concurrency.MainActor
+public final class ObservedQuery<Key: Swift.Equatable, Data: Swift.Sendable, Failure: Swift.Sendable> {
     public typealias Frame = QueryFrame<Data, Failure>
     public private(set) var data: Data?
     public private(set) var error: Failure?
     public private(set) var isFetching = false
     public private(set) var isPlaceholderData = false
     public private(set) var isPreviousData = false
-    public private(set) var revision: UInt64?
+    public private(set) var revision: Swift.UInt64?
     public private(set) var window: QueryWindow?
     public private(set) var readerPanicked = false
-    public private(set) var startupError: (any Error)?
-    public var showLoading: Bool { model?.showLoading ?? false }
+    public private(set) var startupError: (any Swift.Error)?
+    public var showLoading: Swift.Bool { model?.showLoading ?? false }
     public var key: Key {
         get { model?.key ?? pendingKey }
         set {
@@ -77,15 +78,15 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
 
     private var model: QueryModel<Key, Frame>?
     private var pendingKey: Key
-    private var generation: UInt64 = 0
+    private var generation: Swift.UInt64 = 0
     private var restore: (@Sendable () async -> Data?)?
-    private var connect: (@MainActor (Key) async throws -> ObservedQuery)?
+    private var connect: (@_Concurrency.MainActor (Key) async throws -> ObservedQuery)?
 
     /// Scope a model to one session. Opening the real source can wait for
     /// authentication or a database while the view already displays rows.
     public init(key: Key, placeholder: Data? = nil,
                 restore: (@Sendable () async -> Data?)? = nil,
-                connect: @escaping @MainActor (Key) async throws -> ObservedQuery) {
+                connect: @escaping @_Concurrency.MainActor (Key) async throws -> ObservedQuery) {
         pendingKey = key
         self.restore = restore
         self.connect = connect
@@ -93,7 +94,7 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
         isPlaceholderData = placeholder != nil
     }
 
-    public init(key: Key, placeholder: Data? = nil, loadingDelay: Duration = .milliseconds(150),
+    public init(key: Key, placeholder: Data? = nil, loadingDelay: Swift.Duration = .milliseconds(150),
                 open: @escaping (Key) -> QuerySession<Key, Frame>) {
         data = placeholder
         isPlaceholderData = placeholder != nil
@@ -101,7 +102,7 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
         model = QueryModel(key: key, loadingDelay: loadingDelay, loading: { $0.isFetching }, open: open)
     }
 
-    public init(key: Key, placeholder: Data? = nil, loadingDelay: Duration = .milliseconds(150),
+    public init(key: Key, placeholder: Data? = nil, loadingDelay: Swift.Duration = .milliseconds(150),
                 openWithPosition: @escaping (Key, QueryPosition?) -> QuerySession<Key, Frame>) {
         data = placeholder
         isPlaceholderData = placeholder != nil
@@ -110,7 +111,7 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
                            openWithPosition: openWithPosition)
     }
 
-    public func positionAt(revision: UInt64, index: Int) -> String? {
+    public func positionAt(revision: Swift.UInt64, index: Swift.Int) -> Swift.String? {
         guard !isPlaceholderData, !isPreviousData, !isFetching, self.revision == revision else { return nil }
         return model?.positionAt(revision: revision, index: index)
     }
@@ -137,8 +138,8 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
         let token = generation
         let initial = key
         startupError = nil
-        let disk = Task { [weak self, restore] in
-            guard let value = await restore?(), !Task.isCancelled, let self,
+        let disk = _Concurrency.Task { [weak self, restore] in
+            guard let value = await restore?(), !_Concurrency.Task.isCancelled, let self,
                   generation == token, key == initial, revision == nil else { return }
             data = value
             isPlaceholderData = true
@@ -151,12 +152,12 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
             isFetching = true
             do {
                 let source = try await connect(initial)
-                guard generation == token, !Task.isCancelled else { return }
+                guard generation == token, !_Concurrency.Task.isCancelled else { return }
                 guard let ready = source.model else { throw ConnectionError.nestedDeferredSource }
                 ready.key = pendingKey
                 model = ready
             } catch {
-                guard generation == token, !Task.isCancelled else { return }
+                guard generation == token, !_Concurrency.Task.isCancelled else { return }
                 startupError = error
                 isFetching = false
                 await disk.value
@@ -170,9 +171,9 @@ public final class ObservedQuery<Key: Equatable, Data: Sendable, Failure: Sendab
         }
     }
 
-    private enum ConnectionError: Error { case nestedDeferredSource }
+    private enum ConnectionError: Swift.Error { case nestedDeferredSource }
 
-    public func visible(revision: UInt64, range: Range<Int>) {
+    public func visible(revision: Swift.UInt64, range: Swift.Range<Swift.Int>) {
         model?.visible(revision: revision, range: range)
     }
 }

@@ -1,3 +1,29 @@
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.Any
+import kotlin.Boolean
+import kotlin.Long
+import kotlin.UInt
+import kotlin.collections.List
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import whit.query.PositionAccess
+import whit.query.QueryState
+import whit.query.Viewport
+import whit.query.queryPositionLayout
+import whit.query.queryPositionSaver
+import whit.query.rememberQueryPosition
+import whit.query.rememberQueryState
+import whit.query.rememberViewport
+import whit.query.restoreViewport
+
 @IF_POSITION@
 
 val @NAME@PositionSaver = queryPositionSaver
@@ -5,7 +31,7 @@ val @NAME@PositionSaver = queryPositionSaver
 @END_POSITION@
 
 @Composable
-fun @NAME@Queries.rememberQuery(
+fun <@TYPES@> @NAME@Queries<@TYPES@>.rememberQuery(
     filter: @KEY@,
     listState: LazyListState,
     itemKey: (@VALUE@) -> Any,
@@ -14,7 +40,7 @@ fun @NAME@Queries.rememberQuery(
     debounceMs: UInt = defaultDebounceMs,
     keepPrevious: Boolean = defaultKeepPrevious,
     loadingDelayMillis: Long = defaultLoadingDelayMillis,
-    lifecycle: androidx.lifecycle.Lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle,
+    lifecycle: Lifecycle = LocalLifecycleOwner.current.lifecycle,
 @IF_POSITION@
     restoring: MutableState<@NAME@Position?>? = null,
 @ELSE_POSITION@
@@ -22,7 +48,7 @@ fun @NAME@Queries.rememberQuery(
 ): QueryState<List<@VALUE@>, @ERROR@> {
     val filters = remember(this, listState, anchor) { MutableStateFlow(filter) }
     SideEffect { filters.value = filter }
-    val ranges = remember(this, listState, anchor) { kotlinx.coroutines.flow.MutableSharedFlow<Viewport>(replay = 1) }
+    val ranges = remember(this, listState, anchor) { MutableSharedFlow<Viewport>(replay = 1) }
 @IF_POSITION@
     val access = remember(this, listState, ranges) { PositionAccess() }
     val latestSaved by rememberUpdatedState(restoring)

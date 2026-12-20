@@ -155,3 +155,67 @@ search restoration on both platforms.
 ## Build the JVM artifact
 
 Use Gradle 8.14.3 and JDK 17 or 21. Run `gradle -p query/kotlin build` from the repository root to create the binary and sources jars under query/kotlin/build/libs. For a local consumer, `gradle -p query/kotlin publishToMavenLocal` installs dev.whit.query:whit-query:0.1.0-SNAPSHOT. The host supplies Compose runtime and foundation. The build compiles against JetBrains Compose Desktop 1.8.2 and does not bundle a UI toolkit. For Android builds that need to compile against a particular Compose BOM, include the `kotlin/src/main/kotlin` and `kotlin/src/main/compose` source directories in the Android module instead.
+
+## UniFFI settings
+
+The generated files never spell your own types. Swift reads them from
+associated types of protocols that UniFFI's declarations satisfy, such as
+`SearchStore.WhitKey`. Kotlin infers them from UniFFI's declarations when
+you call the factory function, so `SearchQueries(scope, store)` returns
+`SearchQueries<String, Row, SearchFailure>`. Write those type arguments
+where you name the class in a parameter or property. As a result, any
+`uniffi.toml` setting for your own types works as UniFFI applies it: renames,
+custom types and their imports, packages of other crates.
+
+Whit reads only the component's `uniffi.toml`, and only the sections for
+the languages it generates. The types Whit's macros generate (`…Store`,
+`…Command`, their snapshots, payloads and outcomes, and `WhitTrace`) must
+stay in the bindings. Those whose names the files write must also keep the
+names the macros give them; the others, such as Swift's `SearchPhase`, may
+be renamed.
+
+| Setting | Effect on the generated files |
+| --- | --- |
+| Kotlin `package_name` | Used for the generated files. |
+| Swift `omit_argument_labels` | Calls and conformances omit labels to match. |
+| `rename`, `exclude`, `custom_types` of your own types or of members the files do not use | Followed by inference. Nothing is printed. |
+| `exclude` of a Whit type, `rename` of a Whit type whose name the files write, or either for a member, Swift argument label or enum field the files use | Refused (see below). |
+| Other UniFFI 0.33 keys | None. Compile the Swift files into the module of the Swift bindings. |
+
+| When | Query build (`--query`, `whit query generate`) | Tracing helpers only |
+| --- | --- | --- |
+| No `uniffi.toml`, or settings that leave Whit's types alone | Nothing | Nothing |
+| A `rename` or `exclude` key names a Whit type or something the files use | Error naming the entry and the item | Warning. That language's helpers are skipped |
+| One of your types takes a top-level name the files declare, such as `SearchQueries`, or a name Swift reaches without a module name, such as `QueryDriver` | Error naming both. Rename your type in Rust or with `rename` | Warning. That language's helpers are skipped |
+| An unknown key in the section of a generated language | Error. Remove it, or update Whit for a newer UniFFI | Warning. That language's helpers are skipped |
+| A value of the wrong type, such as `omit_argument_labels = "yes"`, which UniFFI also rejects | Error | Warning. That language's helpers are skipped |
+| A section for another language, such as `[bindings.python]` | Nothing | Nothing |
+
+Your types may take any other name, such as `Flow`, `SideEffect`,
+`Duration` or `Dispatch`. The files name everything from outside their
+package or module unambiguously: Kotlin imports each name it uses (an
+explicit import wins over the package's own types, and the query handle is
+imported under another name), and Swift qualifies names from the standard
+library and system modules with their module, such as `Swift.Duration` or
+`Foundation.DispatchQueue`. Names nested in the generated classes, such as
+Swift's `SearchQueries.Store` or Kotlin's type parameters, never hide your
+types.
+
+Swift still reaches a few names without a module name: the modules it
+qualifies with, the runtime types a query uses (`QueryDriver`,
+`ObservedQuery` and the like), and `TaskLocal`, which the `@TaskLocal` macro
+expands to. Whit checks the names listed in the generated files and the
+runtime sources they use. A pager refers to `QueryPosition` only when it
+saves positions. In that case, naming the pager `Query` would generate
+`typealias QueryPosition = QueryPosition`, so Whit rejects that name.
+An app with only commands may name a type `Subscription`.
+
+The Swift runtime follows the same rules as the generated files, whether you
+import the WhitQuery package or compile its sources into the module of the
+bindings. In the latter case the runtime's own top-level types also share
+that module, and the compiler reports a type of yours with the same name as
+a redeclaration. In Swift, the types of every crate in the library count,
+since they share the module.
+
+Unknown keys are refused because UniFFI ignores keys it does not know, so a
+setting from a newer UniFFI could change the API without Whit noticing.
