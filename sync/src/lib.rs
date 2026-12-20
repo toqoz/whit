@@ -11,10 +11,11 @@ mod pull;
 mod worker;
 use driver::{Alarm, Failures, NotBefore};
 pub use driver::{
-    Backoff, Clock, Driver, Event, Failure, Job, Next, PushReport, Report, StepFailure, SystemClock,
+    Backoff, Clock, Driver, Event, Failure, Job, JobKind, Next, PushReport, Report, StepFailure,
+    SystemClock,
 };
 pub use pull::Pull;
-pub use worker::{Engine, Handle, Options, Worker};
+pub use worker::{Engine, Handle, Handler, Options, PullOutcome, Worker};
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
@@ -896,6 +897,19 @@ impl Run<'_> {
     /// This run owns the account's sync (a concurrent start does not).
     pub fn owns(&self) -> bool {
         self.owner.is_some()
+    }
+
+    /// End this run early with a job failure and return its accumulated batch.
+    /// Use instead of dropping an unfinished run when the failure is known.
+    pub fn fail(mut self, failure: Failure) -> Batch {
+        #[cfg(feature = "tracing")]
+        self.close_trace(match failure {
+            Failure::Interrupted => "interrupted",
+            _ => "failed",
+        });
+        #[cfg(not(feature = "tracing"))]
+        let _ = failure;
+        std::mem::take(&mut self.batch)
     }
 
     /// Bound scans per queue across this entire run, including wake-driven passes.

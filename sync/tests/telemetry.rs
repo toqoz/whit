@@ -1,7 +1,41 @@
 #![cfg(feature = "tracing")]
 
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 use whit_sqlite::{Config, Database, Error, Session};
-use whit_sync::{Decision, Outbox, Pull, Push, Revision, Runner, Step};
+use whit_sync::{
+    Batch, Decision, Engine, Failure, Handler, Options, Outbox, Pull, PullOutcome, Push, Report,
+    Revision, Runner, Step, StepFailure, Worker,
+};
+
+#[derive(Clone, Default)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Capture {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Capture {
+    fn assert_run_end(&self, sent: u32, end: &str) {
+        let log = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        let fields = format!("sent={sent} ");
+        let runs: Vec<_> = log
+            .lines()
+            .filter(|line| {
+                line.contains("sync.run") && line.contains(&fields) && line.contains("end=")
+            })
+            .collect();
+        assert_eq!(runs.len(), 1, "{log}");
+        assert!(runs[0].contains(&format!(r#"end="{end}""#)), "{log}");
+    }
+}
 
 struct Transport;
 impl Push<String, String> for Transport {
@@ -32,19 +66,7 @@ impl Push<String, String> for Transport {
 
 #[test]
 fn traces_cross_transport_without_exposing_payloads_or_leaking_context() {
-    use std::sync::{Arc, Mutex};
     use whit_tracing::http::{Method, Request, Response};
-    #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for Capture {
-        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(bytes);
-            Ok(bytes.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
 
     let dir = tempfile::tempdir().unwrap();
     let db = Database::open(
@@ -163,4 +185,110 @@ fn tick() -> std::time::Instant {
 
 fn runner() -> Runner {
     Runner::with_clock(Default::default(), std::sync::Arc::new(tick))
+}
+
+#[test]
+fn explicit_run_failures_keep_the_batch_and_release_the_runner() {
+    let output = Capture::default();
+    let writer = output.clone();
+    let subscriber = whit_tracing::subscriber(move || writer.clone());
+    let runner = Runner::default();
+    tracing::subscriber::with_default(subscriber, || {
+        for (sent, failure, end) in [
+            (11, Failure::Interrupted, "interrupted"),
+            (12, Failure::Transient, "failed"),
+            (13, Failure::Outage, "failed"),
+            (14, Failure::Unauthorized, "failed"),
+        ] {
+            let mut run = runner.start();
+            assert!(run.owns());
+            run.next_push().unwrap().sent = sent;
+            let batch = run.fail(failure);
+            assert_eq!(batch.sent, sent);
+            output.assert_run_end(sent, end);
+        }
+        assert!(runner.start().owns());
+    });
+}
+
+#[test]
+fn worker_uses_the_same_run_ends_for_stop_and_step_failures() {
+    // The engine runs on its own thread, so a thread-local subscriber
+    // would not see its spans. Other tests use their own scoped subscriber.
+    let output = Capture::default();
+    let writer = output.clone();
+    tracing::subscriber::set_global_default(whit_tracing::subscriber(move || writer.clone()))
+        .unwrap();
+
+    struct StopDuringPush {
+        owner: Arc<Mutex<Option<Worker>>>,
+        failure: Option<Failure>,
+        sent: u32,
+        result: mpsc::Sender<Report>,
+    }
+
+    impl Handler for StopDuringPush {
+        fn push(&mut self, batch: &mut Batch) -> Result<(), Failure> {
+            batch.sent = self.sent;
+            // Stop on the worker thread, while the owning run is active.
+            // If this push succeeds, the next (pull) step is interrupted.
+            self.owner.lock().unwrap().take().unwrap().stop();
+            self.failure.map_or(Ok(()), Err)
+        }
+
+        fn pull(&mut self, _: &Batch) -> Result<PullOutcome, Failure> {
+            panic!("a stopped worker must not pull");
+        }
+
+        fn finished(&mut self, report: Report, _: &Batch) {
+            self.result.send(report).unwrap();
+        }
+    }
+
+    for (sent, failure, expected, end) in [
+        (
+            21,
+            None,
+            StepFailure::Pull(Failure::Interrupted),
+            "interrupted",
+        ),
+        (
+            22,
+            Some(Failure::Interrupted),
+            StepFailure::Push(Failure::Interrupted),
+            "interrupted",
+        ),
+        (
+            23,
+            Some(Failure::Transient),
+            StepFailure::Push(Failure::Transient),
+            "failed",
+        ),
+    ] {
+        let engine = Engine::new(Options {
+            start_paused: true,
+            ..Options::default()
+        });
+        engine.handle().refresh();
+        let owner = Arc::new(Mutex::new(None));
+        let (result, received) = mpsc::channel();
+        let worker = engine
+            .spawn(StopDuringPush {
+                owner: owner.clone(),
+                failure,
+                sent,
+                result,
+            })
+            .unwrap();
+        {
+            let mut slot = owner.lock().unwrap();
+            *slot = Some(worker);
+            slot.as_ref().unwrap().resume();
+        }
+        let report = received.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(report.failure, Some(expected));
+        assert!(report.push.progressed);
+        assert!(!report.pulled);
+        output.assert_run_end(sent, end);
+    }
 }
