@@ -332,3 +332,58 @@ fn commits_start_pushes_from_the_first_write() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn manual_retry_covers_an_outage_and_delivery_even_if_the_request_precedes_failure() {
+    for during_push in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::open(dir.path().join("test.db"), Config::default(), &[SCHEMA]).unwrap();
+        db.write(|tx| NOTES.schedule(tx, "note".into(), "user"))
+            .unwrap();
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink(sent.clone());
+        let now = Instant::now();
+        let engine = Engine::new(Options {
+            clock: Arc::new(move || now),
+            ..Options::default()
+        });
+        let (give, take) = mpsc::channel::<Arc<Worker>>();
+        let (published, result) = mpsc::channel();
+        let mut first = true;
+        let worker = Arc::new(
+            engine
+                .spawn(handler(move |step| {
+                    let Step::Push(batch) = step else {
+                        published.send(()).unwrap();
+                        return Ok(());
+                    };
+                    let mut pending = NOTES.deliveries(&db, &sink, batch);
+                    while let Some(delivery) = pending.next().unwrap() {
+                        if std::mem::take(&mut first) {
+                            // Request a retry from the worker itself before the failed
+                            // delivery has recorded a deadline.
+                            if during_push {
+                                take.recv_timeout(LONG).unwrap().retry_sync_and_wait();
+                            }
+                            delivery.settle(false).unwrap();
+                            return Err(Failure::Outage);
+                        }
+                        delivery.settle(true).unwrap();
+                    }
+                    Ok(())
+                }))
+                .unwrap(),
+        );
+        if during_push {
+            give.send(worker.clone()).unwrap();
+        } else {
+            // The ordinary refresh leaves the outage in force.
+            worker.refresh_and_wait();
+            assert!(result.try_recv().is_err());
+            worker.retry_sync_and_wait();
+        }
+        result.recv_timeout(LONG).unwrap();
+        assert_eq!(*sent.lock().unwrap(), ["note"]);
+        assert!(result.try_recv().is_err());
+    }
+}
