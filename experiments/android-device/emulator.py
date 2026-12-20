@@ -101,6 +101,9 @@ def main(out, command):
         manager = tools[-1]
     os.environ['PATH'] = os.pathsep.join([str(sdk/'platform-tools'), str(manager.parent),
                                           str(sdk/'emulator'), os.environ['PATH']])
+    gpu = os.environ.get('WHIT_GPU', 'swiftshader')
+    if gpu not in ('host', 'swiftshader'):
+        raise ValueError('Expected WHIT_GPU=host or swiftshader')
     arch = 'arm64-v8a' if platform.machine() in ('arm64', 'aarch64') else 'x86_64'
     abi = os.environ.get('WHIT_ABI', arch)
     if abi not in ('arm64-v8a', 'x86_64'):
@@ -137,12 +140,19 @@ def main(out, command):
         with (out/'emulator.log').open('w') as log:
             emulator = sp.Popen([sdk/'emulator/emulator', '-avd', name, '-port', str(port),
                                  '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot',
-                                 '-gpu', 'swiftshader', '-memory', '2048'],
+                                 '-gpu', gpu, '-memory', '2048'],
                                 env=dict(os.environ, ANDROID_AVD_HOME=str(avds)),
                                 stdout=log, stderr=sp.STDOUT, start_new_session=True)
         wait_for_boot(emulator, serial, name)
         if stopping:
             raise SystemExit(128+stopping)
+        info = adb('-s', serial, 'shell', 'dumpsys', 'SurfaceFlinger', timeout=25)
+        renderer = '\n'.join(line.strip() for line in info.splitlines() if 'GLES:' in line)
+        (out/'renderer.txt').write_text(renderer+'\n')
+        print('Renderer', renderer, flush=True)
+        if gpu == 'host' and (not renderer or any(word in renderer.lower() for word in
+                ('swiftshader', 'llvmpipe', 'lavapipe', 'software'))):
+            raise RuntimeError('No confirmed host renderer. See renderer.txt')
         print('Booted', serial, name, 'PID', emulator.pid, flush=True)
         env = dict(os.environ, ANDROID_SERIAL=serial, WHIT_SERIAL=serial, WHIT_ABI=abi,
                    WHIT_OUT=str(out), WHIT_EMULATOR_PID=str(emulator.pid))

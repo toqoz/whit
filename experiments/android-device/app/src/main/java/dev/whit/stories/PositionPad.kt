@@ -26,7 +26,7 @@ import java.util.Locale
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun PositionPad(onContact: (phase: Char, x: Float, y: Float) -> Unit) {
+fun PositionPad(modifier: Modifier, onContact: (phase: Char, x: Float, y: Float) -> Unit) {
     var bounds by remember { mutableStateOf(IntSize.Zero) }
     var active by remember { mutableIntStateOf(-1) }
     var point by remember { mutableStateOf(Offset(.5f, .5f)) }
@@ -48,7 +48,7 @@ fun PositionPad(onContact: (phase: Char, x: Float, y: Float) -> Unit) {
     }
 
     Canvas(
-        Modifier.size(320.dp, 192.dp)
+        modifier.size(320.dp, 192.dp)
             .onSizeChanged { bounds = it }
             .pointerInteropFilter { event ->
                 // Keep the original finger even when Android reorders pointer indices.

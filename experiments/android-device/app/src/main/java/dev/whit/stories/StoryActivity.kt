@@ -22,7 +22,14 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.ComposeView
+import kotlinx.coroutines.launch
 import java.io.File
 import java.io.PrintWriter
 import java.nio.ByteBuffer
@@ -46,7 +53,10 @@ class StoryActivity : ComponentActivity() {
     private val writer = HandlerThread("whit-crop").apply { start() }
     private val worker = Handler(writer.looper)
     private val encoder = Encoder()
-    private var image = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+    private var image: Bitmap? = null
+    private var captureLayer: ((Int, Double) -> Unit)? = null
+    private var useLayer = false
+    private val layerDrawn = Runnable { requestCrop() }
     private var previous: Bitmap? = null
     private val generation = mutableIntStateOf(0)
     @Volatile private var connection: LocalSocket? = null
@@ -61,7 +71,7 @@ class StoryActivity : ComponentActivity() {
     private val retry = Runnable { requestCrop() }
     private val draw = ViewTreeObserver.OnPreDrawListener {
         // The renderer collects these callbacks before it calls onDraw.
-        if (client != null) pad.viewTreeObserver.registerFrameCommitCallback { requestCrop() }
+        if (!useLayer && client != null) pad.viewTreeObserver.registerFrameCommitCallback { requestCrop() }
         true
     }
 
@@ -75,12 +85,40 @@ class StoryActivity : ComponentActivity() {
         // still unwinding. Give each instance its own rendezvous point.
         val endpoint = "whit_" + UUID.randomUUID()
         server = LocalServerSocket(endpoint)
+        useLayer = intent.getStringExtra("capture") == "layer"
         trace = File(filesDir, "contacts.csv").printWriter()
         val surround = FrameLayout(this).apply { setBackgroundColor(Color.MAGENTA) }
         pad = ComposeView(this).apply {
             setContent {
+                val capture = if (useLayer) {
+                    // The same recorded commands feed the real Android window
+                    // and the snapshot. Do not wait for the window to commit.
+                    val layer = rememberGraphicsLayer()
+                    val scope = rememberCoroutineScope()
+                    Modifier.drawWithContent {
+                        layer.record { this@drawWithContent.drawContent() }
+                        drawLayer(layer)
+                        captureLayer = { id, start ->
+                            scope.launch {
+                                try {
+                                    val bitmap = layer.toImageBitmap().asAndroidBitmap()
+                                    worker.post { readLayer(bitmap, id, start) }
+                                } catch (e: Exception) {
+                                    if (!closed) {
+                                        Log.e("WhitStory", "Layer snapshot failed", e)
+                                        finish()
+                                    }
+                                }
+                            }
+                        }
+                        if (client != null) {
+                            main.removeCallbacks(layerDrawn)
+                            main.post(layerDrawn)
+                        }
+                    }
+                } else Modifier
                 key(generation.intValue) {
-                    PositionPad { phase, x, y ->
+                    PositionPad(capture) { phase, x, y ->
                         trace.println("$serial,$phase,$x,$y,${ms()},${generation.intValue}")
                         trace.flush()
                     }
@@ -124,7 +162,7 @@ class StoryActivity : ComponentActivity() {
                 Log.i("WhitStory", "Bridge connected")
                 client = socket
                 main.post {
-                    pad.invalidate()
+                    if (useLayer) requestCrop() else pad.invalidate()
                     scheduleRecovery()
                 }
                 while (!closed) {
@@ -198,8 +236,7 @@ class StoryActivity : ComponentActivity() {
         scheduleRecovery()
     }
 
-    // Commit callbacks drive normal updates. One trailing read covers a missed
-    // notification. The same bitmap is never written while it is being encoded.
+    // At most one readback and one more request for the latest state.
     private fun scheduleRecovery() {
         main.removeCallbacks(retry)
         main.postDelayed(retry, 160)
@@ -211,49 +248,83 @@ class StoryActivity : ComponentActivity() {
             pending = true
             return
         }
+        val id = serial
+        val start = dispatched
+        if (useLayer) {
+            val snapshot = captureLayer ?: return
+            copying = true
+            snapshot(id, start)
+            return
+        }
         val p = IntArray(2)
         pad.getLocationInWindow(p)
         val rect = Rect(p[0], p[1], p[0]+W, p[1]+H)
-        val id = serial
-        val start = dispatched
+        val target = image ?: Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
         copying = true
-        PixelCopy.request(window, rect, image, { status ->
-            if (closed) return@request
-            try {
-                if (status == PixelCopy.SUCCESS) {
-                    val sampled = ms()
-                    // A lift often changes just the dot at the bottom of the
-                    // image. Avoid scanning a long IntArray prefix on ART.
-                    val last = previous
-                    if (last == null || !image.sameAs(last)) {
-                        encoder.write(image, client!!, id, start, sampled)
-                        if (last == null) Log.i("WhitStory", "Sent initial crop")
-                        previous = image
-                        image = last ?: Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
-                    }
-                } else {
-                    Log.w("WhitStory", "PixelCopy failed with $status")
-                }
-            } catch (e: Exception) {
-                if (!closed) Log.e("WhitStory", "Frame stream failed", e)
-                main.post { finish() }
-            } finally {
-                main.post {
-                    copying = false
-                    if (status == PixelCopy.SUCCESS) attempts = 0
-                    if (pending) {
-                        pending = false
-                        requestCrop()
-                    } else if (status != PixelCopy.SUCCESS && ++attempts < 6) {
-                        main.postDelayed(retry, 50)
-                    }
-                }
+        PixelCopy.request(window, rect, target, { status ->
+            if (status == PixelCopy.SUCCESS) {
+                publish(target, id, start)
+            } else {
+                Log.w("WhitStory", "PixelCopy failed with $status")
+                completed(false)
             }
         }, worker)
     }
 
+    // Android 15 returns a hardware bitmap from the layer. Only read the
+    // pixels on the worker. Never read a RenderNode from that thread.
+    private fun readLayer(bitmap: Bitmap, id: Int, start: Double) {
+        if (closed) {
+            bitmap.recycle()
+            return
+        }
+        val readable = try {
+            if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
+            else checkNotNull(bitmap.copy(Bitmap.Config.ARGB_8888, false)).also { bitmap.recycle() }
+        } catch (e: Exception) {
+            Log.e("WhitStory", "Readback failed", e)
+            main.post { finish() }
+            return
+        }
+        publish(readable, id, start)
+    }
+
+    private fun publish(frame: Bitmap, id: Int, start: Double) {
+        if (closed) return
+        try {
+            val sampled = ms()
+            check(frame.width == W && frame.height == H)
+            val last = previous
+            if (last == null || !frame.sameAs(last)) {
+                encoder.write(frame, client!!, id, start, sampled)
+                if (last == null) Log.i("WhitStory", "Sent initial crop")
+                previous = frame
+                if (useLayer) last?.recycle() else image = last
+            } else if (useLayer) frame.recycle()
+        } catch (e: Exception) {
+            if (!closed) Log.e("WhitStory", "Frame stream failed", e)
+            main.post { finish() }
+        } finally {
+            completed(true)
+        }
+    }
+
+    private fun completed(success: Boolean) {
+        main.post {
+            copying = false
+            if (success) attempts = 0
+            if (pending) {
+                pending = false
+                requestCrop()
+            } else if (!success && ++attempts < 6) {
+                main.postDelayed(retry, 50)
+            }
+        }
+    }
+
     override fun onDestroy() {
         closed = true
+        captureLayer = null
         main.removeCallbacksAndMessages(null)
         if (pad.viewTreeObserver.isAlive) pad.viewTreeObserver.removeOnPreDrawListener(draw)
         connection?.close()

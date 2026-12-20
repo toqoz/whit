@@ -11,7 +11,7 @@ import sys
 import time
 
 PKG = 'dev.whit.stories'
-OUT = Path(os.environ['WHIT_OUT'])
+ROOT = Path(os.environ['WHIT_OUT'])
 SERIAL = os.environ['WHIT_SERIAL']
 
 
@@ -59,14 +59,17 @@ def idle(out):
     (out/'idle.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
-def main(tmp):
+def preview(tmp, out, capture, compare):
     token = secrets.token_hex(16)
-    adb('install', '-t', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
+    out.mkdir(parents=True, exist_ok=True)
+    print('Starting', capture, 'in', out, flush=True)
+    adb('shell', 'am', 'force-stop', PKG)
+    adb('shell', 'run-as', PKG, 'rm', '-f', 'files/bounds')
     forward = bridge = None
     try:
         testing = os.environ.get('TEST_BROWSER') == '1'
         adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token,
-            '--ez', 'recreate', 'true' if testing else 'false', timeout=60)
+            '--es', 'capture', capture, '--ez', 'recreate', 'true' if testing else 'false', timeout=60)
         adb('shell', 'wm', 'dismiss-keyguard')
         for _ in range(120):
             bounds, _, endpoint = guest('bounds').rpartition(' ')
@@ -76,7 +79,7 @@ def main(tmp):
         else:
             raise RuntimeError('No 960x576 Compose view: ' + bounds)
         print('Compose bounds', bounds, flush=True)
-        (OUT/'bounds').write_text(bounds+'\n')
+        (out/'bounds').write_text(bounds+'\n')
         socket = tmp/('pad-'+secrets.token_hex(4)+'.sock')
         adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:'+endpoint)
         forward = 'localfilesystem:'+str(socket)
@@ -87,16 +90,18 @@ def main(tmp):
             raise RuntimeError('No catalog endpoint')
         (tmp/'url').write_text(url)
         if testing:
-            sp.run(['node', '../ios-device/browser-test.mjs', tmp, OUT], timeout=180, check=True)
-            verify(OUT, 0, 0)
-            sp.run(['node', 'session.mjs', tmp, OUT], timeout=120, check=True)
+            sp.run(['node', '../ios-device/browser-test.mjs', tmp, out], timeout=180, check=True)
+            verify(out, 0, 0)
+            sp.run(['node', 'session.mjs', tmp, out], timeout=120, check=True)
             rows = list(csv.reader(guest('contacts.csv').splitlines()))
             assert [row[1] + row[5] for row in rows[-30:]] == [
                 phase+str(i) for i in range(1, 11) for phase in 'BME']
             if sys.platform == 'linux':
-                idle(OUT)
-            (OUT/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))
-            warm = OUT/'warm'
+                idle(out)
+            (out/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))
+            if compare:
+                return
+            warm = out/'warm'
             warm.mkdir()
             time.sleep(30)
             if sys.platform == 'linux':
@@ -121,7 +126,7 @@ def main(tmp):
             bridge.wait(timeout=4)
         if forward is not None:
             adb('forward', '--remove', forward)
-        (OUT/'contacts.csv').write_text(guest('contacts.csv')+'\n')
+        (out/'contacts.csv').write_text(guest('contacts.csv')+'\n')
 
 
 if __name__ == '__main__':
@@ -129,4 +134,14 @@ if __name__ == '__main__':
         raise SystemExit(128+signum)
 
     signal.signal(signal.SIGTERM, stop)
-    main(Path(sys.argv[1]).resolve())
+    tmp = Path(sys.argv[1]).resolve()
+    adb('install', '-t', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
+    if os.environ.get('WHIT_COMPARE') == '1' and os.environ.get('TEST_BROWSER') == '1':
+        # Reuse the AVD and APK. Restart only the fixture between trials.
+        for i, capture in enumerate(('pixel', 'layer', 'layer', 'pixel'), 1):
+            preview(tmp, ROOT/f'{i}-{capture}', capture, True)
+    else:
+        capture = os.environ.get('WHIT_CAPTURE', 'pixel')
+        if capture not in ('pixel', 'layer'):
+            raise ValueError('Expected WHIT_CAPTURE=pixel or layer')
+        preview(tmp, ROOT, capture, False)
