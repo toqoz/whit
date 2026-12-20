@@ -1,4 +1,4 @@
-"""Run one command against an exclusively owned, disposable Android 15 AVD."""
+"""Run one command against an exclusively owned, disposable Android AVD."""
 import json
 import os
 from pathlib import Path
@@ -101,6 +101,9 @@ def main(out, command):
         manager = tools[-1]
     os.environ['PATH'] = os.pathsep.join([str(sdk/'platform-tools'), str(manager.parent),
                                           str(sdk/'emulator'), os.environ['PATH']])
+    api = os.environ.get('WHIT_ANDROID_API', '35')
+    if api not in ('34', '35'):
+        raise ValueError('Expected WHIT_ANDROID_API=34 or 35')
     gpu = os.environ.get('WHIT_GPU', 'swiftshader')
     if gpu not in ('host', 'swiftshader'):
         raise ValueError('Expected WHIT_GPU=host or swiftshader')
@@ -122,7 +125,7 @@ def main(out, command):
         avd = avds/(name+'.avd')
         manager_env = dict(os.environ, ANDROID_USER_HOME=str(home), ANDROID_SDK_HOME=tmp,
                            ANDROID_AVD_HOME=str(avds), ANDROID_EMULATOR_HOME=str(home))
-        sp.run([manager, 'create', 'avd', '-n', name, '-k', f'system-images;android-35;default;{abi}',
+        sp.run([manager, 'create', 'avd', '-n', name, '-k', f'system-images;android-{api};default;{abi}',
                 '-d', 'pixel_6', '-p', avd], input='no\n', text=True, check=True,
                env=manager_env, timeout=120)
         if not (avd/'config.ini').is_file():
@@ -134,16 +137,30 @@ def main(out, command):
         lines = [line for line in config.read_text().splitlines() if line.partition('=')[0].strip() not in geometry]
         lines.extend(f'{key}={value}' for key,value in geometry.items())
         config.write_text('\n'.join(lines)+'\n')
-        (avds/(name+'.ini')).write_text(f'path={avd}\ntarget=android-35\n')
+        (avds/(name+'.ini')).write_text(f'path={avd}\ntarget=android-{api}\n')
         if stopping:
             raise SystemExit(128+stopping)
+        # Intel macOS lacks native GLES 3.1. The API 34 control uses the
+        # host's GL path without silently substituting Vulkan software.
+        extra = []
+        if gpu == 'host':
+            extra.extend(['-accel', 'on', '-cores', '2', '-show-kernel'])
+            if api == '34':
+                extra.extend(['-feature', '-Vulkan'])
         with (out/'emulator.log').open('w') as log:
             emulator = sp.Popen([sdk/'emulator/emulator', '-avd', name, '-port', str(port),
                                  '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot',
-                                 '-gpu', gpu, '-memory', '2048'],
+                                 '-gpu', gpu, '-memory', '2048', *extra],
                                 env=dict(os.environ, ANDROID_AVD_HOME=str(avds)),
                                 stdout=log, stderr=sp.STDOUT, start_new_session=True)
-        wait_for_boot(emulator, serial, name)
+        try:
+            wait_for_boot(emulator, serial, name)
+        except TimeoutError:
+            print('Boot did not finish. Last emulator messages:', flush=True)
+            for line in (out/'emulator.log').read_text(errors='replace').splitlines()[-25:]:
+                if len(line) < 240 and 'pubkey' not in line:
+                    print(line)
+            raise
         if stopping:
             raise SystemExit(128+stopping)
         info = adb('-s', serial, 'shell', 'dumpsys', 'SurfaceFlinger', timeout=25)

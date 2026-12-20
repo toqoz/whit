@@ -64,8 +64,12 @@ jobs:
         run: |
           out="$RUNNER_TEMP/mac-probe"
           abi=x86_64
-          if [[ $(uname -m) == arm64 ]]; then abi=arm64-v8a; fi
-          sdkmanager "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;$abi" > /dev/null
+          export WHIT_ANDROID_API=34
+          if [[ $(uname -m) == arm64 ]]; then
+            abi=arm64-v8a
+            export WHIT_ANDROID_API=35
+          fi
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "system-images;android-$WHIT_ANDROID_API;default;$abi" > /dev/null
           WHIT_GPU=host WHIT_COMPARE=1 TEST_BROWSER=1 caffeinate -du bash experiments/android-device/run.sh "$out" 2>&1 | tee "$out/run.log"
           cat "$out/renderer.txt"
           python3 experiments/android-stories.py "$out"/[1-4]-*
