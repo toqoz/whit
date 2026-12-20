@@ -68,7 +68,7 @@ fun main() {
             val session = CatalogSession()
             val store = session.searches()
             val command = session.add()
-            lateinit var add: AddProductAction
+            lateinit var add: AddProductAction<String, WriteFailure>
             val queries = SearchQueries(this, store)
             lateinit var result: QueryState<List<String>, SearchFailure>
             suspend fun until(done: () -> Boolean) {
