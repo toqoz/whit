@@ -1,10 +1,9 @@
+// Reached without a module name: Swift _Concurrency os TaskLocal
 
 public enum WhitTracing {
-    // Spelled out rather than @TaskLocal, whose expansion names TaskLocal
-    // without its module.
-    private static let span = _Concurrency.TaskLocal<WhitTrace?>(wrappedValue: nil)
-
-    public static var current: WhitTrace? { span.get() }
+    // The macro's expansion names TaskLocal without its module, so the
+    // component cannot have a type named TaskLocal.
+    @TaskLocal public static var current: WhitTrace?
 
     public static func event(_ name: Swift.String) {
         current?.event(⟨name: ⟩name)
@@ -15,8 +14,8 @@ public enum WhitTracing {
         isolation: isolated (any _Concurrency.Actor)? = #isolation,
         _ work: () async throws -> T
     ) async rethrows -> T {
-        let child = WhitTrace(⟨operation: ⟩name, ⟨parent: ⟩current)
-        return try await span.withValue(child, operation: work, isolation: isolation)
+        let span = WhitTrace(⟨operation: ⟩name, ⟨parent: ⟩current)
+        return try await $current.withValue(span, operation: work, isolation: isolation)
     }
 }
 

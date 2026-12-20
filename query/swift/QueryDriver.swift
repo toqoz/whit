@@ -1,31 +1,32 @@
-import Dispatch
+// Reached without a module name: Swift _Concurrency Foundation
+import Foundation
 
 /// Serialize delivery and scheduling while independent keys read concurrently.
 /// The event source coalesces wakeups, including those sent while a read runs.
-public final class QueryDriver: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "whit.query", qos: .userInitiated)
-    private let signal: DispatchSourceUserDataAdd
-    private let timer: DispatchSourceTimer
-    private let parallelism: Int
+public final class QueryDriver: @unchecked Swift.Sendable {
+    private let queue = Foundation.DispatchQueue(label: "whit.query", qos: .userInitiated)
+    private let signal: Foundation.DispatchSourceUserDataAdd
+    private let timer: Foundation.DispatchSourceTimer
+    private let parallelism: Swift.Int
     private var active = 0
-    private let runOne: @Sendable () -> Bool
-    private let deadline: @Sendable () -> UInt64?
-    private let changed: @Sendable () -> [UInt64]
-    private var readers: [UInt64: () -> Void] = [:]
+    private let runOne: @Sendable () -> Swift.Bool
+    private let deadline: @Sendable () -> Swift.UInt64?
+    private let changed: @Sendable () -> [Swift.UInt64]
+    private var readers: [Swift.UInt64: () -> Swift.Void] = [:]
 
     public init(
-        parallelism: Int = 2,
-        runOne: @escaping @Sendable () -> Bool,
-        wakeAfterMs: @escaping @Sendable () -> UInt64?,
-        takeChanged: @escaping @Sendable () -> [UInt64]
+        parallelism: Swift.Int = 2,
+        runOne: @escaping @Sendable () -> Swift.Bool,
+        wakeAfterMs: @escaping @Sendable () -> Swift.UInt64?,
+        takeChanged: @escaping @Sendable () -> [Swift.UInt64]
     ) {
         precondition(parallelism > 0)
         self.parallelism = parallelism
         self.runOne = runOne
         deadline = wakeAfterMs
         changed = takeChanged
-        signal = DispatchSource.makeUserDataAddSource(queue: queue)
-        timer = DispatchSource.makeTimerSource(queue: queue)
+        signal = Foundation.DispatchSource.makeUserDataAddSource(queue: queue)
+        timer = Foundation.DispatchSource.makeTimerSource(queue: queue)
         signal.setEventHandler { [weak self] in self?.step() }
         timer.setEventHandler { [weak self] in self?.step() }
         timer.activate()
@@ -44,13 +45,13 @@ public final class QueryDriver: @unchecked Sendable {
         timer.schedule(deadline: .distantFuture)
         guard active < parallelism, let ms = deadline() else { return }
         if ms > 0 {
-            timer.schedule(deadline: .now() + .milliseconds(Int(clamping: ms)))
+            timer.schedule(deadline: .now() + .milliseconds(Swift.Int(clamping: ms)))
             return
         }
         // Rust atomically claims a distinct ready key per worker.
         while active < parallelism {
             active += 1
-            DispatchQueue.global(qos: .userInitiated).async { [self] in
+            Foundation.DispatchQueue.global(qos: .userInitiated).async { [self] in
                 _ = runOne()
                 queue.async { [self] in
                     active -= 1
@@ -61,11 +62,11 @@ public final class QueryDriver: @unchecked Sendable {
     }
 
     /// Conflate pending scroll events per subscription, away from the UI.
-    public func viewport(_ send: @escaping @Sendable (UInt64, Range<Int>) -> Bool)
-        -> @Sendable (UInt64, Range<Int>) -> Void {
-        let input = AsyncStream<(UInt64, Range<Int>)>.makeStream(bufferingPolicy: .bufferingNewest(1))
+    public func viewport(_ send: @escaping @Sendable (Swift.UInt64, Swift.Range<Swift.Int>) -> Swift.Bool)
+        -> @Sendable (Swift.UInt64, Swift.Range<Swift.Int>) -> Swift.Void {
+        let input = Swift.AsyncStream<(Swift.UInt64, Swift.Range<Swift.Int>)>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let sink = ViewportSink(input.continuation)
-        Task.detached(priority: .userInitiated) { [weak self, stream = input.stream] in
+        _Concurrency.Task.detached(priority: .userInitiated) { [weak self, stream = input.stream] in
             for await (revision, range) in stream {
                 if send(revision, range) { self?.wake() }
             }
@@ -75,12 +76,12 @@ public final class QueryDriver: @unchecked Sendable {
 
     /// Merge transport deltas into complete values before buffering. A slow
     /// consumer can then skip intermediate emissions without losing data.
-    public func observe<Value: Sendable>(
-        token: UInt64,
+    public func observe<Value: Swift.Sendable>(
+        token: Swift.UInt64,
         read: @escaping @Sendable (Value?) -> Value?,
-        release: @escaping @Sendable () -> Void
+        release: @escaping @Sendable () -> Swift.Void
     ) -> Subscription<Value> {
-        let (stream, output) = AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, output) = Swift.AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
         queue.async { [self] in
             precondition(readers[token] == nil, "Observer already registered")
             var last: Value?
@@ -106,7 +107,7 @@ public final class QueryDriver: @unchecked Sendable {
         })
     }
 
-    private func detach(_ token: UInt64) {
+    private func detach(_ token: Swift.UInt64) {
         queue.async { [self] in
             readers.removeValue(forKey: token)
             wake()
@@ -115,11 +116,11 @@ public final class QueryDriver: @unchecked Sendable {
 }
 
 /// Keep this handle alive for the lifetime of one consumer.
-public final class Subscription<Value: Sendable>: Sendable {
-    public let values: AsyncStream<Value>
-    private let finish: @Sendable () -> Void
+public final class Subscription<Value: Swift.Sendable>: Swift.Sendable {
+    public let values: Swift.AsyncStream<Value>
+    private let finish: @Sendable () -> Swift.Void
 
-    public init(values: AsyncStream<Value>, finish: @escaping @Sendable () -> Void) {
+    public init(values: Swift.AsyncStream<Value>, finish: @escaping @Sendable () -> Swift.Void) {
         self.values = values
         self.finish = finish
     }
@@ -128,8 +129,8 @@ public final class Subscription<Value: Sendable>: Sendable {
     deinit { finish() }
 }
 
-private final class ViewportSink: Sendable {
-    typealias Output = AsyncStream<(UInt64, Range<Int>)>.Continuation
+private final class ViewportSink: Swift.Sendable {
+    typealias Output = Swift.AsyncStream<(Swift.UInt64, Swift.Range<Swift.Int>)>.Continuation
     let output: Output
     init(_ output: Output) { self.output = output }
     deinit { output.finish() }

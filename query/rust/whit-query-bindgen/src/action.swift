@@ -1,3 +1,4 @@
+// Reached without a module name: Swift _Concurrency Foundation Observation
 
 public enum @NAME@ActionError: Swift.Error {
     case busy
@@ -40,7 +41,7 @@ public final class @NAME@Action {
         let ticket = generation
         error = nil
         @CAPTURE@let outcome: @NAME@Outcome = await withCheckedContinuation { continuation in
-            Dispatch.DispatchQueue.global(qos: .userInitiated).async { [command] in
+            Foundation.DispatchQueue.global(qos: .userInitiated).async { [command] in
                 continuation.resume(returning: @CALL@)
             }
         }

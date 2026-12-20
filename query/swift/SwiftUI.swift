@@ -1,55 +1,56 @@
+// Reached without a module name: Swift _Concurrency SwiftUI
 #if canImport(SwiftUI)
 import SwiftUI
 
 /// The query lifetime follows the enclosing view. Create the model once per
 /// identity, e.g. in @State, and mutate its key to reuse the observer.
 @available(iOS 17, macOS 14, *)
-@MainActor
-public struct QueryView<Key: Equatable, Value: Sendable, Content: View>: View {
+@_Concurrency.MainActor
+public struct QueryView<Key: Swift.Equatable, Value: Swift.Sendable, Content: SwiftUI.View>: SwiftUI.View {
     private let model: QueryModel<Key, Value>
-    private let content: (Value?, Bool) -> Content
+    private let content: (Value?, Swift.Bool) -> Content
 
     public init(_ model: QueryModel<Key, Value>,
-                @ViewBuilder content: @escaping (Value?, Bool) -> Content) {
+                @SwiftUI.ViewBuilder content: @escaping (Value?, Swift.Bool) -> Content) {
         self.model = model
         self.content = content
     }
 
-    public var body: some View {
+    public var body: some SwiftUI.View {
         content(model.value, model.showLoading)
-            .task(id: ObjectIdentifier(model)) { await model.run() }
+            .task(id: Swift.ObjectIdentifier(model)) { await model.run() }
     }
 }
 
 /// A seekable list with stable row identities. Scroll offsets remain native.
 @available(iOS 18, macOS 15, *)
-@MainActor
-public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable,
-                                ID: Hashable & Sendable, Content: View>: View {
-    private let identity: ObjectIdentifier
-    private let run: @MainActor (QueryPosition?) async -> Void
-    private let reportRange: (UInt64, Range<Int>) -> Void
+@_Concurrency.MainActor
+public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failure: Swift.Sendable,
+                                ID: Swift.Hashable & Swift.Sendable, Content: SwiftUI.View>: SwiftUI.View {
+    private let identity: Swift.ObjectIdentifier
+    private let run: @_Concurrency.MainActor (QueryPosition?) async -> Swift.Void
+    private let reportRange: (Swift.UInt64, Swift.Range<Swift.Int>) -> Swift.Void
     private let read: () -> ListPage<Row>
-    private let capture: (UInt64, Int) -> String?
+    private let capture: (Swift.UInt64, Swift.Int) -> Swift.String?
     private let filter: () -> Key
-    private let checkpoint: Binding<QueryPosition?>?
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.scenePhase) private var scenePhase
-    private let loading: () -> Bool
-    private let id: KeyPath<Row, ID>
+    private let checkpoint: SwiftUI.Binding<QueryPosition?>?
+    @SwiftUI.Environment(\.dynamicTypeSize) private var typeSize
+    @SwiftUI.Environment(\.scenePhase) private var scenePhase
+    private let loading: () -> Swift.Bool
+    private let id: Swift.KeyPath<Row, ID>
     private let content: (Row) -> Content
-    @State private var position = ScrollPosition(idType: ID.self)
-    @State private var tracking = RowTracking<ID>()
-    @State private var pending: ID?
-    @State private var interacting = false
-    @State private var idle = true
-    @State private var visibleIDs: [ID] = []
+    @SwiftUI.State private var position = SwiftUI.ScrollPosition(idType: ID.self)
+    @SwiftUI.State private var tracking = RowTracking<ID>()
+    @SwiftUI.State private var pending: ID?
+    @SwiftUI.State private var interacting = false
+    @SwiftUI.State private var idle = true
+    @SwiftUI.State private var visibleIDs: [ID] = []
     // Row heights depend on the width (rotation, Split View, Stage Manager).
-    @State private var width = 0
+    @SwiftUI.State private var width = 0
 
     public init(_ model: QueryModel<Key, PageSlice<Row, Failure>>,
-                id: KeyPath<Row, ID>, @ViewBuilder content: @escaping (Row) -> Content) {
-        identity = ObjectIdentifier(model)
+                id: Swift.KeyPath<Row, ID>, @SwiftUI.ViewBuilder content: @escaping (Row) -> Content) {
+        identity = Swift.ObjectIdentifier(model)
         run = { _ in await model.run() }
         reportRange = { model.visible(revision: $0, range: $1) }
         read = { ListPage(revision: model.value?.revision, items: model.value?.items ?? [],
@@ -63,9 +64,9 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
     }
 
     public init(_ model: ObservedQuery<Key, [Row], Failure>,
-                id: KeyPath<Row, ID>, restoring checkpoint: Binding<QueryPosition?>? = nil,
-                @ViewBuilder content: @escaping (Row) -> Content) {
-        identity = ObjectIdentifier(model)
+                id: Swift.KeyPath<Row, ID>, restoring checkpoint: SwiftUI.Binding<QueryPosition?>? = nil,
+                @SwiftUI.ViewBuilder content: @escaping (Row) -> Content) {
+        identity = Swift.ObjectIdentifier(model)
         run = { await model.run(restoring: $0) }
         reportRange = { model.visible(revision: $0, range: $1) }
         read = { ListPage(revision: model.revision, items: model.data ?? [],
@@ -84,7 +85,7 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
     private func report(_ ids: [ID], page: ListPage<Row>) {
         guard let revision = page.revision, !ids.isEmpty, pending == nil,
               tracking.initialSession == page.session else { return }
-        let visible = Set(ids)
+        let visible = Swift.Set(ids)
         let indices = page.items.indices.filter { visible.contains(page.items[$0][keyPath: id]) }
         guard let first = indices.first, let last = indices.last,
               indices.count == visible.count else { return }
@@ -92,7 +93,7 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
         reportRange(revision, first..<(last + 1))
     }
 
-    private var layout: String { "\(typeSize)/\(width)" }
+    private var layout: Swift.String { "\(typeSize)/\(width)" }
 
     private func savePosition(_ page: ListPage<Row>) {
         guard let checkpoint, tracking.userMoved, pending == nil,
@@ -101,16 +102,16 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
               visibleIDs.contains(first),
               let index = page.items.firstIndex(where: { $0[keyPath: id] == first }),
               let token = capture(revision, index) else { return }
-        let saved = QueryPosition(token: token, offset: Double(max(0, -tracking.observedOffset)), layout: layout)
+        let saved = QueryPosition(token: token, offset: Swift.Double(max(0, -tracking.observedOffset)), layout: layout)
         if saved != checkpoint.wrappedValue { checkpoint.wrappedValue = saved }
         tracking.userMoved = false
     }
 
-    public var body: some View {
+    public var body: some SwiftUI.View {
         let page = read()
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(page.items, id: id) { item in
+        SwiftUI.ScrollView {
+            SwiftUI.LazyVStack(spacing: 0) {
+                SwiftUI.ForEach(page.items, id: id) { item in
                     let key = item[keyPath: id]
                     let space = identity
                     let revision = page.identity
@@ -153,7 +154,7 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
             .scrollTargetLayout()
         }
         .scrollPosition($position, anchor: .top)
-        .onGeometryChange(for: Int.self) { Int($0.size.width.rounded()) } action: { width = $0 }
+        .onGeometryChange(for: Swift.Int.self) { Swift.Int($0.size.width.rounded()) } action: { width = $0 }
         .onScrollPhaseChange { _, phase in
             idle = phase == .idle
             interacting = phase != .idle && phase != .animating
@@ -187,7 +188,7 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
                 }
                 if initial, let saved = page.initial {
                     tracking.userMoved = false
-                    tracking.offset = -CGFloat(saved.offset(in: layout, exact: page.anchorExact))
+                    tracking.offset = -SwiftUI.CGFloat(saved.offset(in: layout, exact: page.anchorExact))
                     tracking.first = fallback
                     pending = fallback
                     position.scrollTo(id: fallback, anchor: .top)
@@ -208,43 +209,43 @@ public struct InfiniteQueryList<Key: Equatable, Row: Sendable, Failure: Sendable
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { savePosition(read()) }
         }
-        .overlay { if loading() { ProgressView() } }
+        .overlay { if loading() { SwiftUI.ProgressView() } }
         .task(id: identity) { await run(checkpoint?.wrappedValue) }
     }
 }
-private struct PageIdentity: Equatable, Sendable {
-    let revision: UInt64?
-    let session: UInt64?
-    let previous: Bool
+private struct PageIdentity: Swift.Equatable, Swift.Sendable {
+    let revision: Swift.UInt64?
+    let session: Swift.UInt64?
+    let previous: Swift.Bool
 }
 private struct ListPage<Row> {
-    let revision: UInt64?
+    let revision: Swift.UInt64?
     let items: [Row]
-    let anchorIndex: Int?
+    let anchorIndex: Swift.Int?
     var anchorExact = false
     var hasBefore = false
-    var session: UInt64? = nil
+    var session: Swift.UInt64? = nil
     var initial: QueryPosition? = nil
     var previous = false
     var loading = false
     var identity: PageIdentity { PageIdentity(revision: revision, session: session, previous: previous) }
 }
-private struct RowGeometry: Equatable, Sendable {
+private struct RowGeometry: Swift.Equatable, Swift.Sendable {
     let revision: PageIdentity
-    let y: CGFloat
-    let bottom: CGFloat
-    let contentY: CGFloat
+    let y: SwiftUI.CGFloat
+    let bottom: SwiftUI.CGFloat
+    let contentY: SwiftUI.CGFloat
 }
 
 // Updating the saved offset must not invalidate the view on every pixel.
 private final class RowTracking<ID> {
     var page: PageIdentity?
     var reportedPage: PageIdentity?
-    var initialSession: UInt64?
+    var initialSession: Swift.UInt64?
     var userMoved = false
     var observedFirst: ID?
-    var observedOffset: CGFloat = 0
+    var observedOffset: SwiftUI.CGFloat = 0
     var first: ID?
-    var offset: CGFloat = 0
+    var offset: SwiftUI.CGFloat = 0
 }
 #endif

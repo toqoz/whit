@@ -114,8 +114,9 @@ def compile_kotlin(out):
 
 
 def compile_swift(out):
-    """Type-check the generated Swift when a compiler is available, against
-    the runtime built as its own WhitQuery module as apps use it."""
+    """Type-check the generated Swift when a compiler is available, both
+    against the runtime built as the WhitQuery module and with the runtime's
+    sources in the same module, the two ways query/README.md describes."""
     if not shutil.which("swiftc"):
         return "skipped"
     swift = out / "swift"
@@ -131,6 +132,12 @@ def compile_swift(out):
     subprocess.run(
         ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck", "-I", str(runtime),
          *map(str, swift.glob("*.swift")),
+         *[a for m in maps for a in ("-Xcc", f"-fmodule-map-file={m}")]],
+        check=True,
+    )
+    subprocess.run(
+        ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck",
+         *map(str, swift.glob("*.swift")), *map(str, (ROOT / "query/swift").glob("*.swift")),
          *[a for m in maps for a in ("-Xcc", f"-fmodule-map-file={m}")]],
         check=True,
     )
@@ -269,7 +276,9 @@ CONFIG_CASES = [
          failure="WhitModels.swift declares SearchQueries, and so does SearchQueries in config_test"),
     case("type named like a runtime one",
          code="#[derive(uniffi::Record)]\npub struct QueryDriver { pub id: u32 }\n",
-         failure="Whit's Swift runtime (QueryDriver.swift) declares QueryDriver, and so does QueryDriver in config_test"),
+         failure="WhitModels.swift refers to QueryDriver without a module name, but QueryDriver in config_test takes that name"),
+    case("type named like a private runtime one",
+         code="#[derive(uniffi::Record)]\npub struct ListPage { pub id: u32 }\n"),
     case("type in another crate renamed to a generated name",
          shared='[bindings.swift.rename]\nItem = "SearchQueries"\n',
          failure="WhitModels.swift declares SearchQueries, and so does Item in shared"),

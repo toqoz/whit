@@ -186,22 +186,33 @@ be renamed.
 | --- | --- | --- |
 | No `uniffi.toml`, or settings that leave Whit's types alone | Nothing | Nothing |
 | A `rename` or `exclude` key names a Whit type or something the files use | Error naming the entry and the item | Warning. That language's helpers are skipped |
-| One of your types takes a top-level name the files or Whit's Swift runtime declare, such as `SearchQueries` or `QueryDriver` | Error naming both. Rename your type in Rust or with `rename` | Warning. That language's helpers are skipped |
+| One of your types takes a top-level name the files declare, such as `SearchQueries`, or a name Swift reaches without a module name, such as `QueryDriver` | Error naming both. Rename your type in Rust or with `rename` | Warning. That language's helpers are skipped |
 | An unknown key in the section of a generated language | Error. Remove it, or update Whit for a newer UniFFI | Warning. That language's helpers are skipped |
 | A value of the wrong type, such as `omit_argument_labels = "yes"`, which UniFFI also rejects | Error | Warning. That language's helpers are skipped |
 | A section for another language, such as `[bindings.python]` | Nothing | Nothing |
 
-Your types may take any other name, such as `Flow`, `SideEffect` or
-`Duration`. The files name everything from outside their package or module
-unambiguously: Kotlin imports each name it uses (an explicit import wins
-over the package's own types, and the query handle is imported under
-another name), and Swift qualifies standard library names with their
-module, such as `Swift.Duration`. Swift reaches the runtime by its plain
-names, so a type that shares a top-level name with the runtime is refused.
-Names nested in the generated classes, such as Swift's
-`SearchQueries.Store` or Kotlin's type parameters, never hide your types.
-In Swift, the types of every crate in the library count, since they share
-the module.
+Your types may take any other name, such as `Flow`, `SideEffect`,
+`Duration` or `Dispatch`. The files name everything from outside their
+package or module unambiguously: Kotlin imports each name it uses (an
+explicit import wins over the package's own types, and the query handle is
+imported under another name), and Swift qualifies names from the standard
+library and system modules with their module, such as `Swift.Duration` or
+`Foundation.DispatchQueue`. Names nested in the generated classes, such as
+Swift's `SearchQueries.Store` or Kotlin's type parameters, never hide your
+types.
+
+Swift still reaches a few names without a module name: the modules it
+qualifies with, the runtime types a query uses (`QueryDriver`,
+`ObservedQuery` and the like), and `TaskLocal`, which the `@TaskLocal` macro
+expands to. Each Swift template and runtime file lists them on its first
+line, and only the lists of the files a component uses count, so an app with
+only commands may name a type `Subscription`. The Swift runtime follows the
+same rules as the generated files, so the result is the same whether you
+import the WhitQuery package or compile its sources into the module of the
+bindings. In the latter case the runtime's own top-level types also share
+that module, and the compiler reports a type of yours with the same name as
+a redeclaration. In Swift, the types of every crate in the library count,
+since they share the module.
 
 Unknown keys are refused because UniFFI ignores keys it does not know, so a
 setting from a newer UniFFI could change the API without Whit noticing.

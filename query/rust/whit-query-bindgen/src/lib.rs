@@ -530,35 +530,33 @@ fn type_names(group: &MetadataGroup, view: &View) -> BTreeMap<String, String> {
     names
 }
 
-/// The Swift runtime, which may be compiled into the bindings' module.
-const SWIFT_RUNTIME: [(&str, &str); 5] = [
-    (
-        "ObservedQuery.swift",
-        include_str!("../../../swift/ObservedQuery.swift"),
-    ),
-    (
-        "QueryDriver.swift",
-        include_str!("../../../swift/QueryDriver.swift"),
-    ),
-    (
-        "QueryModel.swift",
-        include_str!("../../../swift/QueryModel.swift"),
-    ),
-    (
-        "QueryPosition.swift",
-        include_str!("../../../swift/QueryPosition.swift"),
-    ),
-    (
-        "SwiftUI.swift",
-        include_str!("../../../swift/SwiftUI.swift"),
-    ),
+/// The Swift runtime, which apps build as the WhitQuery module or compile
+/// into the bindings' module.
+const SWIFT_RUNTIME: [&str; 5] = [
+    include_str!("../../../swift/ObservedQuery.swift"),
+    include_str!("../../../swift/QueryDriver.swift"),
+    include_str!("../../../swift/QueryModel.swift"),
+    include_str!("../../../swift/QueryPosition.swift"),
+    include_str!("../../../swift/SwiftUI.swift"),
 ];
+
+/// Each Swift template and runtime file lists, in a comment on its first
+/// line, the names it reaches without a module name: the modules it
+/// qualifies names with, the runtime's types and names a macro expands to.
+const PLAIN: &str = "// Reached without a module name: ";
+
+fn plain_names(source: &str) -> impl Iterator<Item = &str> {
+    source
+        .lines()
+        .filter_map(|line| line.strip_prefix(PLAIN))
+        .flat_map(str::split_whitespace)
+}
 
 /// The generated files name everything from outside their package or
 /// module unambiguously: Swift qualifies it with its module, and Kotlin
-/// imports it by name. What remains are the top-level names the files and
-/// the Swift runtime declare, which share a namespace with the component's
-/// types, and in Kotlin the names the files import.
+/// imports it by name. What remains are the top-level names the files
+/// declare, the names Swift reaches without a module name, and in Kotlin
+/// the names the files import.
 fn clashes_in(
     language: Language,
     files: &Files,
@@ -575,23 +573,35 @@ fn clashes_in(
     for (_, file, contents) in files {
         declared.extend(top_level(contents).into_iter().map(|n| (*file, n)));
     }
-    if language == Language::Swift && query {
-        for (file, contents) in SWIFT_RUNTIME {
-            declared.extend(top_level(contents).into_iter().map(|n| (file, n)));
-        }
-    }
-    let place = |file: &str| match SWIFT_RUNTIME.iter().any(|(f, _)| *f == file) {
-        // The generated file reaches the runtime without a module name.
-        true => format!("Whit's Swift runtime ({file})"),
-        false => file.to_owned(),
-    };
     for (file, name) in &declared {
         if let Some(orig) = types.get(name) {
             found.push(format!(
-                "{} declares {name}, and so does {orig}. {}",
-                place(file),
+                "{file} declares {name}, and so does {orig}. {}",
                 fix(orig)
             ));
+        }
+    }
+    if language == Language::Swift {
+        let mut plain: Vec<_> = files
+            .iter()
+            .flat_map(|(_, file, contents)| plain_names(contents).map(move |n| (*file, n)))
+            .collect();
+        // The runtime may share the module, where its own names count too.
+        if query {
+            plain.extend(
+                SWIFT_RUNTIME
+                    .iter()
+                    .flat_map(|source| plain_names(source))
+                    .map(|n| ("Whit's Swift runtime", n)),
+            );
+        }
+        for (file, name) in plain {
+            if let Some(orig) = types.get(name) {
+                found.push(format!(
+                    "{file} refers to {name} without a module name, but {orig} takes that name. {}",
+                    fix(orig)
+                ));
+            }
         }
     }
     if language == Language::Kotlin {
@@ -887,6 +897,60 @@ fn kotlin_file(header: &str, package: &str, body: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first-line lists must name every module a file qualifies names
+    /// with and every runtime type a template uses, and nothing else.
+    #[test]
+    fn swift_files_list_what_they_reach_without_a_module() {
+        let runtime: BTreeSet<String> = SWIFT_RUNTIME.iter().flat_map(|s| top_level(s)).collect();
+        let modules = [
+            "Swift",
+            "_Concurrency",
+            "Foundation",
+            "Observation",
+            "SwiftUI",
+            "os",
+        ];
+        let templates = [
+            include_str!("query.swift"),
+            include_str!("pages.swift"),
+            include_str!("action.swift"),
+            include_str!("trace.swift"),
+        ];
+        for (source, template) in SWIFT_RUNTIME
+            .iter()
+            .map(|s| (s, false))
+            .chain(templates.iter().map(|s| (s, true)))
+        {
+            let code: String = source
+                .lines()
+                .filter(|l| !l.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let words: BTreeSet<&str> = code
+                .split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.'))
+                .flat_map(|w| w.split('.').next())
+                .collect();
+            let mut used: BTreeSet<&str> = modules
+                .iter()
+                .copied()
+                .filter(|m| code.contains(&format!("{m}.")) && words.contains(m))
+                .collect();
+            if template {
+                used.extend(
+                    runtime
+                        .iter()
+                        .map(String::as_str)
+                        .filter(|n| words.contains(n)),
+                );
+            }
+            if code.contains("@TaskLocal") {
+                used.insert("TaskLocal");
+            }
+            let listed: BTreeSet<&str> = plain_names(source).collect();
+            assert_eq!(listed, used, "{}", source.lines().next().unwrap());
+        }
+    }
 
     #[test]
     fn generated_declarations_and_imports_are_read() {

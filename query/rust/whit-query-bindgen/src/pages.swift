@@ -1,3 +1,4 @@
+// Reached without a module name: Swift _Concurrency QueryDriver ObservedQuery Subscription QueryFrame QuerySession QueryWindow QueryPosition
 
 private final class @NAME@DriverWake: @NAME@Wake, @unchecked Swift.Sendable {
     private weak var driver: QueryDriver?
