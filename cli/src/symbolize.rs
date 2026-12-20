@@ -2,6 +2,7 @@
 mod images;
 use anyhow::{Context, Result, ensure};
 use images::Images;
+use std::collections::BTreeMap;
 use std::env;
 use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
@@ -160,6 +161,8 @@ fn translate(
     let (mut total, mut missed) = (0_u64, 0_u64);
     let (mut components, mut recovered) = (0_u64, 0_u64);
     let (mut external, mut missing_external) = (0_u64, 0_u64);
+    let mut gaps = 0;
+    let mut component_hits = BTreeMap::new();
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
@@ -174,9 +177,8 @@ fn translate(
         total += 1;
         let line = line.trim_end_matches(['\r', '\n']);
         let result = text.and_then(|text| {
-            // Only a positively identified external image may lack symbols.
-            // Malformed records, conflicting candidates and stale component
-            // IDs are errors even if some other frames could be resolved.
+            // Missing archives are optional only for external images. A
+            // matching archive can still have gaps in its source coverage.
             if text.starts_with("[whit:v2 external <unavailable>]") {
                 external += 1;
                 missing_external += 1;
@@ -194,8 +196,14 @@ fn translate(
                 Role::Legacy => {}
             }
             let source = images.resolve(&id, pc)?;
-            if role == Role::Component && source.is_some() {
-                recovered += 1;
+            if role == Role::Component {
+                let hit = component_hits.entry(id.clone()).or_insert(false);
+                if source.is_some() {
+                    *hit = true;
+                    recovered += 1;
+                } else {
+                    gaps += 1;
+                }
             }
             if role == Role::External && source.is_none() {
                 missing_external += 1;
@@ -218,8 +226,13 @@ fn translate(
             "whit: component {recovered}/{components} resolved, {missing_external} external frames without symbols"
         );
     }
+    // A frame from a different build must never make another build pass.
+    let partial = !strict
+        && missed == missing_external + gaps
+        && !component_hits.is_empty()
+        && component_hits.values().all(|hit| *hit);
     ensure!(
-        missed == 0 || (!strict && missed == missing_external && components > 0),
+        missed == 0 || partial,
         "{missed} of {total} frames unresolved"
     );
     ensure!(

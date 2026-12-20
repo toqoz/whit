@@ -4,7 +4,9 @@ use addr2line::Context;
 use anyhow::{Context as _, Result, ensure};
 use gimli::{Dwarf, EndianRcSlice, RunTimeEndian};
 use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
-use object::{Architecture, FileKind, Object, ObjectSection, ObjectSymbol, SymbolKind};
+use object::{
+    Architecture, FileKind, Object, ObjectSection, ObjectSymbol, SectionKind, SymbolKind,
+};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -14,6 +16,7 @@ use std::path::{Path, PathBuf};
 struct Lines {
     dwarf: Context<EndianRcSlice<RunTimeEndian>>,
     functions: BTreeMap<u64, (u64, String)>,
+    code: Vec<(u64, u64)>,
 }
 
 impl Lines {
@@ -122,6 +125,11 @@ fn load(data: &[u8]) -> Result<Lines> {
     Ok(Lines {
         dwarf: Context::from_dwarf(dwarf)?,
         functions,
+        code: obj
+            .sections()
+            .filter(|s| s.kind() == SectionKind::Text)
+            .map(|s| (s.address(), s.size()))
+            .collect(),
     })
 }
 
@@ -281,7 +289,19 @@ impl Images {
                 lines.push(function);
             }
         }
-        Ok((!lines.is_empty()).then(|| lines.join(" <- ")))
+        if lines.is_empty() {
+            // A dSYM can describe executable code without a name or line
+            // table for every address. Never excuse an arbitrary PC as a gap.
+            ensure!(
+                image
+                    .code
+                    .iter()
+                    .any(|&(start, size)| pc.wrapping_sub(start) < size),
+                "PC {pc:#x} outside the code sections of {id}"
+            );
+            return Ok(None);
+        }
+        Ok(Some(lines.join(" <- ")))
     }
 }
 

@@ -61,10 +61,12 @@ def check(products):
             continue
         result = subprocess.run([whit, "symbolize", "--symbols", dsym], text=True,
                                 input="\n".join(frames), capture_output=True, timeout=30)
-        # Some linker and runtime stubs have no line information. Check the
-        # actual panic frame separately under the strict exit policy.
+        # Require success for the full component stack, including code with
+        # no line information, and strict success for the panic site itself.
         for line in result.stdout.splitlines():
             if origin.search(line):
+                if result.returncode:
+                    raise RuntimeError(f"Could not decode the full component stack: {result.stderr}")
                 for summary in result.stderr.splitlines():
                     if summary.startswith("whit: component "):
                         print(summary)

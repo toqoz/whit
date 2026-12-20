@@ -122,8 +122,7 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     for result in (symbolize("--symbols", symbols, "--strict"), symbolize("--auto", text=legacy)):
         assert "private_panic_site" in result.stdout and f"src/lib.rs:{line}" in result.stdout, result
 
-    # The complete log includes libffi and system frames. Only missing external
-    # symbols are optional, and only after recovering the component.
+    # The complete log includes libffi and system frames.
     result = symbolize("--symbols", symbols, text=log)
     assert "private_panic_site" in result.stdout and "unresolved" in result.stdout, result
     assert result.stdout.count(" => ") == log.count("[whit:v2 component "), result
@@ -136,6 +135,23 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     symbolize("--auto", text=legacy + outside.replace("v2 external", "v1"), ok=False)
     mixed = symbolize("--auto", text=frame + other + "\n", ok=False)
     assert "private_panic_site" in mixed.stdout and "unresolved" in mixed.stdout, mixed
+
+    # A linker stub has a valid code address but no DWARF source. Require
+    # at least one real hit in each component, including in mixed logs.
+    def stub(path, line):
+        sections = subprocess.check_output(["readelf", "-SW", path], text=True)
+        addr = re.search(r"\] \.plt\s+PROGBITS\s+([0-9a-fA-F]+)", sections)
+        assert addr, sections
+        return re.sub(r"0x[0-9a-f]+\]", f"0x{addr[1]}]", line)
+
+    gap = stub(archive, frame)
+    partial = symbolize("--auto", text=gap + frame)
+    assert "unresolved" in partial.stdout and "component 1/2" in partial.stderr, partial
+    symbolize("--auto", text=gap, ok=False)
+    symbolize("--auto", "--strict", text=frame + gap, ok=False)
+    invalid = re.sub(r"0x[0-9a-f]+\]", "0xffffffffffffffff]", frame)
+    symbolize("--auto", text=frame + invalid, ok=False)
+    symbolize("--symbols", archive, "--symbols", stale, text=frame + stub(stale, other), ok=False)
 
     # An archived copy and a local build can both appear in automatic search.
     copy = analysis / ".whit/symbols/copy.so"
