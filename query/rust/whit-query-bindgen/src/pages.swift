@@ -11,7 +11,7 @@ public typealias @NAME@Position = QueryPosition
 @END_POSITION@
 public typealias @NAME@Model = ObservedQuery<@KEY@, [@VALUE@], @ERROR@>
 
-@Swift.MainActor
+@_Concurrency.MainActor
 public final class @NAME@Queries {
     /// Name the application's types through UniFFI's own declarations, so the
     /// file never spells them and follows any uniffi.toml rename.

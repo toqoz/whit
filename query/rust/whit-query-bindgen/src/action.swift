@@ -7,7 +7,7 @@ public enum @NAME@ActionError: Swift.Error {
 #if canImport(SwiftUI) || WHIT_OBSERVATION
 @Observation.Observable
 #endif
-@Swift.MainActor
+@_Concurrency.MainActor
 public final class @NAME@Action {
     /// Name the application's types through UniFFI's own declarations, so the
     /// file never spells them and follows any uniffi.toml rename.

@@ -2,7 +2,7 @@
 public enum WhitTracing {
     // Spelled out rather than @TaskLocal, whose expansion names TaskLocal
     // without its module.
-    private static let span = Swift.TaskLocal<WhitTrace?>(wrappedValue: nil)
+    private static let span = _Concurrency.TaskLocal<WhitTrace?>(wrappedValue: nil)
 
     public static var current: WhitTrace? { span.get() }
 
@@ -12,7 +12,7 @@ public enum WhitTracing {
 
     public static func withSpan<T>(
         _ name: Swift.String,
-        isolation: isolated (any Swift.Actor)? = #isolation,
+        isolation: isolated (any _Concurrency.Actor)? = #isolation,
         _ work: () async throws -> T
     ) async rethrows -> T {
         let child = WhitTrace(⟨operation: ⟩name, ⟨parent: ⟩current)
@@ -24,9 +24,9 @@ public enum WhitTracing {
 import OSLog
 
 public final class WhitSystemLog: WhitLogSink, Swift.Sendable {
-    private let logger: OSLog.Logger
+    private let logger: os.Logger
     public init(subsystem: Swift.String) {
-        logger = OSLog.Logger(subsystem: subsystem, category: "whit")
+        logger = os.Logger(subsystem: subsystem, category: "whit")
     }
     public func writeLine(⟪_ ⟫line: Swift.String) {
         logger.info("\(line, privacy: .private)")

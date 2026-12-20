@@ -8,7 +8,7 @@ private final class @NAME@DriverWake: @NAME@Wake, @unchecked Swift.Sendable {
 public typealias @NAME@Model = ObservedQuery<@KEY@, @VALUE@, @ERROR@>
 
 /// Share one source per store. Each observed model has independent display state.
-@Swift.MainActor
+@_Concurrency.MainActor
 public final class @NAME@Queries {
     /// Name the application's types through UniFFI's own declarations, so the
     /// file never spells them and follows any uniffi.toml rename.
