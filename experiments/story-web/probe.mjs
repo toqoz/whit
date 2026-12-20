@@ -2,7 +2,7 @@
 // This test never opens a real project database or exposes a device.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {readFileSync, writeFileSync} from 'node:fs';
+import {readFileSync, readdirSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {randomUUID} from 'node:crypto';
 import {gzipSync} from 'node:zlib';
@@ -11,15 +11,14 @@ const require = createRequire(tmp+'/package.json');
 const {chromium} = require('playwright-core');
 const sqlite = tmp+'/node_modules/@sqlite.org/sqlite-wasm/dist/';
 const modules = new Map([
-  ['index.mjs', readFileSync(sqlite+'index.mjs')],
-  ['sqlite3.wasm', readFileSync(sqlite+'sqlite3.wasm')],
+  ...readdirSync(sqlite,{recursive:true}).filter(k=>/\.(m?js|wasm)$/.test(k)).map(k=>[k,readFileSync(sqlite+k)]),
   ['storage.mjs', readFileSync(new URL('./storage.mjs',import.meta.url))],
   ['query.wasm', readFileSync(out+'/query.wasm')],
 ]);
 const servers = [];
 async function serve() {
   const server = createServer((req,res)=>{
-    const key = req.url.split('/').pop();
+    const key = new URL(req.url,'http://127.0.0.1').pathname.split('/').slice(2).join('/');
     const worker = key==='storage.mjs';
     res.setHeader('Cache-Control','no-store');
     res.setHeader('Content-Security-Policy',"default-src 'self'; script-src 'self'"+(worker?" 'wasm-unsafe-eval'":""));
@@ -29,7 +28,9 @@ async function serve() {
     }
     if(!modules.has(key)){res.writeHead(404);return res.end();}
     res.setHeader('Content-Type',key.endsWith('.wasm')?'application/wasm':'text/javascript');
-    res.end(modules.get(key));
+    const data=modules.get(key);
+    result.sizes[key]={raw:data.length,gzip:gzipSync(data,{level:9}).length};
+    res.end(data);
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   servers.push(server);
@@ -38,8 +39,10 @@ async function serve() {
 const a = await serve(), b = await serve();
 const browser = await chromium.launch({channel:'chrome'});
 const result = {chrome:browser.version(), sizes:{}, operations:[]};
-for(const [key, data] of modules)result.sizes[key]={raw:data.length,gzip:gzipSync(data,{level:9}).length};
+
 const context = await browser.newContext();
+context.on('console',msg=>{if(msg.type()==='error')console.error(msg.text());});
+context.on('requestfailed',req=>console.error(req.url(),req.failure()));
 const tab = await context.newPage();
 async function run(page, origin, action, label) {
   await page.goto(origin+'/'+randomUUID()+'/');
@@ -57,12 +60,10 @@ async function run(page, origin, action, label) {
 const saved = [{note:'Compare the numeric readout'}];
 try {
   // This is a bare wasm32-unknown-unknown diagnostic, independent of SQLite.
-  const {instance} = await WebAssembly.instantiate(modules.get('query.wasm'));
-  for (const key of ['clock','subscribe']) {
-    try {result[key]=instance.exports[key]();}
-    catch(e) {result[key]=String(e);}
-  }
-  console.log('Bare Rust',result.clock,result.subscribe);
+  const rust = await run(tab,a,'rust','Bare Rust');
+  assert(!rust.error);
+  result.clock=rust.clock;
+  result.subscribe=rust.subscribe;
   assert.deepEqual((await run(tab,a,'pin','write')).rows,saved);
   assert.deepEqual((await run(tab,a,'read','new session path')).rows,saved);
   assert.deepEqual((await run(tab,b,'read','new port')).rows,[]);

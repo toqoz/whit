@@ -4,6 +4,16 @@ import init from './index.mjs';
 
 self.onmessage = async ({data: action}) => {
   try {
+    if (action === 'rust') {
+      const {instance} = await WebAssembly.instantiateStreaming(fetch('./query.wasm'));
+      const report={action};
+      for (const key of ['clock','subscribe']) {
+        try {report[key]=instance.exports[key]();}
+        catch(e) {report[key]=String(e);}
+      }
+      postMessage(report);
+      return;
+    }
     const start = performance.now();
     const sqlite = await init();
     const pool = await sqlite.installOpfsSAHPoolVfs({directory:'/whit-stories-test'});
