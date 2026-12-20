@@ -1,5 +1,12 @@
 //! The mobile layer-order experiment. Coordinates are local to the stage, in
 //! the units the host measured (points on iOS, pixels on Android).
+
+mod prism;
+mod screen;
+
+pub use prism::CanvasTriangle;
+pub use screen::CanvasScreen;
+
 #[derive(Clone, Copy, Debug, PartialEq, uniffi::Record)]
 pub struct CanvasRect {
     pub left: f64,
@@ -28,6 +35,14 @@ pub enum CanvasLayer {
 
 #[derive(Debug, uniffi::Record)]
 pub struct CanvasFrame {
+    pub scope: i64,
+    pub revision: i64,
+    pub front: bool,
+    pub taps: i32,
+    pub angle: i32,
+    pub animating: bool,
+    // Content of the demo's panel slot. No renderer-specific layer is needed.
+    pub triangles: Vec<CanvasTriangle>,
     pub layers: Vec<CanvasLayer>,
     pub reading_order: Vec<CanvasSlot>,
 }
@@ -55,47 +70,78 @@ fn group_draws(layers: impl IntoIterator<Item = CanvasLayer>) -> Vec<CanvasLayer
     result
 }
 
-/// The stripe can move past the panel without moving or replacing the editor.
-#[uniffi::export]
-pub fn canvas_frame(width: f64, height: f64, band_in_front: bool) -> Option<CanvasFrame> {
-    if !width.is_finite() || !height.is_finite() || width < 1.0 || height < 1.0 {
-        return None;
+impl CanvasRect {
+    fn contains(self, x: f64, y: f64) -> bool {
+        x >= self.left && y >= self.top && x < self.left + self.width && y < self.top + self.height
+    }
+}
+
+// One set of shared, pixel-aligned edges for painting, native layout and input.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Layout {
+    stage: CanvasRect,
+    stripe: CanvasRect,
+    panel: CanvasRect,
+    answer: CanvasRect,
+    scale: f64,
+}
+
+impl Layout {
+    fn new(width: f64, height: f64, scale: f64) -> Option<Self> {
+        if ![width, height, scale]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0)
+        {
+            return None;
+        }
+        let edge = |n: f64| (n * scale).round() / scale;
+        let rect = |l: f64, t: f64, r: f64, b: f64| {
+            let left = edge(l * width);
+            let top = edge(t * height);
+            let width = edge(r * width) - left;
+            let height = edge(b * height) - top;
+            (width.is_finite() && height.is_finite() && width > 0. && height > 0.).then_some(
+                CanvasRect {
+                    left,
+                    top,
+                    width,
+                    height,
+                },
+            )
+        };
+        Some(Self {
+            stage: rect(0., 0., 1., 1.)?,
+            stripe: rect(0., 0.30, 1., 0.40)?,
+            panel: rect(0.125, 0.1, 0.875, 0.9)?,
+            answer: rect(1. / 6., 0.65, 5. / 6., 0.90)?,
+            scale,
+        })
     }
 
-    let rect = |left: f64, top: f64, right: f64, bottom: f64| {
-        let left = (left * width).round();
-        let top = (top * height).round();
-        let width = (right * width).round() - left;
-        let height = (bottom * height).round() - top;
-        (width > 0.0 && height > 0.0).then_some(CanvasRect {
-            left,
-            top,
-            width,
-            height,
+    fn hits_panel(self, x: f64, y: f64) -> bool {
+        self.panel.contains(x, y) && !self.answer.contains(x, y)
+    }
+
+    fn layers(self, front: bool) -> Vec<CanvasLayer> {
+        let paint = |rect, argb| CanvasLayer::Draw {
+            commands: vec![CanvasPaint { rect, argb }],
+        };
+        let background = paint(self.stage, 0xff10_2638);
+        let stripe = paint(self.stripe, 0xffff_cf65);
+        let panel = CanvasLayer::Slot {
+            id: CanvasSlot::Panel,
+            rect: self.panel,
+        };
+        let answer = CanvasLayer::Slot {
+            id: CanvasSlot::Answer,
+            rect: self.answer,
+        };
+        group_draws(if front {
+            [background, panel, stripe, answer]
+        } else {
+            [background, stripe, panel, answer]
         })
-    };
-    let paint = |rect, argb| CanvasLayer::Draw {
-        commands: vec![CanvasPaint { rect, argb }],
-    };
-    let background = paint(rect(0., 0., 1., 1.)?, 0xff10_2638);
-    let stripe = paint(rect(0., 0.3, 1., 0.4)?, 0xffff_cf65);
-    let panel = CanvasLayer::Slot {
-        id: CanvasSlot::Panel,
-        rect: rect(0.125, 0.1, 0.875, 0.9)?,
-    };
-    let answer = CanvasLayer::Slot {
-        id: CanvasSlot::Answer,
-        rect: rect(1. / 6., 0.55, 5. / 6., 0.85)?,
-    };
-    let layers = if band_in_front {
-        [background, panel, stripe, answer]
-    } else {
-        [background, stripe, panel, answer]
-    };
-    Some(CanvasFrame {
-        layers: group_draws(layers),
-        reading_order: vec![CanvasSlot::Panel, CanvasSlot::Answer],
-    })
+    }
 }
 
 #[cfg(test)]
@@ -105,8 +151,10 @@ mod tests {
 
     #[test]
     fn moving_the_stripe_only_changes_draw_order() {
-        let front = canvas_frame(360., 240., true).unwrap();
-        let back = canvas_frame(360., 240., false).unwrap();
+        let screen = CanvasScreen::new();
+        let front = screen.resize(360., 240., 1.).unwrap();
+        assert!(screen.adopt(front.revision).is_none());
+        let back = screen.toggle().unwrap();
         let [
             Draw { commands: bg },
             panel,
@@ -144,10 +192,10 @@ mod tests {
     #[test]
     fn reject_unusable_stages() {
         for side in [0., -1., f64::NAN, f64::INFINITY] {
-            assert!(canvas_frame(side, 240., true).is_none());
-            assert!(canvas_frame(360., side, false).is_none());
+            assert!(Layout::new(side, 240., 1.).is_none());
+            assert!(Layout::new(360., side, 1.).is_none());
         }
-        assert!(canvas_frame(360., 1., true).is_none()); // The rounded stripe is empty.
+        assert!(Layout::new(360., 1., 1.).is_none()); // The rounded stripe is empty.
     }
 
     #[test]

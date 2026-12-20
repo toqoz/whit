@@ -62,8 +62,10 @@ fun main() {
 }
 
 private fun checkCanvasLayers() {
-    val front = canvasFrame(360.0, 240.0, true)!!
-    val back = canvasFrame(360.0, 240.0, false)!!
+    val screen = CanvasScreen()
+    val front = screen.resize(720.0, 480.0, 1.0)!!
+    check(screen.adopt(front.revision) == null)
+    val back = screen.toggle()!!
     check(front.readingOrder == listOf(CanvasSlot.PANEL, CanvasSlot.ANSWER))
     check(front.readingOrder == back.readingOrder)
     check(front.layers.size == 4 && back.layers.size == 3)
@@ -71,4 +73,15 @@ private fun checkCanvasLayers() {
     val stripe = front.layers[2] as CanvasLayer.Draw
     check(back.layers[0] == CanvasLayer.Draw(background.commands + stripe.commands))
     check(front.layers[1] == back.layers[1] && front.layers[3] == back.layers[2])
+    check(front.triangles.isNotEmpty() && front.triangles == back.triangles)
+    // The host is still showing front. Finish before it applies back.
+    val press = screen.begin(front.revision, 360.0, 168.0)
+    check(press != 0L && screen.endDrag(press, 450.0) == null)
+    val final = screen.adopt(back.revision)!!
+    check(final.angle == 2 && !final.front && final.triangles != back.triangles)
+    check(screen.adopt(final.revision) == null)
+    val next = screen.reset()!!
+    check(next.scope != final.scope && screen.adjust(final.scope, 1) == null)
+    check(screen.adopt(next.revision) == null)
+    screen.close()
 }

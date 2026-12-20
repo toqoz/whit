@@ -76,40 +76,63 @@ Launch with the Xcode scheme argument `-canvas` or the Android intent extra:
 adb shell am start -S -n dev.whit.catalog/.MainActivity --ez canvas true
 ```
 
-This opens a separate screen without starting a catalog session. [Rust](../src/canvas.rs)
-returns a back-to-front list of drawing commands and native slots. Each slot
-breaks a run of draws. Moving the gold stripe changes how many canvases the
-host needs, while the panel and answer field keep their slot IDs and their
-reading order. The hosts request a frame when the size or the order changes.
-Typing and tapping do not require a new frame.
+Prism opens without a catalog session. Tap the gem through the gold stripe
+to turn it, drag horizontally to choose one of twelve angles, or use the
+panel's accessibility actions. **Reset** starts a new scope and clears the
+editor. The normal launch still shows the catalog.
 
 | Stripe | Layers from back to front |
 | --- | --- |
 | In front | Canvas (background), panel, Canvas (stripe), answer field |
 | Behind | Canvas (background and stripe), panel, answer field |
 
-The [SwiftUI host](ios/CanvasDemo.swift) uses an MTKView and the
-[Compose host](android/src/main/java/dev/whit/catalog/CanvasDemo.kt) uses
-AndroidEmbeddedExternalSurface so that the panel participates in the same
-view hierarchy as the other layers. The sample uses an opaque panel with
-a single clear color. It needs no renderer-specific variant in the Rust enum.
-The experiment covers layer order and identity in one screen. Independently
-animated GPU content may present at a different time from the UI.
+[Rust](../src/canvas.rs) aligns edges to pixels, combines consecutive draws and
+gives each native slot a stable identity within its scope. The panel and
+editor keep their reading order across both layouts. [SwiftUI](ios/CanvasDemo.swift)
+and [Compose](android/src/main/java/dev/whit/catalog/CanvasDemo.kt) use the same
+ordered frame. A decoration has no input handler or accessibility stop.
 
-1. Tap the middle of the stripe. The panel count should increase once. Tapping
-   either end of the stripe outside the panel or editing the answer should
-   leave the count unchanged.
-2. Tap **Move stripe behind**. Only the ends of the stripe should remain visible.
-   Check that the Metal view ID or Android surface creation count is unchanged
-   when switching back and forth.
-3. Tap **Switch in 5 seconds**, then start composing text with a Japanese IME.
-   Leave the composition open. Check that the field keeps focus, selection
-   and marked text when the layers change. Repeat in the other direction.
-4. With VoiceOver or TalkBack, check that the panel and field remain reachable
-   in that order and that the stripe adds no accessibility stop.
+The [screen handle](../src/canvas/screen.rs) holds one visible layout and at
+most one pending layout. Apply each returned frame and acknowledge its revision
+once the UI has adopted it. Apply any frame returned by that acknowledgement
+too. While a frame is pending, input updates the model synchronously. This
+keeps the last drag position even if a finger reverses before the UI catches
+up. A press uses the displayed revision. Its operation ID survives changes to
+the drawing order, and is invalidated on resize, reset or cancellation.
+
+The [gem](../src/canvas/prism.rs) is an example of app-owned slot content.
+Rust projects the 3D vertices and shades the visible faces. An MTKView
+(or a Canvas fallback without Metal) and an AndroidEmbeddedExternalSurface
+paint the triangles. The native clock drives a 320 ms turn. The host requests
+no animation ticks while idle. Typing does not call Rust. Independent renderers
+can present at different times. The sample keeps UI state for one mounted
+screen and does not persist it across activity recreation or process death.
+
+### Check the composition
 
 The [host checks](../README.md#run-the-contract-checks) exercise both layouts
-through UniFFI. The checks above require the mobile UI.
+and deferred input through UniFFI. For the UI tests, run the following from this
+directory on the respective platform after generating the Xcode project or
+installing the debug APK on a dedicated API 35 emulator.
+
+```sh
+bash ios/check-canvas.sh
+python3 android/check-canvas.py
+```
+
+These checks sample pixels on the panel, tap through the foreground and
+verify that switching layers keeps the typed text and resetting clears it.
+Also check the following on a device.
+
+1. Tap both ends of the stripe outside the panel. The count should stay put.
+   Flick the prism back and forth, interrupt a drag by scrolling, and tap
+   again before a turn finishes. Check for missed taps and trailing motion.
+2. Tap **Switch in 5 seconds** and start Japanese text composition. Check focus,
+   selection and marked text across the switch in each direction. Reset the
+   screen while editing and check that the keyboard closes.
+3. With VoiceOver or TalkBack, visit the panel and field in order, adjust to
+   each angle, and check that the decoration adds no stop. With reduced motion
+   enabled, check that a tap changes the pose immediately.
 
 ## Try Android restoration
 

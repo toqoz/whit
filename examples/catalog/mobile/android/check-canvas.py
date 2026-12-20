@@ -1,0 +1,102 @@
+"""Exercise the composed screen on the API 35 emulator with Catalog installed."""
+import re
+import struct
+import subprocess
+import time
+from xml.etree import ElementTree
+
+PACKAGE = "dev.whit.catalog"
+FRONT = "Move stripe behind"
+BACK = "Bring stripe forward"
+
+
+def shell(*args):
+    return subprocess.check_output(["adb", "shell", *map(str, args)], text=True, timeout=35).strip()
+
+
+def point(node, x=0.5, y=0.5):
+    left, top, right, bottom = map(int, re.findall(r"-?\d+", node.get("bounds")))
+    return round(left + x * (right - left)), round(top + y * (bottom - top))
+
+
+def wait_for(label=None, taps=None, answer=""):
+    deadline = time.monotonic() + 35
+    texts = {}
+    while time.monotonic() < deadline:
+        if "dumped" not in shell("uiautomator", "dump", "/sdcard/whit-prism.xml"):
+            continue
+        root = ElementTree.fromstring(shell("cat", "/sdcard/whit-prism.xml"))
+        nodes = [n for n in root.iter("node") if n.get("package") == PACKAGE]
+        texts = {n.get("text", ""): n for n in nodes}
+        field = next((n for n in nodes if n.get("class") == "android.widget.EditText"), None)
+        if field is None or re.sub(r"\D", "", field.get("text", "")) != answer:
+            continue
+        if label is None:  # The keyboard can obscure the controls while typing.
+            if field.get("focused") == "true":
+                return
+            continue
+        panel = next((n for n in nodes if "Prism panel" in n.get("content-desc", "")), None)
+        status = re.search(r"Panel taps: (\d+)\s+Surfaces created: (\d+)", " ".join(texts))
+        angle = re.search(r"Angle: (\d+)°", " ".join(texts))
+        if (label in texts and panel is not None and status and angle
+                and int(status[1]) == taps and int(status[2]) > 0):
+            return texts, panel, field, int(status[2]), int(angle[1])
+    raise RuntimeError(f"Expected {label}, {taps} taps, answer {answer!r}. Visible: {list(texts)}")
+
+
+def check_pixels(panel, front, previous=None):
+    # Raw Android 15 screencap has four uint32 fields followed by packed rows.
+    gold, blue = (255, 207, 101), (18, 48, 71)
+    for _ in range(8):
+        data = subprocess.check_output(["adb", "exec-out", "screencap"], timeout=20)
+        width, height, fmt, _space = struct.unpack_from("<4I", data)
+        assert fmt in (1, 2) and len(data) == 16 + width * height * 4, (width, height, fmt, len(data))
+
+        def pixel(x, y):
+            col, row = point(panel, x, y)
+            assert 0 <= col < width and 0 <= row < height
+            start = 16 + 4 * (row * width + col)
+            return tuple(data[start:start + 3])
+
+        # Both sides of the panel boundary intersect the same gold stripe.
+        outside, inside = pixel(-0.08, 0.3125), pixel(0.1, 0.3125)
+        if (max(abs(a - b) for a, b in zip(outside, gold)) <= 5 and
+                max(abs(a - b) for a, b in zip(inside, gold if front else blue)) <= 5):
+            prism = [pixel(x / 20, y / 20) for x in range(8, 13) for y in range(3, 10)]
+            if prism != previous:
+                return prism
+        time.sleep(0.2)
+    raise AssertionError(f"Expected stripe in front={front} and updated prism, outside={outside}, inside={inside}")
+
+
+if __name__ == "__main__":
+    shell("am", "start", "-W", "-S", "-n", PACKAGE + "/.MainActivity", "--ez", "canvas", "true")
+    _, panel, _, created, _ = wait_for(FRONT, 0)
+    check_pixels(panel, True)
+    shell("input", "tap", *point(panel, 0.5, 0.3125))
+    _, _, field, _, _ = wait_for(FRONT, 1)
+    shell("input", "tap", *point(field))
+    wait_for(answer="")
+    shell("input", "text", "7")
+    wait_for(answer="7")
+    if "mInputShown=true" in shell("dumpsys", "input_method"):
+        shell("input", "keyevent", "KEYCODE_BACK")
+
+    buttons, *_ = wait_for(FRONT, 1, "7")
+    shell("input", "tap", *point(buttons[FRONT]))
+    _, panel, _, count, angle = wait_for(BACK, 1, "7")
+    assert count == created, (created, count)
+    before = check_pixels(panel, False)
+    shell("input", "swipe", *point(panel, 0.2, 0.45), *point(panel, 0.65, 0.45), 450)
+    buttons, panel, _, _, after = wait_for(BACK, 1, "7")
+    assert angle != after, (angle, after)
+    check_pixels(panel, False, previous=before)
+    shell("input", "tap", *point(buttons[BACK]))
+    buttons, panel, _, count, _ = wait_for(FRONT, 1, "7")
+    assert count == created, (created, count)
+    check_pixels(panel, True)
+    print("Verified both stripe orders, one tap through the stripe, drag, editor and surface lifetime")
+
+    shell("input", "tap", *point(buttons["Reset"]))
+    wait_for(FRONT, 0)
+    print("Reset cleared the previous scope's input and taps")
