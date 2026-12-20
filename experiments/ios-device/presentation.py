@@ -56,6 +56,15 @@ def distribution(samples):
     return result
 
 
+def clock_bounds(rows):
+    # Offset = host clock - performance.now(). The bridge cannot receive
+    # before the handler, and the browser cannot receive before the bridge
+    # sends. Intersect all such intervals for a short, awake session.
+    low = max(r['sent'] - r['received'] for r in rows)
+    high = min(r['ingress'] - r['at'] for r in rows)
+    return (low, high) if low <= high else None
+
+
 def analyze(path, require_watch=False):
     web = (path/'web.json').exists()
     plain = False
@@ -69,17 +78,29 @@ def analyze(path, require_watch=False):
         require(rows and rows[0]['id'] == 0, 'initial Metal drawable')
         rows = rows[1:]
     gestures = read_csv(HERE/'gesture.csv')
-    for name in ('touches.csv', 'guest.csv'):
-        with (path/name).open() as f:
-            check_gesture(rows, gestures, list(csv.reader(f)))
+    with (path/'guest.csv').open() as f:
+        guest_trace = list(csv.reader(f))
+    check_gesture(rows, gestures, guest_trace)
+    with (path/'touches.csv').open() as f:
+        check_gesture(rows, gestures, list(csv.reader(f)))
     frames = read_csv(path/'watch.csv') if (path/'watch.csv').exists() else []
     window = window_matches(rows, frames)
     print(path.name, 'window matches', len(rows) - window.count(None), '/', len(rows))
     results = {'window':window}
     timings = []
-    for r, display in zip(rows, window):
+    bounds = clock_bounds(rows) if web and all('sent' in r for r in rows) else None
+    if bounds:
+        results['clock_bounds_ms'] = bounds
+        print(f'  browser to host offset interval width {bounds[1]-bounds[0]:.3f} ms')
+    for r, display, touch in zip(rows, window, guest_trace):
+        guest = float(touch[1])
+        common = dict(hid_guest=guest-r['hid'], guest_window=None if display is None else display-guest)
+        if web and bounds:
+            require(r['sourceAt'] is not None and r['sourceAt'] <= r['at']+.2, 'event time')
+            common.update(event_window_low=None if display is None else display-r['sourceAt']-bounds[1],
+                          event_window_high=None if display is None else display-r['sourceAt']-bounds[0])
         if plain:
-            timings.append({'hid_window':None if display is None else display-r['hid']})
+            timings.append(dict(common, hid_window=None if display is None else display-r['hid']))
             continue
         hid, sample, shown = r['hid'], r['sampled'], r['presented']
         t = {'hid_sample':sample-hid, 'hid_window':None, 'sample_window':None}
@@ -98,7 +119,7 @@ def analyze(path, require_watch=False):
             t.update(hid_metal=shown-hid if shown else None, sample_submit=r['submitted']-sample,
                      submit_metal=shown-r['submitted'] if shown else None,
                      metal_window=None if display is None or not shown else display-shown)
-        timings.append(t)
+        timings.append({**common, **t})
     warm = next(i for i, g in enumerate(gestures) if i and int(g['phase']) == 0)
     results['cold_press'] = timings[0]
     for name, phase in [('warm',None), ('press',0), ('move',1), ('lift',2)]:

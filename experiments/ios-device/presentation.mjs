@@ -49,7 +49,8 @@ function observe(plain) {
     // window observer to identify the first frame containing the new pixels.
     if (plain) {
       if (!row) trace.ready = true;
-      else if (!row.hid) Object.assign(row, {hid:frame.hid, ingress:frame.ingress});
+      else if (!row.hid) Object.assign(row, {hid:frame.hid, ingress:frame.ingress,
+        sent:frame.sent, received:frame.received});
       return;
     }
     const pixels = readback ?? canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;

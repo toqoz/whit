@@ -46,8 +46,8 @@ jobs:
           TEST_BROWSER: '1'
           WHIT_WATCH: '1'
         run: |
-          export WHIT_RUNS="plain metal web"
-          if [[ "${{ matrix.runner }}" == xcode-27 ]]; then export WHIT_RUNS="metal plain web"; fi
+          export WHIT_RUNS="plain metal metal plain web"
+          if [[ "${{ matrix.runner }}" == xcode-27 ]]; then export WHIT_RUNS="metal plain plain metal web"; fi
           mkdir -p "$RUNNER_TEMP/observations"
           caffeinate -du bash experiments/ios-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log"
       - uses: actions/upload-artifact@v4

@@ -1,6 +1,6 @@
 import unittest
 
-from presentation import check_gesture, distribution, window_matches
+from presentation import clock_bounds, check_gesture, distribution, window_matches
 
 
 class PresentationTest(unittest.TestCase):
@@ -32,6 +32,13 @@ class PresentationTest(unittest.TestCase):
         for bad in (trace[:-1], trace[::-1], [trace[0], ['M',0,.5,.5], trace[2]]):
             with self.assertRaises(ValueError):
                 check_gesture(self.rows, g, bad)
+
+    def test_clock_bounds(self):
+        rows = [dict(at=10,ingress=111,sent=120,received=23),
+                dict(at=20,ingress=122,sent=130,received=31)]
+        self.assertEqual(clock_bounds(rows), (99,101))
+        rows[1]['sent'] = 150
+        self.assertIsNone(clock_bounds(rows))
 
     def test_nearest_rank_and_missing(self):
         self.assertEqual(distribution([None]), {'count':0,'total':1})
