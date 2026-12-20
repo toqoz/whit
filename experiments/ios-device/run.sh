@@ -14,6 +14,35 @@ udid=
 backend=${BACKEND:-native}
 sim=(xcrun simctl)
 bridge_pid=
+pass=
+stop_bridge() {
+    if [[ -n "$bridge_pid" ]]; then
+        # Closing the helper's stdin releases any active HID contact.
+        kill "$bridge_pid" 2>/dev/null || true
+        wait "$bridge_pid" 2>/dev/null || true
+        bridge_pid=
+        sleep .2
+    fi
+}
+collect_traces() {
+    local name
+    for name in geometry.txt touches.csv guest.csv; do
+        if [[ -f "$docs/$name" ]]; then cp "$docs/$name" "$pass/"; fi
+    done
+}
+cleanup() {
+    set +e
+    stop_bridge
+    if [[ -n "$pass" ]]; then collect_traces; fi
+    if [[ -n "$udid" ]]; then
+        "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
+        "${sim[@]}" delete "$udid"
+    fi
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 if [[ "$backend" == serve-sim ]]; then
     mkdir "$tmp/devices"
     sim+=(--set "$tmp/devices")
@@ -21,26 +50,27 @@ elif [[ "$backend" != native && "$backend" != browser ]]; then
     echo "Unknown backend: $backend" >&2
     exit 1
 fi
-cleanup() {
-    if [[ -n "$bridge_pid" ]]; then
-        kill "$bridge_pid" 2>/dev/null || true
-        wait "$bridge_pid" 2>/dev/null || true
-    fi
-    if [[ -n "$udid" ]]; then
-        "${sim[@]}" shutdown "$udid" >/dev/null 2>&1 || true
-        "${sim[@]}" delete "$udid"
-    fi
-    rm -rf "$tmp"
-}
-trap cleanup EXIT
 if [[ "$backend" == browser ]]; then
+    modes=("${WHIT_MODE:-fast}")
+    if [[ "${TEST_BROWSER:-0}" == 1 && -n "${WHIT_RUNS:-}" ]]; then
+        read -r -a modes <<< "$WHIT_RUNS"
+    fi
+    for mode in "${modes[@]}"; do
+        case "$mode" in
+            baseline|fast|view) ;;
+            *) echo "Unknown mode: $mode" >&2; exit 1 ;;
+        esac
+    done
     export CARGO_TARGET_DIR="$tmp/target"
     cargo build --locked --release --manifest-path bridge/Cargo.toml
+    if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
+        npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+    fi
 fi
 app="$tmp/Pad.app"
 mkdir "$app"
 xcrun --sdk iphonesimulator clang "-DPROBE_${backend//-/_}" -target "$(uname -m)-apple-ios18.0-simulator" \
-    -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation Fixture.m -o "$app/Pad"
+    -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation -framework QuartzCore Fixture.m -o "$app/Pad"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -66,7 +96,7 @@ PLIST
 codesign --force --sign - "$app"
 if [[ "$backend" != serve-sim ]]; then
     xcrun --sdk macosx clang "-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
-        -framework IOSurface -framework CoreGraphics -framework CoreImage -lz Host.m -o "$tmp/host"
+        -framework IOSurface -framework CoreGraphics -framework CoreImage -framework CoreFoundation -lz Host.m -o "$tmp/host"
 fi
 runtime=$("${sim[@]}" list runtimes --json | python3 -c '
 import json, re, sys
@@ -83,6 +113,7 @@ BOOT
 echo "Booted iPhone $udid"
 "${sim[@]}" install "$udid" "$app"
 data=$("${sim[@]}" get_app_container "$udid" dev.whit.probe.pad data)
+docs="$data/Documents"
 "${sim[@]}" launch "$udid" dev.whit.probe.pad
 check_ui() {
     if pgrep -x Simulator >/dev/null || pgrep -x 'Device Hub|DeviceHub' >/dev/null; then
@@ -92,33 +123,71 @@ check_ui() {
     echo "Simulator and Device Hub absent"
 }
 check_ui
+start_bridge() {
+    rm -f "$tmp/url"
+    "$tmp/target/release/whit-ios-probe" "$tmp/host" "$udid" "$docs/geometry.txt" > "$tmp/url" 2> "$pass/host.log" &
+    bridge_pid=$!
+    for i in {1..100}; do
+        kill -0 "$bridge_pid" 2>/dev/null || break
+        if [[ -s "$tmp/url" ]]; then return 0; fi
+        sleep .1
+    done
+    echo "Bridge failed to start" >&2
+    return 1
+}
 status=0
 if [[ "$backend" == serve-sim ]]; then
     npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts \
         serve-sim@0.1.50 ws@8.18.3 sharp@0.34.5
     (cd "$out" && node "$here/compare.mjs" "$tmp" "$udid") || status=$?
 elif [[ "$backend" == browser ]]; then
-    bridge="$tmp/target/release/whit-ios-probe"
-    geometry="$data/Documents/geometry.txt"
-    "$bridge" "$tmp/host" "$udid" "$geometry" > "$tmp/url" &
-    bridge_pid=$!
-    for i in {1..100}; do
-        if [[ -s "$tmp/url" ]]; then break; fi
-        kill -0 "$bridge_pid"
+    # Pay the first UIKit launch cost before comparing modes. Discard all
+    # fixture state between passes while keeping the same booted device.
+    for i in {1..600}; do
+        if [[ -s "$docs/geometry.txt" ]]; then break; fi
         sleep .1
     done
-    test -s "$tmp/url"
-    if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
-        npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
-        node browser-test.mjs "$tmp" "$out" || status=$?
-    else
-        echo "Open this URL in one browser tab. Stop with Ctrl+C."
-        cat "$tmp/url"
-        wait "$bridge_pid"
-        exit
-    fi
-    cp "$geometry" "$out/geometry.txt"
-    cat "$out/geometry.txt"
+    [[ -s "$docs/geometry.txt" ]] || { echo "Missing warm-up geometry" >&2; exit 1; }
+    sleep 2
+    index=0
+    for mode in "${modes[@]}"; do
+        index=$((index + 1))
+        echo "Pass $index: $mode"
+        "${sim[@]}" terminate "$udid" dev.whit.probe.pad
+        rm -f "$docs"/{guest.csv,geometry.txt,geometry.txt.rgba,touches.csv}
+        pass="$out"
+        if (( ${#modes[@]} > 1 )); then
+            pass="$out/$index-$mode"
+            mkdir "$pass"
+        fi
+        unset WHIT_BASELINE WHIT_VIEW
+        if [[ "$mode" == baseline ]]; then export WHIT_BASELINE=1; fi
+        if [[ "$mode" == view ]]; then
+            export WHIT_VIEW=1
+            "${sim[@]}" launch "$udid" dev.whit.probe.pad -whitView
+        else
+            "${sim[@]}" launch "$udid" dev.whit.probe.pad
+        fi
+        if start_bridge; then
+            if [[ "${TEST_BROWSER:-0}" != 1 ]]; then
+                echo "Open this URL in one browser tab. Stop with Ctrl+C."
+                cat "$tmp/url"
+                wait "$bridge_pid"
+                exit
+            fi
+            node browser-test.mjs "$tmp" "$pass" 2>&1 | tee "$pass/browser.log" || status=$?
+        else
+            status=1
+        fi
+        stop_bridge
+        cat "$pass/host.log"
+        collect_traces
+        check_ui
+        python3 check-browser.py "$pass" || status=$?
+        python3 latency.py "$pass" || status=$?
+        pass=
+    done
+    exit "$status"
 else
     (cd "$out" && "$tmp/host" "$udid") || status=$?
 fi
@@ -132,8 +201,4 @@ else
     exit 1
 fi
 if ((status)); then exit "$status"; fi
-if [[ "$backend" == browser ]]; then
-    python3 check-browser.py "$out"
-else
-    python3 verify.py "$out"
-fi
+python3 verify.py "$out"

@@ -1,8 +1,12 @@
-// Included by the macOS probe. Pipes carry raw crops, never the full display.
+// Included by the macOS probe. Pipes carry only compressed crops, never the full display.
 #include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
+#include <mach/mach_time.h>
 #include <zlib.h>
 
 typedef struct { int screenW, screenH, left, top, w, h; } LiveCrop;
@@ -26,7 +30,59 @@ static LiveCrop liveGeometry(const char *path) {
     return g;
 }
 
-static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba) {
+// Same host clock as the Rust bridge. The input serial is a watermark;
+// the browser verifies which point was actually presented from the pixels.
+typedef struct {
+    uint32_t width, height, length, serial;
+    double sent, sampled, encoded;
+} LiveHeader;
+_Static_assert(sizeof(LiveHeader) == 40, "Unexpected host header layout");
+
+static double liveMs(void) {
+    static mach_timebase_info_data_t scale;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ mach_timebase_info(&scale); });
+    return (double)mach_absolute_time() * scale.numer / scale.denom / 1e6;
+}
+
+// Component-only experiment. Keep the display connection for guest HID
+// readiness, but never fetch framebufferSurface when the guest supplies pixels.
+typedef _Atomic(uint64_t) LiveGeneration;
+_Static_assert(sizeof(LiveGeneration) == 8, "Expected an eight-byte generation");
+static const LiveGeneration *mapView(const char *geometry, size_t size) {
+    NSString *path = [@(geometry) stringByAppendingString:@".rgba"];
+    double deadline = now() + 10;
+    for (;;) {
+        int fd = open(path.fileSystemRepresentation, O_RDONLY);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && st.st_size == (off_t)size) {
+                void *map = mmap(NULL, size, PROT_READ, MAP_SHARED, fd, 0);
+                close(fd);
+                CHECK(map != MAP_FAILED, @"Cannot map %@", path);
+                return map;
+            }
+            close(fd);
+        }
+        CHECK(now() < deadline, @"No view data at %@", path);
+        pump(.02);
+    }
+}
+
+static BOOL viewPixels(const LiveGeneration *view, NSMutableData *next, LiveHeader *header) {
+    static uint64_t last;
+    uint64_t start = atomic_load_explicit(view, memory_order_acquire);
+    if (!start || (start & 1) || start == last) return NO;
+    header->sampled = liveMs();
+    memcpy(next.mutableBytes, view + 1, next.length);
+    // Finish all payload reads before checking that they came from one write.
+    atomic_thread_fence(memory_order_acquire);
+    if (atomic_load_explicit(view, memory_order_acquire) != start) return NO;
+    last = start;
+    return YES;
+}
+
+static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba, LiveHeader *header) {
     if (!object) return NO;
     IOSurfaceRef s = (__bridge IOSurfaceRef)object;
     if (IOSurfaceGetWidth(s) != g.screenW || IOSurfaceGetHeight(s) != g.screenH) return NO;
@@ -35,6 +91,7 @@ static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba) {
     uint32_t index = IOSurfaceGetID(s), seed = IOSurfaceGetSeed(s);
     if (index == lastID && seed == lastSeed) return NO;
     if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL)) return NO;
+    header->sampled = liveMs();
     const uint8_t *base = IOSurfaceGetBaseAddress(s);
     size_t stride = IOSurfaceGetBytesPerRow(s);
     for (int y = 0; y < g.h; y++) {
@@ -49,20 +106,20 @@ static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba) {
     return YES;
 }
 
-static int writePacket(NSData *packet) {
+static int writePacket(NSData *packet, LiveHeader header, NSMutableData *buffer) {
     // zlib framing is also HTTP deflate. The bridge can serve the exact same
     // bytes without touching RGBA or encoding the crop again for another tab.
     const uint8_t *src = packet.bytes;
-    uLong length = packet.length - 8;
+    uLong length = packet.length;
     uLongf encoded = compressBound(length);
-    NSMutableData *buffer = [NSMutableData dataWithLength:12 + encoded];
+    if (!buffer) buffer = [NSMutableData dataWithLength:sizeof(header) + encoded];
     uint8_t *dst = buffer.mutableBytes;
-    if (compress2(dst+12, &encoded, src+8, length, Z_BEST_SPEED) != Z_OK) return EIO;
-    memcpy(dst, src, 8);
-    uint32_t size = (uint32_t)encoded;
-    memcpy(dst+8, &size, sizeof(size));
+    if (compress2(dst + sizeof(header), &encoded, src, length, Z_BEST_SPEED) != Z_OK) return EIO;
+    header.length = (uint32_t)encoded;
+    header.encoded = liveMs();
+    memcpy(dst, &header, sizeof(header));
     const uint8_t *p = dst;
-    size_t remaining = encoded + 12;
+    size_t remaining = encoded + sizeof(header);
     while (remaining) {
         ssize_t n = write(STDOUT_FILENO, p, remaining);
         if (n < 0 && errno == EINTR) continue;
@@ -73,74 +130,124 @@ static int writePacket(NSData *packet) {
     return 0;
 }
 
+typedef struct {
+    char line[128];
+    size_t used;
+    BOOL down;
+    double x, y;
+    LiveHeader header;
+} LiveInput;
+
+static int readContact(LiveInput *in, LiveCrop g, Contact send) {
+    char chunk[1024];
+    ssize_t n = read(STDIN_FILENO, chunk, sizeof(chunk));
+    if (n == 0) return 1;
+    if (n < 0) return errno == EAGAIN || errno == EINTR ? 0 : -1;
+    for (ssize_t i = 0; i < n; i++) {
+        if (chunk[i] != '\n') {
+            if (in->used < sizeof(in->line)) in->line[in->used++] = chunk[i];
+            continue;
+        }
+        size_t len = in->used;
+        in->used = 0;
+        if (len == sizeof(in->line)) continue;
+        in->line[len] = 0;
+        int phase, offset = 0;
+        double u, v;
+        if (sscanf(in->line, "%d %lf %lf %n", &phase, &u, &v, &offset) != 3 ||
+            !(u >= 0 && u <= 1 && v >= 0 && v <= 1) || phase < 0 || phase > 2 ||
+            (!in->down && phase != 0)) continue;
+        unsigned serial = 0;
+        char extra;
+        if (in->line[offset] && sscanf(in->line + offset, "%u %c", &serial, &extra) != 1) continue;
+        if (in->down && phase == 0) { send(2, in->x, in->y); pump(.02); }
+        // Captured pointers outside the pad still target its edge pixels.
+        in->x = (g.left + MIN(u * g.w, g.w - 1)) / g.screenW;
+        in->y = (g.top + MIN(v * g.h, g.h - 1)) / g.screenH;
+        in->header.serial = serial;
+        in->header.sent = liveMs();
+        send(phase, in->x, in->y);
+        in->down = phase != 2;
+    }
+    return 0;
+}
+
 static int liveStream(Contact send, const char *path) {
     LiveCrop g = liveGeometry(path);
     signal(SIGPIPE, SIG_IGN);
     CHECK(fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) == 0,
           @"Nonblocking input setup failed");
+    BOOL baseline = [NSProcessInfo.processInfo.environment[@"WHIT_BASELINE"] isEqualToString:@"1"];
+    __block LiveInput in = { .header = { .width = g.w, .height = g.h } };
+    __block int status = 0;
+    dispatch_source_t reader = nil;
+    if (!baseline) {
+        // Input and frame callbacks both run on main. They wake the run loop
+        // directly, without waiting for the next polling interval.
+        reader = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, STDIN_FILENO, 0,
+                                        dispatch_get_main_queue());
+        dispatch_source_set_event_handler(reader, ^{
+            if (!status) status = readContact(&in, g, send);
+        });
+        dispatch_resume(reader);
+    }
     dispatch_queue_t writer = dispatch_queue_create("dev.whit.probe.writer", DISPATCH_QUEUE_SERIAL);
     dispatch_group_t flight = dispatch_group_create();
     __block int writeError = 0;
-    size_t bytes = 8 + (size_t)g.w * g.h * 4;
+    size_t bytes = (size_t)g.w * g.h * 4;
+    BOOL component = [NSProcessInfo.processInfo.environment[@"WHIT_VIEW"] isEqualToString:@"1"];
+    const LiveGeneration *view = component ? mapView(path, sizeof(LiveGeneration) + bytes) : NULL;
     NSMutableData *next = [NSMutableData dataWithLength:bytes], *last = nil;
-    // The probe runs on little-endian Macs.
-    uint32_t header[] = { (uint32_t)g.w, (uint32_t)g.h };
-    memcpy(next.mutableBytes, header, sizeof(header));
-    char line[128], chunk[1024];
-    size_t used = 0;
-    double x = 0, y = 0, due = 0, refreshAt = 0;
+    NSMutableData *encoded = baseline ? nil :
+        [NSMutableData dataWithLength:sizeof(LiveHeader) + compressBound(bytes)];
+    double due = 0, refreshAt = 0, seenInput = 0, activeUntil = 0;
+    int observed = -1;
     id surface = nil;
-    BOOL down = NO;
-    int result = 0;
     for (;;) @autoreleasepool {
-        pump(.001);
-        ssize_t n = read(STDIN_FILENO, chunk, sizeof(chunk));
-        if (n == 0) break;
-        if (n < 0 && errno != EAGAIN && errno != EINTR) { result = 1; break; }
-        for (ssize_t i = 0; i < n; i++) {
-            if (chunk[i] != '\n') {
-                if (used < sizeof(line)) line[used++] = chunk[i];
-                continue;
-            }
-            int phase;
-            double u, v;
-            char extra;
-            if (used < sizeof(line)) line[used] = 0;
-            BOOL valid = used < sizeof(line) && sscanf(line, "%d%lf%lf %c", &phase, &u, &v, &extra) == 3;
-            used = 0;
-            if (!valid || !(u >= 0 && u <= 1 && v >= 0 && v <= 1) ||
-                phase < 0 || phase > 2 || (!down && phase != 0)) continue;
-            // A lost tab can leave a contact down. Start the next drag cleanly.
-            if (down && phase == 0) { send(2, x, y); pump(.02); }
-            // A pointer captured outside the pad still targets its last pixel.
-            x = (g.left + MIN(u * g.w, g.w - 1)) / g.screenW;
-            y = (g.top + MIN(v * g.h, g.h - 1)) / g.screenH;
-            send(phase, x, y);
-            down = phase != 2;
+        if (baseline) {
+            pump(.001);
+            status = readContact(&in, g, send);
+        } else {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, MAX(0.0, due - liveMs()) / 1000.0, true);
         }
-        // Only the writer owns the in-flight packet. Don't queue stale frames.
-        if (now() < due || dispatch_group_wait(flight, DISPATCH_TIME_NOW)) continue;
+        if (status) break;
+        double t = liveMs();
+        if (!baseline && (seenInput != in.header.sent || observed != callbacks)) {
+            // A callback can slightly precede the updated seed. A short
+            // fallback window also covers frames that never notify.
+            activeUntil = MAX(activeUntil, t + (seenInput != in.header.sent ? 160 : 12));
+            seenInput = in.header.sent;
+            observed = callbacks;
+        } else if (t < due) continue;
+        if (dispatch_group_wait(flight, DISPATCH_TIME_NOW)) {
+            if (!baseline) due = t + 2;
+            continue;
+        }
         if (writeError) break;
-        due = now() + 1.0/60;
-        // The display proxy is remote. Revalidate occasionally in case of remount.
-        if (!surface || now() >= refreshAt) {
+        due = t + (baseline ? 1000.0/60 : (t < activeUntil ? 2 : (view ? 40 : 100)));
+        // Refresh the remote display reference on a remount or a slow sanity poll.
+        if (!view && (!surface || t >= refreshAt || (!baseline && surfaceChanged))) {
             surface = [panel framebufferSurface];
-            refreshAt = now() + .25;
+            surfaceChanged = NO;
+            refreshAt = t + (baseline ? 250 : 2000);
         }
-        if (!livePixels(g, surface, (uint8_t *)next.mutableBytes + 8) || (last && [next isEqualToData:last])) continue;
+        BOOL changed = view ? viewPixels(view, next, &in.header)
+                            : livePixels(g, surface, next.mutableBytes, &in.header);
+        if (!changed || (last && [next isEqualToData:last])) continue;
         NSMutableData *reuse = last;
         last = next;
-        next = reuse ?: [last mutableCopy];
+        next = reuse ?: [NSMutableData dataWithLength:bytes];
+        LiveHeader stamp = in.header;
         dispatch_group_async(flight, writer, ^{
-            @autoreleasepool { writeError = writePacket(last); }
+            @autoreleasepool { writeError = writePacket(last, stamp, encoded); }
         });
     }
-    if (down) { send(2, x, y); pump(.05); }
-    // Give an active receiver the final packet. A stalled reader cannot keep
-    // the probe process alive when its input closes.
+    if (reader) dispatch_source_cancel(reader);
+    if (view) munmap((void *)view, sizeof(LiveGeneration) + bytes);
+    if (in.down) { send(2, in.x, in.y); pump(.05); }
     if (!dispatch_group_wait(flight, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC)) && writeError) {
         NSLog(@"Frame pipe closed: %s", strerror(writeError));
-        result = 1;
+        return 1;
     }
-    return result;
+    return status < 0;
 }

@@ -21,7 +21,7 @@ await page.addInitScript(() => {
     p.inputs.push({...e.detail, mode: p.mode});
   }, true);
   window.addEventListener('whit-frame', e => {
-    const {seq, drawn, bytes} = e.detail;
+    const {seq, drawn} = e.detail;
     const canvas = e.target;
     const {width:w,height:h} = canvas;
     const data = canvas.getContext('2d').getImageData(0,0,w,h).data;
@@ -50,7 +50,7 @@ await page.addInitScript(() => {
     if (color === -1) return;
     const [n,sx,sy]=totals[color];
     const x=sx/n/w, y=sy/n/h;
-    const frame={seq,drawn,bytes,x,y,color,mode:p.mode};
+    const frame={...e.detail,x,y,color,mode:p.mode};
     p.pixels.push(frame);
     const input=p.inputs.at(-1);
     if (!input || input.drawn !== undefined || color !== (input.phase===2?2:1)) return;
@@ -109,6 +109,8 @@ try {
       }
     }
     await page.screenshot({path:out+'/drag-'+width+'.png'});
+    const png = await page.locator('#screen').evaluate(canvas=>canvas.toDataURL().split(',')[1]);
+    writeFileSync(out+'/crop-'+width+'.png',Buffer.from(png,'base64'));
     await release();
     console.log('Matched press, 16 moves and lift at CSS width',width);
   }

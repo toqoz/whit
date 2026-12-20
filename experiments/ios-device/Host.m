@@ -145,6 +145,7 @@ static FILE *frames;
 static char lastColor;
 static double lastX, lastY;
 static int callbacks;
+static BOOL surfaceChanged;
 static id panel;
 static void sample(void) {
     @autoreleasepool {
@@ -279,7 +280,7 @@ int main(int argc, char **argv) {
         NSLog(@"Found main display");
         NSUUID *token = [NSUUID UUID];
         [panel registerScreenCallbacksWithUUID:token callbackQueue:dispatch_get_main_queue()
-              frameCallback:^{ callbacks++; } surfacesChangedCallback:^(id a, id b) {}
+              frameCallback:^{ callbacks++; } surfacesChangedCallback:^(id a, id b) { surfaceChanged = YES; callbacks++; }
               propertiesChangedCallback:^(id properties) {}];
         NSLog(@"Registered screen callbacks");
 #ifdef PROBE_browser

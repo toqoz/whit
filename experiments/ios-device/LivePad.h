@@ -1,4 +1,10 @@
 #import <UIKit/UIKit.h>
+#import <QuartzCore/QuartzCore.h>
+#include <mach/mach_time.h>
+#include <fcntl.h>
+#include <stdatomic.h>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -10,12 +16,17 @@ static UIColor *padColor(unsigned rgb) {
 }
 
 @interface LivePad : UIView
+- (void)startPublishingAt:(NSString *)path scale:(CGFloat)scale;
 @end
 
 @implementation LivePad {
     CGPoint _point;
     UIColor *_color;
-    FILE *_trace;
+    FILE *_trace, *_guest;
+    double _msPerTick;
+    CGContextRef _bitmap;
+    _Atomic(uint64_t) *_generation;
+    size_t _mappedSize;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -25,13 +36,58 @@ static UIColor *padColor(unsigned rgb) {
         self.backgroundColor = padColor(0x101725);
         NSString *file = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/touches.csv"];
         _trace = fopen(file.fileSystemRepresentation, "w");
-        if (!_trace) abort();
+        NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/guest.csv"];
+        _guest = fopen(log.fileSystemRepresentation, "w");
+        if (!_trace || !_guest) abort();
+        mach_timebase_info_data_t clock;
+        mach_timebase_info(&clock);
+        _msPerTick = (double)clock.numer / clock.denom / 1e6;
     }
     return self;
 }
 
 - (void)dealloc {
     if (_trace) fclose(_trace);
+    if (_guest) fclose(_guest);
+    if (_bitmap) CGContextRelease(_bitmap);
+    if (_generation) munmap(_generation, _mappedSize);
+}
+
+// Capture this real UIKit layer before the system compositor presents it.
+// Only the optional direct-view experiment creates a second render target.
+- (void)publishView {
+    if (!_bitmap) return;
+    [self.layer displayIfNeeded];
+    atomic_fetch_add_explicit(_generation, 1, memory_order_acq_rel);
+    CGContextSaveGState(_bitmap);
+    [self.layer renderInContext:_bitmap];
+    CGContextRestoreGState(_bitmap);
+    CGContextFlush(_bitmap);
+    atomic_fetch_add_explicit(_generation, 1, memory_order_release);
+}
+
+- (void)startPublishingAt:(NSString *)path scale:(CGFloat)scale {
+    if (_bitmap) return;
+    size_t w = lround(self.bounds.size.width * scale);
+    size_t h = lround(self.bounds.size.height * scale);
+    _mappedSize = sizeof(*_generation) + w*h*4;
+    int fd = open(path.fileSystemRepresentation, O_CREAT | O_RDWR, 0600);
+    if (fd < 0 || ftruncate(fd, _mappedSize)) abort();
+    void *mapping = mmap(NULL, _mappedSize, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    close(fd);
+    if (mapping == MAP_FAILED) abort();
+    _generation = mapping;
+    atomic_init(_generation, 0);
+    CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+    _bitmap = CGBitmapContextCreate(_generation + 1, w, h, 8, w*4, space,
+                                    kCGBitmapByteOrder32Big | kCGImageAlphaPremultipliedLast);
+    CGColorSpaceRelease(space);
+    if (!_bitmap) abort();
+    // Top-left UIKit points to top-first RGBA rows in the shared bitmap.
+    CGContextTranslateCTM(_bitmap, 0, h);
+    CGContextScaleCTM(_bitmap, scale, -scale);
+    [self setNeedsDisplay];
+    [self publishView];
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -70,15 +126,19 @@ static UIColor *padColor(unsigned rgb) {
 }
 
 - (void)record:(UITouch *)touch phase:(char)phase {
+    double received = mach_absolute_time() * _msPerTick;
     CGPoint p = [touch locationInView:self];
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     // Log the contact itself. Only the drawn marker has a 10 pt inset.
     fprintf(_trace, "%c,%.6f,%.6f,%.6f\n", phase, touch.timestamp,
             p.x / w, p.y / h);
     fflush(_trace);
+    fprintf(_guest, "%c,%.6f,%.6f,%.6f\n", phase, received, p.x / w, p.y / h);
+    fflush(_guest);
     _point = CGPointMake(MIN(w - 10, MAX(10, p.x)), MIN(h - 10, MAX(10, p.y)));
     _color = padColor((phase == 'E' || phase == 'C') ? 0xFF925C : 0x45F0AF);
     [self setNeedsDisplay];
+    [self publishView];
 }
 
 - (void)touchesBegan:(NSSet *)s withEvent:(UIEvent *)e { [self record:s.anyObject phase:'B']; }
@@ -117,6 +177,8 @@ static UIColor *padColor(unsigned rgb) {
         lround(crop.origin.x * scale), lround(crop.origin.y * scale),
         lround(crop.size.width * scale), lround(crop.size.height * scale)];
     NSString *file = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/geometry.txt"];
+    if ([NSProcessInfo.processInfo.arguments containsObject:@"-whitView"])
+        [_pad startPublishingAt:[file stringByAppendingString:@".rgba"] scale:scale];
     if (![geometry writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL]) abort();
 }
 @end

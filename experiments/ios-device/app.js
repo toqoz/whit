@@ -5,7 +5,11 @@
   const size = el('size');
   let active = null, last, frames = 0, pending = [], busy = false, stopped = false;
 
+  let serial = 0, socket;
+
   function fail(error) {
+    if (stopped) return;
+    socket?.close();
     stopped = true;
     el('status').textContent = 'Disconnected';
     console.error(error);
@@ -18,10 +22,10 @@
     busy = true;
     try {
       while (pending.length) {
-        const {phase, x, y} = pending.shift();
+        const {phase, x, y, id} = pending.shift();
         const res = await fetch('input', {
           method: 'POST', keepalive: phase === 2,
-          headers: {'X-Touch': [phase, x, y].join(' ')},
+          headers: {'X-Touch': [phase, x, y, id].join(' ')},
         });
         if (!res.ok) throw Error('Input ' + res.status);
       }
@@ -37,10 +41,14 @@
     const x = event ? clamp((event.clientX - rect.left) / rect.width) : last.x;
     const y = event ? clamp((event.clientY - rect.top) / rect.height) : last.y;
     if (phase === 1 && x === last.x && y === last.y) return;
-    last = {phase, x, y, at};
-    if (phase === 1 && pending.at(-1)?.phase === 1) pending.pop();
-    pending.push(last);
-    flush().catch(fail);
+    last = {phase, x, y, at, id: ++serial};
+    if (baseline) {
+      if (phase === 1 && pending.at(-1)?.phase === 1) pending.pop();
+      pending.push(last);
+      flush().catch(fail);
+    } else if (socket.readyState === WebSocket.OPEN) {
+      socket.send([phase, x, y, serial].join(' '));
+    }
     el('xy').textContent = x.toFixed(2) + ', ' + y.toFixed(2);
     el('phase').textContent = ['Pressed', 'Dragging', 'Released'][phase];
     canvas.dispatchEvent(new CustomEvent('whit-input', {detail: last}));
@@ -75,23 +83,54 @@
     size.setAttribute('aria-pressed', String(size.getAttribute('aria-pressed') !== 'true'));
   });
 
-  async function display() {
+  function paint(image, timing, bytes, received, decoded) {
+    ctx.putImageData(image, 0, 0);
+    const drawn = performance.now();
+    if (socket) socket.send('ack');
+    if (!frames) el('status').textContent = 'Live';
+    el('frames').textContent = String(++frames);
+    const [seq, id, ingress, hid, sampled, encoded, sent] = timing;
+    canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: {
+      seq, id, bytes, ingress, hid, sampled, encoded, sent, received, decoded, drawn,
+    }}));
+  }
+
+  async function poll() {
     let seq = 0;
     while (!stopped) {
       const res = await fetch('frame?' + seq);
+      const received = performance.now();
       if (res.status === 204) continue;
       if (!res.ok) throw Error('Frame ' + res.status);
-      seq = Number(res.headers.get('X-Frame'));
+      const timing = res.headers.get('X-Timing').split(',').map(Number);
+      seq = timing[0];
       const bytes = Number(res.headers.get('Content-Length'));
       const rgba = new Uint8ClampedArray(await res.arrayBuffer());
+      const decoded = performance.now();
       const image = new ImageData(rgba, canvas.width, canvas.height);
       await new Promise(resolve => requestAnimationFrame(resolve));
-      ctx.putImageData(image, 0, 0);
-      const drawn = performance.now();
-      if (!frames) el('status').textContent = 'Live';
-      el('frames').textContent = String(++frames);
-      canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: {seq, drawn, bytes}}));
+      paint(image, timing, bytes, received, decoded);
     }
   }
-  display().catch(fail);
+
+  async function present(packet) {
+    const received = performance.now();
+    const timing = new Float64Array(packet, 0, 7);
+    const payload = new Uint8Array(packet, timing.byteLength);
+    const stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream('deflate'));
+    const rgba = new Uint8ClampedArray(await new Response(stream).arrayBuffer());
+    const decoded = performance.now();
+    paint(new ImageData(rgba, canvas.width, canvas.height), timing, payload.length, received, decoded);
+  }
+
+  if (baseline) {
+    poll().catch(fail);
+  } else {
+    const url = new URL('live', location.href);
+    url.protocol = 'ws:';
+    socket = new WebSocket(url);
+    socket.binaryType = 'arraybuffer';
+    socket.onmessage = e => present(e.data).catch(fail);
+    socket.onclose = () => fail(Error('Frame stream closed'));
+  }
 })();
