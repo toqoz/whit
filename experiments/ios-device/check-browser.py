@@ -34,12 +34,18 @@ def check_diagonal(samples):
 
 
 modes = ['paced-320', 'paced-480', 'outside', 'outside-corner', 'lost-capture', 'continuous']
+if any(i['mode'] == 'burst' for i in trace['inputs']):
+    modes.append('burst')
 assert len(gestures) == len(modes), [len(g) for g in gestures]
 for mode, touches in zip(modes, gestures):
     inputs = [i for i in trace['inputs'] if i['mode'] == mode]
     phases = ''.join(t[0] for t in touches)
     assert phases == 'B' + 'M'*(len(touches)-2) + 'E', (mode, phases)
-    if mode == 'continuous':
+    if mode == 'burst':
+        # Input samples may be coalesced. Both endpoints must reach UIKit.
+        assert [i['phase'] for i in inputs if i['phase'] != 1] == [0, 2]
+        pairs = [(touches[0], inputs[0]), (touches[-1], inputs[-1])]
+    elif mode == 'continuous':
         assert len(touches) >= 4, touches
         check_diagonal([(x, y) for _, x, y in touches[1:-1]])
         check_diagonal([(f['x'], f['y']) for f in trace['pixels']

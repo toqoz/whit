@@ -57,7 +57,7 @@ if [[ "$backend" == browser ]]; then
     fi
     for mode in "${modes[@]}"; do
         case "$mode" in
-            baseline|fast|view) ;;
+            baseline|fast|view|fast-zlib|view-zlib) ;;
             *) echo "Unknown mode: $mode" >&2; exit 1 ;;
         esac
     done
@@ -160,9 +160,10 @@ elif [[ "$backend" == browser ]]; then
             pass="$out/$index-$mode"
             mkdir "$pass"
         fi
-        unset WHIT_BASELINE WHIT_VIEW
+        unset WHIT_BASELINE WHIT_VIEW WHIT_DEFLATE
+        if [[ "$mode" == *-zlib ]]; then export WHIT_DEFLATE=1; fi
         if [[ "$mode" == baseline ]]; then export WHIT_BASELINE=1; fi
-        if [[ "$mode" == view ]]; then
+        if [[ "$mode" == view || "$mode" == view-zlib ]]; then
             export WHIT_VIEW=1
             "${sim[@]}" launch "$udid" dev.whit.probe.pad -whitView
         else

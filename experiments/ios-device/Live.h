@@ -106,7 +106,24 @@ static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba, LiveHeader *header)
     return YES;
 }
 
-static int writePacket(NSData *packet, LiveHeader header, NSMutableData *buffer) {
+// Independent lossless frames permit skipping stale updates. Try runs of
+// identical RGBA pixels, falling back to zlib for high-detail components.
+static size_t pixelRuns(const uint32_t *pixels, size_t count, uint32_t *out, size_t capacity) {
+    size_t words = 1;
+    if (capacity < 3 * sizeof(*out)) return 0;
+    out[0] = 0x31454c52; // "RLE1" on little-endian hosts, distinct from zlib.
+    for (size_t i = 0; i < count;) {
+        if (words + 2 > capacity / sizeof(*out)) return 0;
+        size_t begin = i;
+        uint32_t pixel = pixels[i++];
+        while (i < count && pixels[i] == pixel) i++;
+        out[words++] = (uint32_t)(i - begin);
+        out[words++] = pixel;
+    }
+    return words * sizeof(*out);
+}
+
+static int writePacket(NSData *packet, LiveHeader header, NSMutableData *buffer, BOOL runs) {
     // zlib framing is also HTTP deflate. The bridge can serve the exact same
     // bytes without touching RGBA or encoding the crop again for another tab.
     const uint8_t *src = packet.bytes;
@@ -114,7 +131,11 @@ static int writePacket(NSData *packet, LiveHeader header, NSMutableData *buffer)
     uLongf encoded = compressBound(length);
     if (!buffer) buffer = [NSMutableData dataWithLength:sizeof(header) + encoded];
     uint8_t *dst = buffer.mutableBytes;
-    if (compress2(dst + sizeof(header), &encoded, src, length, Z_BEST_SPEED) != Z_OK) return EIO;
+    uint8_t *payload = dst + sizeof(header);
+    size_t packed = runs ? pixelRuns((const uint32_t *)src, length / 4,
+                                     (uint32_t *)payload, MIN(encoded, 128 * 1024)) : 0;
+    if (packed) encoded = packed;
+    else if (compress2(payload, &encoded, src, length, Z_BEST_SPEED) != Z_OK) return EIO;
     header.length = (uint32_t)encoded;
     header.encoded = liveMs();
     memcpy(dst, &header, sizeof(header));
@@ -178,6 +199,7 @@ static int liveStream(Contact send, const char *path) {
     CHECK(fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) == 0,
           @"Nonblocking input setup failed");
     BOOL baseline = [NSProcessInfo.processInfo.environment[@"WHIT_BASELINE"] isEqualToString:@"1"];
+    BOOL runs = !baseline && ![NSProcessInfo.processInfo.environment[@"WHIT_DEFLATE"] isEqualToString:@"1"];
     __block LiveInput in = { .header = { .width = g.w, .height = g.h } };
     __block int status = 0;
     dispatch_source_t reader = nil;
@@ -239,7 +261,7 @@ static int liveStream(Contact send, const char *path) {
         next = reuse ?: [NSMutableData dataWithLength:bytes];
         LiveHeader stamp = in.header;
         dispatch_group_async(flight, writer, ^{
-            @autoreleasepool { writeError = writePacket(last, stamp, encoded); }
+            @autoreleasepool { writeError = writePacket(last, stamp, encoded, runs); }
         });
     }
     if (reader) dispatch_source_cancel(reader);

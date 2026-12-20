@@ -20,12 +20,13 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked --manifest-path experiments/ios-device/bridge/Cargo.toml
+      - run: python3 experiments/ios-device/test_latency.py
       - name: Measure browser to UIKit and back on one warmed simulator
         shell: bash
         env:
           BACKEND: browser
           TEST_BROWSER: '1'
-          WHIT_RUNS: 'baseline fast view view fast baseline'
+          WHIT_RUNS: 'baseline fast-zlib fast view view-zlib view fast fast-zlib baseline'
         run: |
           if [[ "${{ matrix.runner }}" == macos-15 ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer

@@ -83,7 +83,7 @@
     size.setAttribute('aria-pressed', String(size.getAttribute('aria-pressed') !== 'true'));
   });
 
-  function paint(image, timing, bytes, received, decoded) {
+  function paint(image, timing, bytes, received, decoded, codec='deflate') {
     ctx.putImageData(image, 0, 0);
     const drawn = performance.now();
     if (socket) socket.send('ack');
@@ -91,7 +91,7 @@
     el('frames').textContent = String(++frames);
     const [seq, id, ingress, hid, sampled, encoded, sent] = timing;
     canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: {
-      seq, id, bytes, ingress, hid, sampled, encoded, sent, received, decoded, drawn,
+      seq, id, bytes, codec, ingress, hid, sampled, encoded, sent, received, decoded, drawn,
     }}));
   }
 
@@ -113,10 +113,31 @@
     }
   }
 
+  // Reuse a single image for flat-color frames. Every packet paints the
+  // entire component, including when a previous frame was skipped.
+  const image = new ImageData(canvas.width, canvas.height);
+  const pixels = new Uint32Array(image.data.buffer);
+  function unpack(words) {
+    if (words.length % 2 !== 1) throw Error('Incomplete pixel run');
+    let offset = 0;
+    for (let i = 1; i < words.length; i += 2) {
+      const end = offset + words[i];
+      if (end <= offset || end > pixels.length) throw Error('Invalid pixel run');
+      pixels.fill(words[i + 1], offset, end);
+      offset = end;
+    }
+    if (offset !== pixels.length) throw Error('Truncated frame');
+  }
+
   async function present(packet) {
     const received = performance.now();
     const timing = new Float64Array(packet, 0, 7);
     const payload = new Uint8Array(packet, timing.byteLength);
+    if (new DataView(packet).getUint32(timing.byteLength, true) === 0x31454c52) {
+      unpack(new Uint32Array(packet, timing.byteLength));
+      paint(image, timing, payload.length, received, performance.now(), 'runs');
+      return;
+    }
     const stream = new Blob([payload]).stream().pipeThrough(new DecompressionStream('deflate'));
     const rgba = new Uint8ClampedArray(await new Response(stream).arrayBuffer());
     const decoded = performance.now();

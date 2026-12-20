@@ -38,6 +38,22 @@ def distance(event, pixel):
     return math.hypot(event["x"] - pixel["x"], event["y"] - pixel["y"])
 
 
+def check_order(inputs, pixels):
+    times = [e["at"] for e in inputs]
+    if any(type(e.get("id")) is not int or e["id"] != i for i, e in enumerate(inputs, 1)):
+        raise ValueError("Missing or out-of-order input id")
+    if not all(map(math.isfinite, times)) or times != sorted(times):
+        raise ValueError("Invalid input timestamp")
+    seq = watermark = drawn = 0
+    for f in pixels:
+        if not (f["seq"] > seq and drawn <= f["received"] <= f["decoded"] <= f["drawn"]):
+            raise ValueError("Out-of-order browser frame or timestamps")
+        # HID watermarks can jump or repeat, but never refer to a future input.
+        if type(f.get("id")) is not int or not watermark <= f["id"] <= bisect_right(times, f["received"]):
+            raise ValueError(f"Invalid HID watermark on frame {f['seq']}")
+        seq, watermark, drawn = f["seq"], f["id"], f["drawn"]
+
+
 def paced(inputs, pixels, guest):
     # There is one outstanding move. Require both the HID watermark and the
     # observed green marker to agree, independent of what the test reported.
@@ -47,11 +63,13 @@ def paced(inputs, pixels, guest):
     invalid_guest = invalid_host = 0
     for i, e in moves:
         f = next((f for f in pixels if f["mode"] == e["mode"] and f["color"] == 1
-                  and f["id"] == e["id"] and f["drawn"] >= e["at"] and distance(e, f) < .012), None)
+                  and f["id"] == e["id"] and f["received"] >= e["at"] and distance(e, f) < .012), None)
         if f is None:
             continue
         total = f["drawn"] - e["at"]
         stages["canvasMs"].append(total)
+        if "checked" in f:
+            stages["observerMs"].append(f["checked"] - f["drawn"])
         if e.get("seq") == f["seq"] and e.get("nextMs") is not None:
             stages["nextMs"].append(e["nextMs"])
         ingress, hid, sample, encoded, sent = (f[k] for k in ("ingress", "hid", "sampled", "encoded", "sent"))
@@ -65,6 +83,9 @@ def paced(inputs, pixels, guest):
         # Keep input and return transport combined. Browser and host timestamps
         # never share an epoch. Negative residuals expose inconsistent timestamps.
         stages["transportResidualMs"].append((f["received"] - e["at"]) - (sent - ingress))
+        # HTTP headers and complete WebSocket messages reach JS at different
+        # points. Include decode for a comparable end boundary.
+        stages["transportAndDecodeMs"].append((f["decoded"] - e["at"]) - (sent - ingress))
         stages["receiveToDecodeMs"].append(f["decoded"] - f["received"])
         stages["decodeToCanvasMs"].append(f["drawn"] - f["decoded"])
         phase, received, x, y = guest[i] if i < len(guest) else ("", 0, 0, 0)
@@ -79,40 +100,75 @@ def paced(inputs, pixels, guest):
             **{name: stats(values) for name, values in stages.items()}}
 
 
-def continuous(inputs, pixels):
+def continuous(inputs, pixels, mode="continuous"):
     # A newer input can be in flight while the previous frame is displayed.
     # Match each visible move once, in order, to the nearest commanded point.
-    moves = [e for e in inputs if e["mode"] == "continuous" and e["phase"] == 1]
+    requested = 60 if mode == "burst" else 30
+    # Keep the acceptance radius smaller than half the waypoint spacing.
+    tolerance = min(.012, math.hypot(.7, .47) * .49 / requested)
+    moves = [e for e in inputs if e["mode"] == mode and e["phase"] == 1]
     times = [e["at"] for e in moves]
-    lift = next(e["at"] for e in inputs if e["mode"] == "continuous" and e["phase"] == 2)
-    drawn, latency, backlog = [], [], []
-    cursor = 0
+    lifts = [e["at"] for e in inputs if e["mode"] == mode and e["phase"] == 2]
+    if len(lifts) != 1:
+        raise ValueError(f"Expected one {mode} release")
+    lift = lifts[0]
+    # Only the last canvas write before each rAF survives overwrites.
+    # This is still not a measurement of physical display presentation.
+    last = {f["raf"]: f["seq"] for f in pixels if "raf" in f}
+    drawn, latency, backlog, observer = [], [], [], []
+    first = second = False
+    cursor = survived = 0
     for f in pixels:
-        if f["mode"] != "continuous" or f["color"] != 1:
+        if f["mode"] != mode or f["color"] != 1:
             continue
-        end = bisect_right(times, f["drawn"])
+        end = bisect_right(times, f["received"])
         eligible = (i for i in range(cursor, end) if moves[i]["id"] <= f["id"])
         best = min(eligible, key=lambda i: distance(moves[i], f), default=None)
-        if best is None or distance(moves[best], f) >= .012:
+        if best is None or distance(moves[best], f) >= tolerance:
             continue
+        if f["drawn"] < lift:
+            t = (f["x"] - .15) / .7
+            first |= .08 < t < .48
+            second |= first and .52 < t < .92
         cursor = best + 1
         drawn.append(f["drawn"])
         latency.append(f["drawn"] - times[best])
-        backlog.append(end - cursor)
-    return {"moves": len(moves), "matched": len(drawn), "beforeLift": sum(d < lift for d in drawn),
-            "matchedPct": round(100 * len(drawn) / len(moves), 2) if moves else 0,
+        backlog.append(bisect_right(times, f["drawn"]) - cursor)
+        survived += last.get(f.get("raf")) == f["seq"]
+        if "checked" in f:
+            observer.append(f["checked"] - f["drawn"])
+    before = sum(d < lift for d in drawn)
+    return {"requested": requested, "moves": len(moves), "matched": len(drawn),
+            "lastAtRaf": survived if last else None, "observerMs": stats(observer),
+            "beforeLift": before, "afterLift": len(drawn) - before, "crossedBothHalves": second,
+            "beforeLiftPct": round(100 * before / requested, 2),
+            "matchedPct": round(100 * len(drawn) / requested, 2),
+            "matchedOfDeliveredPct": round(100 * len(drawn) / len(moves), 2) if moves else 0,
             "inputGapMs": intervals(times), "visibleGapMs": intervals(drawn),
             "canvasMs": stats(latency), "newerMovesAtDraw": stats(backlog)}
+
+
+def verify(summary):
+    paced = summary["paced"]
+    if not (paced["matched"] == paced["moves"] == 32 and paced["invalidHost"] == 0):
+        raise ValueError("Expected 32 paced moves with matching pixels, ids and ordered host timestamps")
+    if not summary["continuous"]["crossedBothHalves"]:
+        raise ValueError("Missing matched movement in one or both halves before lift")
 
 
 def summarize(root):
     trace = json.loads((root / "browser.json").read_text())
     inputs, pixels = trace["inputs"], trace["pixels"]
+    check_order(inputs, pixels)
     summary = {"paced": paced(inputs, pixels, contacts(root)),
                "continuous": continuous(inputs, pixels)}
+    if any(e["mode"] == "burst" for e in inputs):
+        summary["burst"] = continuous(inputs, pixels, "burst")
+        summary["burst"]["driverGapMs"] = intervals(trace.get("driverMs", []))
     (root / "summary.json").write_text(json.dumps(summary, indent=2, allow_nan=False) + "\n")
     for name, data in summary.items():
         print(root.name, name, json.dumps(data, allow_nan=False))
+    verify(summary)
 
 
 if __name__ == "__main__":

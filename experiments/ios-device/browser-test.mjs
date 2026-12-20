@@ -50,10 +50,12 @@ await page.addInitScript(() => {
     if (color === -1) return;
     const [n,sx,sy]=totals[color];
     const x=sx/n/w, y=sy/n/h;
-    const frame={...e.detail,x,y,color,mode:p.mode};
+    const frame={...e.detail,x,y,color,mode:p.mode,checked:performance.now()};
+    // Several writes can land in one refresh interval.
+    requestAnimationFrame(t => {frame.raf=t;});
     p.pixels.push(frame);
     const input=p.inputs.at(-1);
-    if (!input || input.drawn !== undefined || color !== (input.phase===2?2:1)) return;
+    if (!input || input.id !== frame.id || input.drawn !== undefined || color !== (input.phase===2?2:1)) return;
     const goalX = Math.max(10/320, Math.min(310/320, input.x));
     const goalY = Math.max(10/192, Math.min(182/192, input.y));
     if (Math.hypot(goalX-x,goalY-y) > 0.012) return;
@@ -156,10 +158,29 @@ try {
     return end.phase===2 && end.nextMs !== undefined;
   },null,{timeout:12000});
   await page.screenshot({path:out+'/released.png'});
+  // Drive real Chrome mouse events at fixed deadlines. Do not serialize
+  // them on Playwright replies. Count what actually reached the page.
+  expected = await page.evaluate(() => window.probe.inputs.length);
+  await mode('burst');
+  await press(.15,.28);
+  const start=performance.now(), queued=[];
+  const deadlines=[];
+  for (let i=1;i<=60;i++) {
+    await sleep(Math.max(0, start + i*1000/60 - performance.now()));
+    deadlines.push(performance.now()-start);
+    queued.push(move(.15+.7*i/60,.28+.47*i/60));
+  }
+  await Promise.all(queued);
+  await page.mouse.up();
+  await page.waitForFunction(() => {
+    const end=window.probe.inputs.at(-1);
+    return end.phase===2 && end.nextMs !== undefined;
+  },null,{timeout:12000});
+  await page.evaluate(times => {window.probe.driverMs=times;}, deadlines);
   const trace=await page.evaluate(()=>window.probe);
   assert.equal(trace.magenta,0,'Uncropped pixels reached canvas');
   const live=trace.pixels.filter(f=>f.mode==='continuous' && f.color===1 &&
-    f.drawn < trace.inputs.at(-1).at && f.x>.2 && f.x<.8);
+    f.drawn < trace.inputs.find(i=>i.mode==='continuous' && i.phase===2).at && f.x>.2 && f.x<.8);
   assert(live.length>=2, 'Missing in-flight movement');
   assert.deepEqual(trace.inputs.filter(i=>i.mode==='continuous' && i.phase!==1).map(i=>i.phase),[0,2]);
   console.log('Continuous drag, intermediate frames before lift:', live.length);
