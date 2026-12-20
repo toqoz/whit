@@ -14,7 +14,7 @@ jobs:
       matrix:
         runner: [macos-15, xcode-27]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 4
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,26 +34,42 @@ jobs:
             NSLog(@"screens=%lu frame=%@ scale=%.1f permission=%d", (unsigned long)NSScreen.screens.count,
                   NSStringFromRect(NSScreen.mainScreen.frame), NSScreen.mainScreen.backingScaleFactor,
                   CGPreflightScreenCaptureAccess());
+            NSLog(@"Active %d, asleep %d", CGDisplayIsActive(CGMainDisplayID()), CGDisplayIsAsleep(CGMainDisplayID()));
             NSLog(@"Metal default=%@, device count=%lu", MTLCreateSystemDefaultDevice().name,
                   (unsigned long)MTLCopyAllDevices().count);
           } }
           OBJC
           "$RUNNER_TEMP/display"
-      - name: Compare Chrome and direct Metal on the same simulator
+      - name: Isolate virtual display visibility and single-window capture
         shell: bash
-        env:
-          BACKEND: browser
-          TEST_BROWSER: '1'
-          WHIT_WATCH: '1'
         run: |
-          export WHIT_RUNS="plain metal web"
-          if [[ "${{ matrix.runner }}" == xcode-27 ]]; then export WHIT_RUNS="metal plain web"; fi
-          mkdir -p "$RUNNER_TEMP/observations"
-          bash experiments/ios-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log"
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: presentation-${{ matrix.runner }}
-          path: ${{ runner.temp }}/observations
-          retention-days: 7
-          if-no-files-found: warn
+          xcrun clang -mmacosx-version-min=15.0 -fobjc-arc -O2 -framework AppKit -framework Foundation \
+              -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics \
+              experiments/ios-device/Watch.m -o "$RUNNER_TEMP/watch"
+          cd "$RUNNER_TEMP"
+          npm install --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cat > probe.mjs <<'JS'
+          import {chromium} from 'playwright-core';
+          import {spawn,execFileSync} from 'node:child_process';
+          import {setTimeout as delay} from 'node:timers/promises';
+          const browser = await chromium.launch({channel:'chrome', headless:false,
+            args:['--window-position=10,38','--window-size=800,680']});
+          const cdp = await browser.newBrowserCDPSession();
+          const pid = (await cdp.send('SystemInfo.getProcessInfo')).processInfo.find(p=>p.type==='browser').id;
+          const page = await browser.newPage({viewport:{width:800,height:580},deviceScaleFactor:1});
+          await page.setContent('<title>Whit Stories</title><body style="display:grid;place-items:center;height:100vh;margin:0"><div style="background:#659fff;border-radius:50%;width:18px;height:18px"></div>');
+          await page.bringToFront();
+          await page.evaluate(()=>{window.framesSeen=0;const frame=()=>{framesSeen++;requestAnimationFrame(frame)};requestAnimationFrame(frame)});
+          const child=spawn('./watch',['web',pid.toString()],{stdio:['pipe','inherit','inherit']});
+          for(let i=0;i<8;i++){
+            await delay(950);
+            console.log(await page.evaluate(()=>[document.visibilityState,document.hasFocus(),framesSeen,document.title]));
+            if(i===2){console.log('Request active display');spawn('caffeinate',['-du','-t','10']);}
+            if(i===4)execFileSync('./display',{stdio:'inherit'});
+            if(i===5)await page.evaluate(()=>document.querySelector('div').style.background='#45f0af');
+          }
+          child.stdin.end();
+          await delay(500);await browser.close();
+          JS
+          node probe.mjs
+          head -12 watch.csv
