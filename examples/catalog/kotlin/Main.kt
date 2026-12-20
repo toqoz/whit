@@ -2,6 +2,7 @@ import uniffi.whit_catalog.*
 
 fun main() {
     checkCanvasLayers()
+    if (System.getenv("WHIT_BENCH") == "1") benchmarkCanvas()
     checkLoading()
     checkRows()
     checkReactive()
@@ -84,4 +85,28 @@ private fun checkCanvasLayers() {
     check(next.scope != final.scope && screen.adjust(final.scope, 1) == null)
     check(screen.adopt(next.revision) == null)
     screen.close()
+}
+
+private fun benchmarkCanvas() = CanvasScreen().use { screen ->
+    val frame = screen.resize(720.0, 480.0, 1.0)!!
+    check(screen.adopt(frame.revision) == null)
+    val op = screen.begin(frame.revision, 360.0, 168.0)
+    val changed = LongArray(4000)
+    val unchanged = LongArray(4000)
+    for (i in changed.indices) {
+        val x = if (i % 2 == 0) 450.0 else 360.0
+        val start = System.nanoTime()
+        val next = screen.drag(op, x)!!
+        check(screen.adopt(next.revision) == null)
+        changed[i] = System.nanoTime() - start
+        check(next.triangles.isNotEmpty())
+        val repeatStart = System.nanoTime()
+        check(screen.drag(op, x) == null)
+        unchanged[i] = System.nanoTime() - repeatStart
+    }
+    check(screen.endDrag(op, 360.0) == null)
+    for ((name, samples) in listOf("drag + adopt" to changed, "unchanged drag" to unchanged)) {
+        val t = samples.drop(1000).sorted()
+        println("Kotlin $name p50/p95/p99 ns: ${t[1499]}/${t[2849]}/${t[2969]}")
+    }
 }

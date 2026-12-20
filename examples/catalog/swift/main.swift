@@ -1,3 +1,5 @@
+import Foundation
+
 let catalog = SearchStore(idleLimit: 8)
 let a = catalog.observe(key: "ru", debounceMs: 0, keepPrevious: true)
 precondition(catalog.runOne())
@@ -76,3 +78,29 @@ private func checkCanvasLayers() {
     precondition(screen.adopt(revision: next.revision) == nil)
 }
 checkCanvasLayers()
+
+if ProcessInfo.processInfo.environment["WHIT_BENCH"] == "1" {
+    let screen = CanvasScreen()
+    let frame = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!
+    precondition(screen.adopt(revision: frame.revision) == nil)
+    let op = screen.begin(revision: frame.revision, x: 180, y: 84)
+    var changed: [UInt64] = [], unchanged: [UInt64] = []
+    for i in 0..<4_000 {
+        let x = i.isMultiple(of: 2) ? 225.0 : 180.0
+        let start = DispatchTime.now().uptimeNanoseconds
+        let next = screen.drag(operation: op, x: x)!
+        precondition(screen.adopt(revision: next.revision) == nil)
+        let end = DispatchTime.now().uptimeNanoseconds
+        precondition(!next.triangles.isEmpty)
+        let repeatStart = DispatchTime.now().uptimeNanoseconds
+        precondition(screen.drag(operation: op, x: x) == nil)
+        let repeatEnd = DispatchTime.now().uptimeNanoseconds
+        changed.append(end - start)
+        unchanged.append(repeatEnd - repeatStart)
+    }
+    precondition(screen.endDrag(operation: op, x: 180) == nil)
+    for (name, samples) in [("drag + adopt", changed), ("unchanged drag", unchanged)] {
+        let t = samples.dropFirst(1_000).sorted()
+        print("Swift \(name) p50/p95/p99 ns: \(t[1499])/\(t[2849])/\(t[2969])")
+    }
+}
