@@ -11,10 +11,19 @@ xcodebuild -version
 sw_vers
 tmp=$(mktemp -d)
 udid=
+backend=${BACKEND:-native}
+sim=(xcrun simctl)
+if [[ "$backend" == serve-sim ]]; then
+    mkdir "$tmp/devices"
+    sim+=(--set "$tmp/devices")
+elif [[ "$backend" != native ]]; then
+    echo "Unknown backend: $backend" >&2
+    exit 1
+fi
 cleanup() {
     if [[ -n "$udid" ]]; then
-        xcrun simctl shutdown "$udid" >/dev/null 2>&1 || true
-        xcrun simctl delete "$udid"
+        "${sim[@]}" shutdown "$udid" >/dev/null 2>&1 || true
+        "${sim[@]}" delete "$udid"
     fi
     rm -rf "$tmp"
 }
@@ -46,26 +55,28 @@ cat > "$app/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$app"
-xcrun --sdk macosx clang -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
-    -framework IOSurface -framework CoreGraphics -framework CoreImage Host.m -o "$tmp/host"
-runtime=$(xcrun simctl list runtimes --json | python3 -c '
+if [[ "$backend" == native ]]; then
+    xcrun --sdk macosx clang -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
+        -framework IOSurface -framework CoreGraphics -framework CoreImage Host.m -o "$tmp/host"
+fi
+runtime=$("${sim[@]}" list runtimes --json | python3 -c '
 import json, re, sys
 versions = [(tuple(map(int, x["version"].split("."))), x["identifier"])
             for x in json.load(sys.stdin)["runtimes"]
             if x["isAvailable"] and re.search(r"\.iOS-\d+(-\d+)*$", x["identifier"])]
 print(max(versions)[1])')
 echo "Runtime: $runtime"
-udid=$(xcrun simctl create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
-python3 - "$udid" <<'BOOT'
+udid=$("${sim[@]}" create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
 import subprocess, sys
-subprocess.run(["xcrun", "simctl", "bootstatus", sys.argv[1], "-b"], check=True, timeout=200)
+subprocess.run(sys.argv[1:], check=True, timeout=420)
 BOOT
 echo "Booted iPhone $udid"
-xcrun simctl install "$udid" "$app"
-data=$(xcrun simctl get_app_container "$udid" dev.whit.probe.pad data)
-xcrun simctl launch "$udid" dev.whit.probe.pad
+"${sim[@]}" install "$udid" "$app"
+data=$("${sim[@]}" get_app_container "$udid" dev.whit.probe.pad data)
+"${sim[@]}" launch "$udid" dev.whit.probe.pad
 check_ui() {
-    if pgrep -x Simulator >/dev/null || pgrep -x 'Device Hub' >/dev/null; then
+    if pgrep -x Simulator >/dev/null || pgrep -x 'Device Hub|DeviceHub' >/dev/null; then
         echo "Simulator or Device Hub is running" >&2
         return 1
     fi
@@ -73,7 +84,13 @@ check_ui() {
 }
 check_ui
 status=0
-(cd "$out" && "$tmp/host" "$udid") || status=$?
+if [[ "$backend" == serve-sim ]]; then
+    npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts \
+        serve-sim@0.1.50 ws@8.18.3 sharp@0.34.5
+    (cd "$out" && node "$here/compare.mjs" "$tmp" "$udid") || status=$?
+else
+    (cd "$out" && "$tmp/host" "$udid") || status=$?
+fi
 check_ui
 if [[ -f "$data/Documents/touches.csv" ]]; then
     cp "$data/Documents/touches.csv" "$out"

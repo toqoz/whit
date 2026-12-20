@@ -6,6 +6,14 @@
 #import <dlfcn.h>
 #import <xpc/xpc.h>
 
+@protocol Port
+- (id)descriptor;
+@end
+@protocol Display
+- (id)state;
+- (unsigned short)displayClass;
+@end
+
 @interface NSObject (SimulatorProbe)
 + (id)sharedServiceContextForDeveloperDir:(NSString *)path error:(NSError **)error;
 - (id)defaultDeviceSetWithError:(NSError **)error;
@@ -154,10 +162,27 @@ static void sample(void) {
         CHECK(image, @"Unsupported IOSurface format");
         enum { W = 200, H = 400, ROWS = 120 };
         uint8_t rgb[ROWS][W][4];
-        CGAffineTransform scale = CGAffineTransformMakeScale(W / image.extent.size.width,
-                                                             H / image.extent.size.height);
-        [pixels render:[image imageByApplyingTransform:scale] toBitmap:rgb rowBytes:W*4
-                bounds:CGRectMake(0,(H-ROWS)/2,W,ROWS) format:kCIFormatRGBA8 colorSpace:nil];
+        if (IOSurfaceGetPixelFormat(surface) == 'BGRA') {
+            if (IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL)) return;
+            size_t width = IOSurfaceGetWidth(surface), height = IOSurfaceGetHeight(surface);
+            size_t stride = IOSurfaceGetBytesPerRow(surface);
+            const uint8_t *base = IOSurfaceGetBaseAddress(surface);
+            for (int y = 0; y < ROWS; ++y) {
+                size_t row = ((H-ROWS)/2 + y) * height / H;
+                for (int x = 0; x < W; ++x) {
+                    const uint8_t *p = base + row*stride + 4*(x*width/W);
+                    rgb[y][x][0] = p[2];
+                    rgb[y][x][1] = p[1];
+                    rgb[y][x][2] = p[0];
+                }
+            }
+            IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+        } else {
+            CGAffineTransform scale = CGAffineTransformMakeScale(W / image.extent.size.width,
+                                                                 H / image.extent.size.height);
+            [pixels render:[image imageByApplyingTransform:scale] toBitmap:rgb rowBytes:W*4
+                    bounds:CGRectMake(0,(H-ROWS)/2,W,ROWS) format:kCIFormatRGBA8 colorSpace:nil];
+        }
         int count[3] = {}, sx[3] = {}, sy[3] = {};
         for (int y = 0; y < ROWS; ++y) for (int x = 0; x < W; ++x) {
             uint8_t *p = rgb[y][x];
@@ -231,10 +256,14 @@ int main(int argc, char **argv) {
         [io updateIOPorts];
         for (id port in [io valueForKey:@"deviceIOPorts"]) {
             if (![[port portIdentifier] isEqual:@"com.apple.framebuffer.display"]) continue;
-            id desc = [port valueForKey:@"descriptor"];
+            if (![port respondsToSelector:@selector(descriptor)]) continue;
+            id desc = [(id<Port>)port descriptor];
             if (![desc respondsToSelector:@selector(framebufferSurface)]) continue;
-            if ([desc respondsToSelector:@selector(state)] &&
-                [[desc valueForKeyPath:@"state.displayClass"] integerValue] != 0) continue;
+            if ([desc respondsToSelector:@selector(state)]) {
+                id state = [(id<Display>)desc state];
+                if ([state respondsToSelector:@selector(displayClass)] &&
+                    [(id<Display>)state displayClass] != 0) continue;
+            }
             panel = desc;
             break;
         }

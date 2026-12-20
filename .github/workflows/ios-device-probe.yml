@@ -13,12 +13,16 @@ jobs:
       fail-fast: false
       matrix:
         runner: [macos-15, xcode-27]
+        backend: [native, serve-sim]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 10
+    timeout-minutes: 12
+    env:
+      BACKEND: ${{ matrix.backend }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python3 experiments/ios-device/test_verify.py
       - name: Observe a drag without opening Simulator
         run: |
           if [[ "${{ matrix.runner }}" == macos-15 ]]; then
@@ -28,7 +32,7 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: ios-probe-${{ matrix.runner }}
+          name: ios-probe-${{ matrix.runner }}-${{ matrix.backend }}
           path: ${{ runner.temp }}/observations
           retention-days: 7
           if-no-files-found: warn
