@@ -126,7 +126,7 @@ fn adjacent_nonzero_edges_are_half_open_in_both_axes() {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Layout {
     Knob(i32),
     Hidden,

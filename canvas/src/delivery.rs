@@ -68,7 +68,7 @@ impl<K> Default for Delivery<K> {
     }
 }
 
-impl<K: PartialEq> Delivery<K> {
+impl<K: Eq> Delivery<K> {
     pub fn snapshot(&self, revision: i64) -> Option<&Snapshot<K>> {
         if let Some(Pending::Ready(s)) = &self.pending
             && s.revision == revision

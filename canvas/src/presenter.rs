@@ -3,9 +3,11 @@ use crate::{CanvasFrame, CanvasLayer, CanvasRect, Scene, Viewport};
 use std::mem;
 
 /// The key identifies every visible or interactive change. Use a small value
-/// such as a pose or a revision, not a copy of an entire drawing.
+/// such as a pose or a revision.
 pub trait Model {
-    type Key: Copy + PartialEq;
+    /// An unchanged key must compare equal to itself. Adoption compares the
+    /// displayed key to the current key to decide if another frame is due.
+    type Key: Copy + Eq;
     type Frame;
 
     fn key(&self) -> Self::Key;

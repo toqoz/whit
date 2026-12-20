@@ -40,8 +40,11 @@ controls own text, focus and accessibility actions.
 ## Interactive delivery
 
 One [Presenter](src/presenter.rs) owns a model and the layout state for one
-screen. Implement `Model` with a small comparable key that identifies every
-change to appearance or input. Build the scene from that key and a viewport.
+screen. Implement `Model` with a small `Copy + Eq` key that identifies every
+change to appearance or input. The key must equal itself so that adoption
+can settle. For a floating-point pose, reject non-finite samples and use
+the bits of the accepted value as in [Prism](../examples/catalog/src/canvas/screen.rs).
+Build the scene from that key and a viewport.
 Return a plain canvas or a record with application-specific slot content.
 
 ```rust

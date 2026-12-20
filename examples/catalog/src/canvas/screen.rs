@@ -18,13 +18,19 @@ pub struct PrismFrame {
 }
 
 // Only the visible pose, not the angle a turn will reach, anchors a new drag.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Pose {
     front: bool,
     taps: i32,
     angle: i32,
-    position: f64,
-    animating: bool,
+    // Preserve the exact sample for both projection and drag boundaries.
+    spin_bits: Option<u64>,
+}
+
+impl Pose {
+    fn position(self) -> f64 {
+        self.spin_bits.map_or(f64::from(self.angle), f64::from_bits)
+    }
 }
 
 fn layers(v: Viewport, front: bool) -> Option<Scene> {
@@ -41,7 +47,7 @@ fn layers(v: Viewport, front: bool) -> Option<Scene> {
 }
 
 fn select(press: Capture<Pose>, x: f64) -> i32 {
-    let start = press.key.position;
+    let start = press.key.position();
     let stop = start.floor() as i32;
     let step = press.rect.width() / f64::from(STOPS);
     // Test the boundaries in stage coordinates. Ties go to the higher stop.
@@ -76,11 +82,11 @@ impl Model for Session {
             front: !self.behind,
             taps: self.taps,
             angle,
-            position: self
+            spin_bits: self
                 .spin
                 .as_ref()
-                .map_or(f64::from(angle), |spin| spin.position),
-            animating: self.spin.is_some(),
+                .filter(|spin| spin.position.is_finite())
+                .map(|spin| spin.position.to_bits()),
         }
     }
 
@@ -98,7 +104,7 @@ impl Model for Session {
             })
             .expect("prism panel");
         let triangles = prism::project(
-            key.position * TAU / f64::from(STOPS),
+            key.position() * TAU / f64::from(STOPS),
             panel.width() / panel.height(),
         );
         PrismFrame {
@@ -106,7 +112,7 @@ impl Model for Session {
             front: key.front,
             taps: key.taps,
             angle: key.angle,
-            animating: key.animating,
+            animating: key.spin_bits.is_some(),
             triangles,
         }
     }
@@ -269,6 +275,43 @@ mod tests {
         let frame = screen.resize(360., 240., 2.).unwrap();
         assert!(screen.adopt(frame.canvas.revision).is_none());
         (screen, frame)
+    }
+
+    #[test]
+    fn a_non_finite_animation_sample_cannot_keep_offering_frames() {
+        for position in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let (s, initial) = ready();
+            let mut p = s.presenter();
+            p.model.spin = Some(Spin {
+                start: 0,
+                from: 0.,
+                position,
+            });
+            p.model.behind = true;
+            let frame = p.offer().unwrap();
+            assert!(p.adopt(frame.canvas.revision).is_none());
+            assert!(!frame.animating);
+            assert_eq!(frame.triangles, initial.triangles);
+        }
+    }
+
+    #[test]
+    fn adjacent_animation_samples_remain_distinct_at_drag_boundaries() {
+        let pose = |position| {
+            Session {
+                spin: Some(Spin {
+                    start: 0,
+                    from: 0.,
+                    position,
+                }),
+                ..Session::default()
+            }
+            .key()
+        };
+        let boundary = 0.5_f64;
+        let before = pose(boundary.next_down());
+        assert!(before != pose(boundary));
+        assert_eq!(before.position(), boundary.next_down());
     }
 
     #[test]

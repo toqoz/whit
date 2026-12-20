@@ -10,7 +10,7 @@ pub struct FieldsFrame {
     pub split: i32,
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Fields {
     swapped: bool,
     show_first: bool,
