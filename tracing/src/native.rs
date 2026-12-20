@@ -179,7 +179,7 @@ macro_rules! export {
         $crate::native::callback_error!(pub WhitLogSinkError);
         #[::uniffi::export(callback_interface)]
         pub trait WhitLogSink: Send + Sync {
-            fn write_line(&self, line: String) -> Result<(), WhitLogSinkError>;
+            fn write_line(&self, line: String) -> ::std::result::Result<(), WhitLogSinkError>;
         }
 
         /// `targets` adds the application's own Rust targets, such as "app_core".
