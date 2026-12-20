@@ -5,6 +5,7 @@ use cargo_metadata::{Message, MetadataCommand, PackageId};
 use std::{
     collections::HashMap,
     env, fs,
+    path::Path,
     process::{Command, Stdio},
 };
 
@@ -15,6 +16,7 @@ pub(crate) struct Project {
     pub roots: HashMap<String, Utf8PathBuf>,
     pub(crate) manifest: Utf8PathBuf,
     id: PackageId,
+    workspace: Utf8PathBuf,
 }
 
 /// Map each library crate name to its package directory.
@@ -84,6 +86,7 @@ impl Project {
         Ok(Self {
             name: package.name.to_string(),
             id: package.id.clone(),
+            workspace: workspace.workspace_root.clone(),
             manifest: package.manifest_path.clone(),
             settings,
             roots,
@@ -92,11 +95,20 @@ impl Project {
     }
 
     pub fn compile(&self, args: &Build, slice: &Slice, scratch: &Utf8Path) -> Result<Utf8PathBuf> {
-        let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+        let command = |subcommand: &str| {
+            let mut cargo = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
+            cargo
+                .current_dir(self.manifest.parent().unwrap())
+                .arg(subcommand);
+            if args.platform == Platform::Ios && env::var_os("XCODE_VERSION_ACTUAL").is_some() {
+                crate::xcode::clean_environment(&mut cargo);
+            }
+            slice.configure(&mut cargo);
+            cargo
+        };
+        let mut cargo = command("rustc");
         cargo
-            .current_dir(self.manifest.parent().unwrap())
             .args([
-                "rustc",
                 "--lib",
                 "--message-format=json-render-diagnostics",
                 "--manifest-path",
@@ -108,7 +120,8 @@ impl Project {
                 "--crate-type=cdylib"
             });
         if args.release {
-            cargo.arg("--release");
+            let flags = release_flags(command("check"), scratch, &self.workspace)?;
+            cargo.arg("--release").env("CARGO_ENCODED_RUSTFLAGS", flags);
         }
         if args.locked {
             cargo.arg("--locked");
@@ -122,10 +135,6 @@ impl Project {
         if args.no_default_features {
             cargo.arg("--no-default-features");
         }
-        if args.platform == Platform::Ios && env::var_os("XCODE_VERSION_ACTUAL").is_some() {
-            crate::xcode::clean_environment(&mut cargo);
-        }
-        slice.configure(&mut cargo);
         // Metadata is read before any distributable Android binary is stripped.
         if !args.no_bindings || args.platform == Platform::Android {
             cargo.arg("--");
@@ -165,4 +174,90 @@ impl Project {
         fs::copy(&path, &copy).with_context(|| format!("staging {path}"))?;
         Ok(copy)
     }
+}
+
+// Cargo selects one source of rustflags per target. Setting RUSTFLAGS blindly
+// drops configuration, and `cargo rustc --` only affects the final crate.
+// Ask Cargo for the effective flags through its stable build-script interface.
+// This isolated check shares the component's cwd, toolchain, wrappers and
+// target. Its temporary, dependency-free manifest keeps the check offline.
+fn release_flags(mut check: Command, scratch: &Utf8Path, workspace: &Utf8Path) -> Result<String> {
+    let probe = tempfile::tempdir_in(scratch)?;
+    let root = probe.path().canonicalize()?;
+    fs::write(
+        root.join("Cargo.toml"),
+        r#"[workspace]
+[package]
+name = "whit-release-flags"
+version = "0.0.0"
+edition = "2021"
+[lib]
+path = "lib.rs"
+"#,
+    )?;
+    fs::write(
+        root.join("lib.rs"),
+        "//! Reads the active target flags.\n#![no_std]\n",
+    )?;
+    fs::write(
+        root.join("build.rs"),
+        r#"//! Capture the environment Cargo provides to build scripts.
+fn main() {
+    std::fs::write("flags", std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap()).unwrap();
+}"#,
+    )?;
+    let status = check
+        .args(["--quiet", "--offline", "--release", "--manifest-path"])
+        .arg(root.join("Cargo.toml"))
+        .arg("--target-dir")
+        .arg(root.join("target"))
+        .status()
+        .context("reading Cargo target rustflags")?;
+    ensure!(
+        status.success(),
+        "reading Cargo target rustflags failed ({status})"
+    );
+
+    let checkout = workspace
+        .ancestors()
+        .find(|dir| dir.join(".git").exists() || dir.join("vendor/whit/Cargo.toml").is_file())
+        .unwrap_or(workspace);
+    // CARGO_HOME is an optional input to Cargo. A relative value uses the
+    // component's working directory, not the temporary build script's.
+    let cwd = check
+        .get_current_dir()
+        .context("locating the component directory")?;
+    let home = match env::var_os("CARGO_HOME").filter(|p| !p.is_empty()) {
+        Some(path) => cwd.join(path),
+        None => env::home_dir()
+            .context("locating the Cargo home")?
+            .join(".cargo"),
+    };
+    let mut flags = vec![remap(checkout.as_std_path(), "/workspace")?];
+    for (cache, dest) in [("registry/src", "/registry"), ("git/checkouts", "/git")] {
+        let path = home.join(cache);
+        flags.push(remap(&path, dest)?);
+        // Git checkouts can retain the alias while path dependencies use
+        // the resolved path. A clean build may not have a cache yet.
+        if let Ok(real) = path.canonicalize()
+            && real != path
+        {
+            flags.push(remap(&real, dest)?);
+        }
+    }
+    // The last matching mapping wins. Preserve explicit user remaps.
+    let previous = fs::read_to_string(root.join("flags"))?;
+    if !previous.is_empty() {
+        flags.push(previous);
+    }
+    Ok(flags.join("\x1f"))
+}
+
+fn remap(source: &Path, destination: &str) -> Result<String> {
+    let path = source.to_str().context("non-UTF-8 source path")?;
+    ensure!(
+        !path.contains('\x1f'),
+        "source path cannot be represented in CARGO_ENCODED_RUSTFLAGS"
+    );
+    Ok(format!("--remap-path-prefix={path}={destination}"))
 }

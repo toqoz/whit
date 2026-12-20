@@ -180,9 +180,9 @@ jobs:
           xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
-      - name: Package device and universal simulator libraries
+      - name: Package release device and universal simulator libraries
         run: |
-          cargo run --locked -p whit-build -- build ios --locked --xcframework \
+          cargo run --locked -p whit-build -- build ios --locked --release --xcframework \
             --manifest-path examples/catalog/Cargo.toml --out-dir "$RUNNER_TEMP/component" \
             --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
           framework="$RUNNER_TEMP/component/whit_catalog.xcframework"

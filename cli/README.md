@@ -24,6 +24,28 @@ Use `--manifest-path path/to/Cargo.toml` from another directory and
 `--no-default-features`, `--all-features` or `--locked` as needed. The CLI
 uses Cargo's reported artifact filenames, including custom `[lib].name`.
 
+## Release source paths
+
+For each `--release` target, Whit remaps Rust source paths in the app and
+its dependencies. The checkout becomes `/workspace`. Cargo's `registry/src`
+and `git/checkouts` become `/registry` and `/git`. An unset or empty
+`CARGO_HOME` uses the user's `.cargo` directory. Relative paths start at
+the component's manifest directory. Whit also maps resolved cache paths
+when a symlink points outside the checkout.
+
+The checkout starts at the nearest
+ancestor of the Cargo workspace containing `.git` or `vendor/whit/Cargo.toml`,
+falling back to the workspace itself. Debug builds keep original paths.
+
+A small offline `cargo check` in a temporary project reads Cargo's effective
+flags for that target through the build-script environment. This preserves
+target-specific configuration, environment flags and compiler wrappers.
+Explicit remaps supplied by the project take precedence.
+
+Remapping covers paths handled by rustc, including source locations in
+panics. Other paths can remain in a binary, for example from native code,
+independent checkouts, literal strings or build scripts.
+
 ## Android
 
 Install the Android NDK and set `ANDROID_NDK_HOME` or pass `--ndk`. For example,
