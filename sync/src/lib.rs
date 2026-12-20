@@ -899,6 +899,19 @@ impl Run<'_> {
         self.owner.is_some()
     }
 
+    /// End this run early with a job failure and return its accumulated batch.
+    /// Use instead of dropping an unfinished run when the failure is known.
+    pub fn fail(mut self, failure: Failure) -> Batch {
+        #[cfg(feature = "tracing")]
+        self.close_trace(match failure {
+            Failure::Interrupted => "interrupted",
+            _ => "failed",
+        });
+        #[cfg(not(feature = "tracing"))]
+        let _ = failure;
+        std::mem::take(&mut self.batch)
+    }
+
     /// Bound scans per queue across this entire run, including wake-driven passes.
     /// Set before the first pass. Check Batch::exhausted after draining.
     pub fn limit_scans(&mut self, limit: u32) {

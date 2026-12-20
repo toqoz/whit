@@ -346,11 +346,11 @@ fn run_job(shared: &Shared, kind: JobKind, handler: &mut impl Handler) -> (Repor
         failure,
         ..Report::from_batch(&run.batch)
     };
-    #[cfg(feature = "tracing")]
-    if failure.is_some() {
-        run.close_trace("failed");
-    }
-    (report, std::mem::take(&mut run.batch))
+    let batch = match failure {
+        Some(failure) => run.fail(failure.failure()),
+        None => std::mem::take(&mut run.batch),
+    };
+    (report, batch)
 }
 
 fn work(shared: &Shared, handler: &mut impl Handler) {

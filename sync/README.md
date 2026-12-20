@@ -352,7 +352,8 @@ use whit_sync::{Driver, Event, Next, Report, Runner};
 // `sync` uses `next_step` to push, pull and drain, as above. Both return
 // `Report::from_batch(&run.batch)`, marked `.pulled()` after a pull and
 // `.failed(StepFailure::Push(..))` or `StepFailure::Pull(..)` if a phase
-// ended early.
+// ended early. Call `run.fail(failure.failure())` to end an unfinished
+// run with that failure and recover its batch.
 fn work(runner: &Runner, events: Receiver<Event>) {
     let mut driver = Driver::default();
     let mut deliver = |driver: &mut Driver, event: Event| {
@@ -426,12 +427,15 @@ tracing = ["whit-sync/tracing", "dep:tracing"]
 | `sync.pull.commit` | Cursor validation, application import and cursor update in one transaction. |
 | `sync.unsupported`, `sync.quarantined` | A newer format remains queued or an unreadable request moved to quarantine. |
 
-A run ends with `drained`, `scan_limit` or `interrupted`. `scan_limit` matches
-`Batch::exhausted()` on normal completion. These describe the driver,
-not remote success. For example, a drained run can have
-failed requests awaiting a future retry. Delivery outcomes distinguish
-`sent`, `retry`, `parked`, `rejected`, `stopped`, `abandoned`,
-`failed` and `panicked`. DEBUG also shows scheduling, enqueue,
+A run ends with `drained`, `scan_limit`, `interrupted` or `failed`.
+`scan_limit` matches `Batch::exhausted()` on normal completion.
+An unfinished run dropped without a reason, or ended with
+`Failure::Interrupted`, is `interrupted`. Other failures passed to
+`Run::fail` end it as `failed`; the engine does this automatically.
+These describe the run, not remote success. For example, a drained run
+can have failed requests awaiting a future retry. Delivery outcomes
+distinguish `sent`, `retry`, `parked`, `rejected`, `stopped`,
+`abandoned`, `failed` and `panicked`. DEBUG also shows scheduling, enqueue,
 cancellation and checkpoint calls. A surrounding transaction can roll back.
 
 ### Attach application I/O
