@@ -93,6 +93,34 @@ fn a_write_during_a_failing_job_still_pushes_at_once() {
 }
 
 #[test]
+fn an_explicit_refresh_bypasses_one_outage_deadline_without_resetting_backoff() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Scheduled, t);
+    let job = push(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t);
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + SECOND));
+
+    // Two requests before a job starts coalesce into one immediate attempt.
+    driver.on_event(Event::Refresh, t);
+    driver.on_event(Event::Refresh, t);
+    let job = sync(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t);
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + 2 * SECOND));
+
+    // A refresh during another request is for the next job, even if the
+    // older request subsequently reports an outage.
+    driver.on_event(Event::Refresh, t);
+    let job = sync(&mut driver, t);
+    driver.on_event(Event::Refresh, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t);
+    let job = sync(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t);
+    driver.on_event(Event::Scheduled, t);
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + 8 * SECOND));
+}
+
+#[test]
 fn a_failed_pull_does_not_rerun_on_new_writes() {
     let t = Instant::now();
     let mut driver = Driver::default();
