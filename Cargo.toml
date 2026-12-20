@@ -2,6 +2,7 @@
 members = [
     "cli",
     "tracing",
+    "uniffi",
     "query/rust/whit-query",
     "query/rust/whit-query-uniffi",
     "query/rust/whit-query-bindgen",

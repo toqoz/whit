@@ -862,6 +862,7 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "tracing",
+ "whit-uniffi",
 ]
 
 [[package]]
@@ -880,7 +881,12 @@ version = "0.1.0"
 dependencies = [
  "tracing",
  "tracing-subscriber",
+ "whit-uniffi",
 ]
+
+[[package]]
+name = "whit-uniffi"
+version = "0.1.0"
 
 [[package]]
 name = "winapi-util"

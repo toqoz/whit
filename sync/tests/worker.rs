@@ -361,7 +361,10 @@ fn explicit_refresh_probes_the_outage_without_retrying_an_unrelated_delivery() {
                     // current push reports its delivery and outage failures.
                     let mut pending = NOTES.deliveries(&db, &sink, batch);
                     let delivery = pending.next().unwrap().unwrap();
-                    take.recv_timeout(LONG).unwrap().refresh_and_wait();
+                    assert_eq!(
+                        take.recv_timeout(LONG).unwrap().refresh_and_wait(),
+                        whit_sync::RefreshOutcome::Deferred
+                    );
                     db.write(|tx| NOTES.schedule(tx, "fresh".into(), "user"))
                         .unwrap();
                     delivery.settle(false).unwrap();

@@ -247,9 +247,18 @@ Refreshes received before a job starts share that sync. Refreshes during
 it request one follow-up sync. For a pull-to-refresh control, call
 `worker.refresh_and_wait()` off the UI thread. It waits through the
 applicable `finished` hook, including a failed attempt. It returns
-without waiting for a pause or credential block to clear. An explicit refresh
-bypasses an outage deadline for one attempt; if that attempt fails again,
-automatic retries still honor the exponential backoff.
+`RefreshOutcome::Completed` after publication (including an ordinary sync
+failure), `Deferred` without waiting for a pause or credential block to clear,
+or `Stopped` / `Failed` if the worker cannot service the request.
+
+A panic in `finished` happens after the driver has processed the job.
+The worker records its terminal failure before releasing both current and
+queued waiters, then calls `Handler::worker_failed`. Use `worker.is_failed()`
+when rebuilding the UI or changing credentials. The failure persists until
+the application creates a new worker.
+
+An explicit refresh bypasses an outage deadline for one attempt. If that
+attempt fails again, automatic retries still honor the exponential backoff.
 Subsequent retries have their own start and finish.
 
 Return a `Failure` from a step to end the job early. The engine records

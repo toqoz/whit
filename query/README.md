@@ -47,11 +47,11 @@ It tracks progress and deadlines. The editor owns the fields, timer and writer.
   cannot move an already due write back into the future.
 - Serialize writes. After acquiring the writer, recheck admission under the
   fields lock. Call `begin_due(now)` for a timer or `begin()` for a flush.
-  If it returns true, take a snapshot under this lock and release the fields
-  lock before I/O.
-- Pair each start with `saved()` or `failed(retry_at)`. A newer edit keeps its
-  own deadline. With `failed(None)`, retain the pending buffer for an explicit
-  retry. The owner decides which errors can be retried and for how long.
+  If it returns `Some(save)`, take a snapshot under this lock and release the
+  fields lock before I/O. The save holds no lock and can move to a worker.
+- Finish once with `save.saved()` or `save.failed(retry_at)`. A dropped save
+  counts as `failed(None)`, including on unwind. The input stays pending for
+  an explicit retry. A newer edit keeps its own deadline. The owner decides which errors can be retried and for how long.
 - An accepted command can suspend the timer, use the same writer and call
   `replace()` when it commits a replacement or discard. Recheck `deadline()`
   when releasing the command, including cancellation before execution.

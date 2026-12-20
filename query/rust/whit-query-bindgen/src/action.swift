@@ -3,6 +3,8 @@
 public enum @NAME@ActionError: Swift.Error {
     case busy
     case failed(@ERROR@)
+    /// Check durable state before deciding whether to repeat the operation.
+    case indeterminate
 }
 
 #if canImport(SwiftUI) || WHIT_OBSERVATION
@@ -67,6 +69,7 @@ public final class @NAME@Action {
         @SUCCESS@
         case .busy: throw .busy
         case .failed(let reason): throw .failed(reason)
+        case .indeterminate: throw .indeterminate
         }
     }
 }
