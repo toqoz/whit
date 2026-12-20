@@ -15,6 +15,14 @@ pub(crate) enum Slice {
 }
 
 impl Slice {
+    pub fn elf(&self) -> bool {
+        match self {
+            Self::Host => cfg!(target_os = "linux"),
+            Self::Apple(_) => false,
+            Self::Android { .. } => true,
+        }
+    }
+
     pub fn label(&self) -> &str {
         match self {
             Self::Host => "host",
@@ -207,6 +215,16 @@ fn combine(inputs: &[&Utf8PathBuf], output: &Utf8Path) -> Result<()> {
     Ok(())
 }
 
+// Publish symbols in the same transaction but outside jniLibs. Strip only
+// the packaged library so the exact unstripped version stays available.
+fn save_symbols(slice: &Slice, path: &Utf8Path, out: &Utf8Path) -> Result<()> {
+    let dir = out.join("symbols").join(slice.label());
+    fs::create_dir_all(&dir)?;
+    fs::copy(path, dir.join(path.file_name().unwrap()))
+        .with_context(|| format!("saving symbols for {path}"))?;
+    Ok(())
+}
+
 pub fn package(
     args: &Build,
     slices: &[Slice],
@@ -215,6 +233,11 @@ pub fn package(
     scratch: &Utf8Path,
 ) -> Result<()> {
     let filename = paths[0].file_name().unwrap();
+    if args.release {
+        for (slice, path) in slices.iter().zip(paths).filter(|(s, _)| s.elf()) {
+            save_symbols(slice, path, out)?;
+        }
+    }
     if args.platform == Platform::Android {
         for (slice, path) in slices.iter().zip(paths) {
             let Slice::Android { abi, tools, .. } = slice else {
@@ -304,6 +327,31 @@ mod tests {
             unreachable!()
         };
         options
+    }
+
+    #[test]
+    fn android_saves_independent_symbols_for_each_abi() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let dir = Utf8Path::from_path(tmp.path()).unwrap();
+        let input = dir.join("libsample.so");
+        for abi in ["x86_64", "arm64-v8a"] {
+            let slice = Slice::Android {
+                abi: abi.to_owned(),
+                target: android(abi)?.0,
+                compiler: Utf8PathBuf::new(),
+                tools: dir.to_owned(),
+            };
+            fs::write(&input, abi)?;
+            save_symbols(&slice, &input, dir)?;
+        }
+        fs::write(input, "stripped")?;
+        for abi in ["x86_64", "arm64-v8a"] {
+            assert_eq!(
+                fs::read_to_string(dir.join("symbols").join(abi).join("libsample.so"))?,
+                abi
+            );
+        }
+        Ok(())
     }
 
     #[test]

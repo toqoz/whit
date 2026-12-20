@@ -61,6 +61,9 @@ jobs:
             fi
           fi
       - run: bash check.sh
+      - name: Symbolize a stripped release panic and reject stale symbols
+        if: matrix.toolchain == 'stable'
+        run: python3 tools/test_symbolize.py
   kotlin:
     runs-on: ubuntu-latest
     timeout-minutes: 30

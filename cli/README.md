@@ -46,6 +46,46 @@ Remapping covers paths handled by rustc, including source locations in
 panics. Other paths can remain in a binary, for example from native code,
 independent checkouts, literal strings or build scripts.
 
+## Symbolize a panic
+
+Save the symbols **when you build the release**. A later build of the same
+commit can have a different ID or code layout. Whit prints an archive
+reminder after the build. Preserve these files outside the build directory
+before another build or a CI cleanup replaces them.
+
+| Release build | Keep with the release |
+| --- | --- |
+| Android | The output's `symbols/<abi>/*.so` for every ABI. With the Catalog Gradle setup this is `core/build/generated/whit/release/symbols/`. Only the stripped copies in `jniLibs/` ship. |
+| iOS | The final app's matching dSYM from the Xcode archive's `dSYMs/` directory. Enable **DWARF with dSYM File** for Release. The Rust static library or XCFramework alone has no final image UUID. |
+| Linux host | The output's `symbols/host/*.so`. |
+
+Whit requests line tables when the release profile disables debug info.
+Keep symbols private. They can reveal internal functions and paths.
+On another machine, copy the matching files and the log from the
+[panic reporter](../tracing/native.md#local-panic-details). No source checkout,
+network service or platform SDK is needed to decode them.
+
+```sh
+whit symbolize --symbols ./symbols < crash.log
+whit symbolize --symbols ./MyApp.app.dSYM < crash.log
+adb logcat -d | whit symbolize --auto
+```
+
+Select a source explicitly. Repeat `--symbols` for additional files or
+directories. It never falls back to other locations. Alternatively,
+`--auto` searches `./symbols`, `~/.whit/symbols` and each package's
+`{android,host}/release/symbols` under `$CARGO_TARGET_DIR/whit` (default
+`./target/whit`). For a Gradle directory, Xcode archive, custom target
+directory or CI artifact, pass the path directly.
+
+The CLI prints search paths and matched files on stderr. It verifies the
+ELF Build ID or Mach-O UUID **and architecture** from the object itself.
+It appends names and available file locations to the original frames on
+stdout. A missing ID, ambiguous match, unavailable symbol or invalid frame
+stays visible as `[unresolved: …]`. Any unresolved frame, unreadable source
+or input without Whit frames gives a nonzero exit status. System frames
+can remain unresolved even when all app frames were decoded.
+
 ## Android
 
 Install the Android NDK and set `ANDROID_NDK_HOME` or pass `--ndk`. For example,

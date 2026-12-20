@@ -4,6 +4,7 @@ mod cargo;
 mod doctor;
 mod output;
 mod platform;
+mod symbolize;
 mod xcode;
 
 use anyhow::{Context, Result, ensure};
@@ -25,6 +26,8 @@ enum Command {
     Build(Build),
     /// Check the component and toolchain without compiling or publishing.
     Doctor(doctor::Options),
+    /// Resolve Whit backtraces from stdin against matching local symbols.
+    Symbolize(symbolize::Options),
     /// Generate Whit Query models independently of the native build.
     #[command(subcommand)]
     Query(Query),
@@ -160,6 +163,13 @@ fn build(mut args: Build) -> Result<()> {
     platform::package(&args, &slices, &libraries, output.dir(), root)?;
     output.publish()?;
     println!("Built {} in {target}", project.name);
+    if args.release {
+        if slices.iter().any(platform::Slice::elf) {
+            println!("Archive {target}/symbols before the next build for 'whit symbolize'");
+        } else if args.platform == Platform::Ios {
+            println!("Archive the final app's Xcode dSYM for 'whit symbolize'");
+        }
+    }
     Ok(())
 }
 
@@ -167,6 +177,7 @@ fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Build(args) => build(args),
         Command::Doctor(args) => doctor::check(args),
+        Command::Symbolize(args) => symbolize::run(args),
         Command::Query(Query::Generate {
             library,
             out_dir,
