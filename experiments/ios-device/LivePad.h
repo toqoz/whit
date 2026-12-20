@@ -16,7 +16,20 @@ static UIColor *padColor(unsigned rgb) {
                             blue:(rgb & 255) / 255.0 alpha:1];
 }
 
+#ifdef WHIT_SESSION
+// A fresh view must not retain an earlier story or inherit its touches.
+static unsigned mounts, releases;
+static void sessionState(void) {
+    NSString *state = [NSString stringWithFormat:@"%d %u %u", getpid(), mounts, releases];
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/session.txt"];
+    if (![state writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]) abort();
+}
+#endif
+
 @interface LivePad : UIView
+#ifdef WHIT_SESSION
+@property(nonatomic) BOOL tracking;
+#endif
 - (void)startPublishingAt:(NSString *)path scale:(CGFloat)scale;
 @end
 
@@ -51,6 +64,10 @@ static UIColor *padColor(unsigned rgb) {
 }
 
 - (void)dealloc {
+#ifdef WHIT_SESSION
+    releases++;
+    sessionState();
+#endif
     if (_trace) fclose(_trace);
     if (_guest) fclose(_guest);
     if (_drawLog) fclose(_drawLog);
@@ -164,6 +181,9 @@ static UIColor *padColor(unsigned rgb) {
 
 - (void)record:(UITouch *)touch phase:(char)phase {
     double received = mach_absolute_time() * _msPerTick;
+#ifdef WHIT_SESSION
+    self.tracking = phase == 'B' || phase == 'M';
+#endif
     CGPoint p = [touch locationInView:self];
     // Only the push variant moves the trace writes out of the critical path.
     if (_push) [self updateMarker:p phase:phase received:received];
@@ -187,13 +207,50 @@ static UIColor *padColor(unsigned rgb) {
 
 @implementation LiveController {
     LivePad *_pad;
+#ifdef WHIT_SESSION
+    dispatch_source_t _commands;
+#endif
 }
 
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = padColor(0xFF00FF);
+    [self mountPad];
+#ifdef WHIT_SESSION
+    // No polling or service outside the fixture. Only a private FIFO in
+    // the disposable app container can request a replacement.
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/switch"];
+    int fd = open(path.fileSystemRepresentation, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st) || !S_ISFIFO(st.st_mode)) abort();
+    _commands = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0, dispatch_get_main_queue());
+    __weak LiveController *owner = self;
+    dispatch_source_set_event_handler(_commands, ^{
+        char command;
+        if (read(fd, &command, 1) == 1 && command == '+') [owner mountPad];
+    });
+    dispatch_source_set_cancel_handler(_commands, ^{ close(fd); });
+    dispatch_resume(_commands);
+#endif
+}
+
+#ifdef WHIT_SESSION
+- (void)dealloc { if (_commands) dispatch_source_cancel(_commands); }
+#endif
+
+- (void)mountPad {
+#ifdef WHIT_SESSION
+    if (_pad.tracking) return;
+    [_pad removeFromSuperview];
+    _pad = nil;
+    mounts++;
+#endif
     _pad = [[LivePad alloc] initWithFrame:CGRectMake(0, 0, 320, 192)];
     [self.view addSubview:_pad];
+#ifdef WHIT_SESSION
+    [self.view setNeedsLayout];
+    sessionState();
+#endif
 }
 
 - (BOOL)prefersStatusBarHidden { return YES; }

@@ -12,6 +12,17 @@ sw_vers
 tmp=$(mktemp -d)
 udid=
 backend=${BACKEND:-native}
+session=0
+driver_pid=
+if [[ "$backend" == session ]]; then
+    session=1
+    backend=browser
+    TEST_BROWSER=1
+    WHIT_MODE=fast
+    WHIT_RUNS=
+    WHIT_WATCH=1
+    unset WHIT_BASELINE WHIT_DEFLATE WHIT_VIEW WHIT_PUSH WHIT_TEST_STALE
+fi
 if [[ "$backend" == metal ]]; then
     backend=browser
     WHIT_MODE=metal
@@ -35,18 +46,32 @@ collect_traces() {
     done
 }
 cleanup() {
+    local code=$?
+    trap - EXIT
+    trap '' INT TERM HUP
     set +e
+    if [[ -n "$driver_pid" ]]; then
+        kill -TERM "$driver_pid" 2>/dev/null
+        wait "$driver_pid"
+    fi
     stop_bridge
     if [[ -n "$pass" ]]; then collect_traces; fi
     if [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
-        "${sim[@]}" delete "$udid"
+        "${sim[@]}" delete "$udid" || code=1
+        if ((session)); then
+            python3 lifetime.py "$out" "$udid" check || code=1
+            cat "$out/cleanup.json"
+            "$tmp/usage" 3 > "$out/after.json" || code=1
+        fi
     fi
     rm -rf "$tmp"
+    exit "$code"
 }
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
 if [[ "$backend" == serve-sim ]]; then
     mkdir "$tmp/devices"
     sim+=(--set "$tmp/devices")
@@ -84,7 +109,13 @@ if ((web)); then
 fi
 app="$tmp/Pad.app"
 mkdir "$app"
-xcrun --sdk iphonesimulator clang "-DPROBE_${backend//-/_}" -target "$(uname -m)-apple-ios18.0-simulator" \
+fixture_flags=("-DPROBE_${backend//-/_}")
+if ((session)); then
+    [[ ! -e "$out/owned.json" && ! -e "$out/session.json" ]] || { echo "Use a fresh output directory"; exit 1; }
+    fixture_flags+=(-DWHIT_SESSION)
+    xcrun --sdk macosx clang -O2 -Wall Usage.c -o "$tmp/usage"
+fi
+xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$(uname -m)-apple-ios18.0-simulator" \
     -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation -framework QuartzCore Fixture.m -o "$app/Pad"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -129,6 +160,7 @@ versions = [(tuple(map(int, x["version"].split("."))), x["identifier"])
             if x["isAvailable"] and re.search(r"\.iOS-\d+(-\d+)*$", x["identifier"])]
 print(max(versions)[1])')
 echo "Runtime: $runtime"
+if ((session)); then "$tmp/usage" 3 > "$out/before.json"; fi
 udid=$("${sim[@]}" create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
 python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
 import subprocess, sys
@@ -162,7 +194,25 @@ start_bridge() {
     return 1
 }
 status=0
-if [[ "$backend" == serve-sim ]]; then
+if ((session)); then
+    mkfifo -m 600 "$docs/switch"
+    launch=$("${sim[@]}" launch "$udid" dev.whit.probe.pad)
+    guest=${launch##*: }
+    echo "Session fixture $guest"
+    for i in {1..1200}; do
+        if [[ -s "$docs/geometry.txt" && -s "$docs/session.txt" ]]; then break; fi
+        sleep .1
+    done
+    [[ -s "$docs/session.txt" ]] || { echo "No session fixture"; exit 1; }
+    pass="$out"
+    start_bridge
+    node session.mjs "$tmp" "$out" "$udid" "$docs" "$guest" "$bridge_pid" "$$" &
+    driver_pid=$!
+    wait "$driver_pid" || status=$?
+    driver_pid=
+    check_ui
+    exit "$status"
+elif [[ "$backend" == serve-sim ]]; then
     npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts \
         serve-sim@0.1.50 ws@8.18.3 sharp@0.34.5
     (cd "$out" && node "$here/compare.mjs" "$tmp" "$udid") || status=$?
