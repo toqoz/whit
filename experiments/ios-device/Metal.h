@@ -40,7 +40,7 @@
 @end
 
 static BOOL metalBusy;
-static int metalSerial, metalMatched = -1;
+static int metalSerial, metalMatched = -1, metalPresented;
 static double metalHID;
 static FILE *metalTrace;
 
@@ -48,10 +48,10 @@ static FILE *metalTrace;
 // the diameter of the dot. The lift stays in place and changes color.
 static void metalFinish(MetalFrame *f) {
     if (!f->verified || !f->showed || f->serial != metalSerial || f->serial == metalMatched) return;
-    if (f->presented <= 0) {
-        NSLog(@"Drawable %d had no presentation timestamp", f->serial);
-        return;
-    }
+    // Some virtual GPUs consistently return zero, even for the initial
+    // frame. Keep that missing value. Use only independent window pixels
+    // to prove presentation in that case.
+    if (f->presented > 0 && f->serial) metalPresented++;
     metalMatched = f->serial;
     fprintf(metalTrace, "%d,%d,%.8f,%.8f,%.6f,%.6f,%.6f,%.6f,%.6f,%.6f\n",
             f->serial, f->phase, f->x, f->y, f->hid, f->sampled, f->acquired, f->submitted,
@@ -160,6 +160,13 @@ static NSTask *metalWatch(NSPipe *control) {
 
 static int runMetal(Contact send, LiveCrop g) {
     BOOL test = !strcmp(getenv("TEST_BROWSER") ?: "0", "1");
+    if (test) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90*NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            fprintf(stderr, "Metal playback timed out\n");
+            _Exit(2);
+        });
+    }
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     [NSApp finishLaunching];
@@ -214,7 +221,8 @@ static int runMetal(Contact send, LiveCrop g) {
     double verify = 0, active = 0, advance = 0, deadline = liveMs() + 15000;
     while (win.visible) @autoreleasepool {
         NSEvent *event = [NSApp nextEventMatchingMask:NSEventMaskAny
-            untilDate:[NSDate dateWithTimeIntervalSinceNow:liveMs() < active ? .002 : .04]
+            untilDate:[NSDate dateWithTimeIntervalSinceNow:liveMs() < active ? .002 :
+                       (advance ? MIN(.04, MAX(0, (advance-liveMs())/1000)) : .04)]
             inMode:NSDefaultRunLoopMode dequeue:YES];
         if (event) [NSApp sendEvent:event];
         [NSApp updateWindows];
@@ -225,7 +233,10 @@ static int runMetal(Contact send, LiveCrop g) {
             if (metalMatched == metalSerial) {
                 if (!advance) {
                     if (!metalSerial) watch = metalWatch(control);
-                    advance = liveMs() + 80;
+                    // Same nominal spacing as the regular Web driver. Hold
+                    // slow updates longer so the observer can see the image.
+                    double target = metalHID + (metalSerial == 1 ? 850 : 200);
+                    advance = MAX(liveMs() + 80, target);
                     deadline = advance + 10000;
                 }
                 if (t >= advance) {
@@ -288,7 +299,7 @@ static int runMetal(Contact send, LiveCrop g) {
     if (test) {
         fclose(script); fclose(metalTrace);
         CHECK(finished && metalMatched > 0 && metalMatched == metalSerial, @"Unmatched gesture");
-        NSLog(@"Verified %d Metal presentations", metalMatched);
+        NSLog(@"Verified %d GPU markers, %d positive presentation times", metalMatched, metalPresented);
     }
     return 0;
 }

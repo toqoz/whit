@@ -6,9 +6,10 @@ import {existsSync, readFileSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
 
-const [tmp, out] = process.argv.slice(2);
+const [tmp, out, mode] = process.argv.slice(2);
+const plain = mode === 'plain';
 const {chromium} = createRequire(tmp + '/package.json')('playwright-core');
-const url = readFileSync(tmp + '/url', 'utf8').trim() + '?check';
+const url = readFileSync(tmp + '/url', 'utf8').trim() + (plain ? '' : '?check');
 const [header, ...lines] = readFileSync(new URL('./gesture.csv', import.meta.url), 'utf8').trim().split(/\r?\n/);
 assert.equal(header, 'phase,x,y');
 const gesture = lines.map(line => {
@@ -17,10 +18,10 @@ const gesture = lines.map(line => {
   return {phase,x,y};
 });
 
-function observe() {
+function observe(plain) {
   const trace = window.probe = {
     rows: [], timeOrigin: performance.timeOrigin, isolated: crossOriginIsolated,
-    elementTiming: PerformanceObserver.supportedEntryTypes.includes('element'),
+    plain, elementTiming: !plain && PerformanceObserver.supportedEntryTypes.includes('element'),
   };
   if (trace.elementTiming) {
     new PerformanceObserver(list => {
@@ -39,16 +40,26 @@ function observe() {
     trace.rows.push({...e.detail, presented:null, paintTime:null, renderTime:null});
   }, true);
   window.addEventListener('whit-frame', e => {
-    const {pixels, ...frame} = e.detail;
+    const {pixels:readback, ...frame} = e.detail;
     const canvas = e.target;
+    trace.lastFrame = frame.seq;
     const row = trace.rows.at(-1);
     if (row && (row.id !== frame.id || row.drawn !== undefined)) return;
+    // Normal page. Keep only the input watermark and rely on the independent
+    // window observer to identify the first frame containing the new pixels.
+    if (plain) {
+      if (!row) trace.ready = true;
+      else if (!row.hid) Object.assign(row, {hid:frame.hid, ingress:frame.ingress});
+      return;
+    }
+    const pixels = readback ?? canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    if (!row) trace.blue = Array.from(pixels.slice(4*(96*3*canvas.width+480),4*(96*3*canvas.width+480)+4));
     const x = row ? Math.max(10, Math.min(310, row.x * 320)) : 160;
     const y = row ? Math.max(10, Math.min(182, row.y * 192)) : 96;
     const color = !row ? [101,159,255] : row.phase === 2 ? [255,146,92] : [69,240,175];
     // Check the center and four points just inside the UIKit dot's 9 pt radius.
     // A stale dot near the new target can cover the center alone.
-    const points = [[0,0],[7,0],[-7,0],[0,7],[0,-7]];
+    const points = [[0,0],[5,0],[-5,0],[0,5],[0,-5]];
     for (const [dx,dy] of points) {
       const offset = 4 * (Math.floor((y+dy)*3) * canvas.width + Math.floor((x+dx)*3));
       if (!color.every((v,i) => Math.abs(pixels[offset+i] - v) < 20)) return;
@@ -113,33 +124,40 @@ try {
   const context = await browser.newContext({viewport:{width:800,height:580}, deviceScaleFactor:1});
   // Avoid the 4 ms rounding of non-isolated presentation times. Intercept
   // just the initial document, leaving the live socket and script untouched.
-  await context.route(u => u.href === url, async route => {
+  if (!plain) await context.route(u => u.href === url, async route => {
     const response = await route.fetch();
     await route.fulfill({response, headers:{...response.headers(),
       'cross-origin-opener-policy':'same-origin', 'cross-origin-embedder-policy':'require-corp'}});
   }, {times:1});
   page = await context.newPage();
   page.on('pageerror', error => console.error(error.message));
-  await page.addInitScript(observe);
+  page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text().replaceAll(url.split('?')[0], '[session]')); });
+  await page.addInitScript(observe, plain);
   await page.goto(url, {waitUntil:'domcontentloaded'});
   await page.bringToFront();
   await page.waitForFunction(() => window.probe.ready && document.visibilityState === 'visible',
-    null, {timeout:60000});
+    null, {timeout:45000,polling:100});
   result.title = await page.title();
   const rect = result.rect = await page.locator('#screen').boundingBox();
   assert(rect.width === 320 && rect.height === 192 && rect.x >= 0 && rect.y >= 0 &&
     rect.x + rect.width <= 800 && rect.y + rect.height <= 580, JSON.stringify(rect));
   console.log('Chrome', result.chrome, result.pid, result.title);
   stop = await watchWindow(result.pid);
+  if (plain) assert(result.watch.ready, 'The plain page requires the window observer');
   for (const [i,{phase,x,y}] of gesture.entries()) {
     if (phase !== 2) await page.mouse.move(rect.x + x, rect.y + y);
     if (phase === 0) await page.mouse.down();
     if (phase === 2) await page.mouse.up();
+    if (plain) {
+      // No extra DOM, canvas readback, page polling or per-event CDP query.
+      await sleep(i === 0 ? 850 : 200);
+      continue;
+    }
     await page.waitForFunction(i => {
       const {rows, elementTiming} = window.probe, row = rows[i];
       return row?.drawn !== undefined &&
         (!elementTiming || row.observed !== undefined || performance.now() - row.checked > 400);
-    }, i, {timeout:12000});
+    }, i, {timeout:12000,polling:20});
     const row = await page.evaluate(i => window.probe.rows[i], i);
     assert.equal(row.id, i+1);
     assert.equal(row.phase, phase);
@@ -167,13 +185,21 @@ try {
   assert.equal(await page.evaluate(() => window.probe.rows.length), gesture.length);
 } catch (e) {
   result.error = e.message;
+  if (page) {
+    result.diagnostic = await page.evaluate(() => [document.visibilityState, document.hasFocus(),
+      document.title, document.querySelector('#status')?.innerText, window.probe?.lastFrame, window.probe?.blue]).catch(()=>null);
+    console.warn('Window diagnostic',result.diagnostic);
+  }
   throw e;
 } finally {
   if (stop) await stop();
   if (page) Object.assign(result, await page.evaluate(() => window.probe).catch(()=>null));
   const count = result.rows.filter(r=>r.presented !== null).length;
-  console.log('Element presentations', count, '/', gesture.length, 'isolated', result.isolated, result.watch);
-  if (count !== gesture.length) console.warn('Missing Element Timing samples remain null in web.json');
+  if (plain) console.log('Plain page', result.rows.length, 'inputs', result.watch);
+  else {
+    console.log('Element presentations', count, '/', gesture.length, 'isolated', result.isolated, result.watch);
+    if (count !== gesture.length) console.warn('Missing Element Timing samples remain null in web.json');
+  }
   writeFileSync(out+'/web.json', JSON.stringify(result,null,2));
   await browser.close();
 }

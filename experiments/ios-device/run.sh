@@ -12,6 +12,10 @@ sw_vers
 tmp=$(mktemp -d)
 udid=
 backend=${BACKEND:-native}
+if [[ "$backend" == metal ]]; then
+    backend=browser
+    WHIT_MODE=metal
+fi
 sim=(xcrun simctl)
 bridge_pid=
 pass=
@@ -60,6 +64,12 @@ if [[ "$backend" == browser ]]; then
     for mode in "${modes[@]}"; do
         case "$mode" in
             metal) metal=1 ;;
+            plain)
+                web=1
+                if [[ "${WHIT_WATCH:-0}" != 1 || "${TEST_BROWSER:-0}" != 1 ]]; then
+                    echo "plain needs WHIT_WATCH=1 and TEST_BROWSER=1" >&2
+                    exit 1
+                fi ;;
             web|baseline|fast|view|push|fast-zlib|view-zlib) web=1 ;;
             *) echo "Unknown mode: $mode" >&2; exit 1 ;;
         esac
@@ -165,6 +175,13 @@ elif [[ "$backend" == browser ]]; then
         echo "Missing UIKit geometry" >&2
         return 1
     }
+    check_display() {
+        if [[ "${WHIT_WATCH:-0}" == 1 ]]; then
+            python3 presentation.py --require-watch "$pass" || status=$?
+        else
+            python3 presentation.py "$pass" || status=$?
+        fi
+    }
     # Only a benchmark needs an extra warm-up launch.
     if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
         "${sim[@]}" launch "$udid" dev.whit.probe.pad
@@ -197,6 +214,11 @@ elif [[ "$backend" == browser ]]; then
         else
             "${sim[@]}" launch "$udid" dev.whit.probe.pad
         fi
+        if [[ "${TEST_BROWSER:-0}" == 1 && ( -e "$pass/web.json" || -e "$pass/watch.csv" || -e "$pass/metal.csv" ) ]]; then
+            echo "Use a fresh output directory for each run" >&2
+            pass=
+            exit 1
+        fi
         if [[ "$mode" == metal ]]; then
             if wait_geometry; then
                 (cd "$pass" && WHIT_METAL=1 TEST_BROWSER="${TEST_BROWSER:-0}" WHIT_GESTURE="$here/gesture.csv" \
@@ -205,6 +227,7 @@ elif [[ "$backend" == browser ]]; then
                 status=1
             fi
             collect_traces
+            if [[ "${TEST_BROWSER:-0}" == 1 ]]; then check_display; fi
             check_ui
             pass=
             continue
@@ -217,8 +240,8 @@ elif [[ "$backend" == browser ]]; then
                 exit
             fi
             script=browser-test.mjs
-            if [[ "$mode" == web ]]; then script=presentation.mjs; fi
-            node "$script" "$tmp" "$pass" 2>&1 | tee "$pass/browser.log" || status=$?
+            if [[ "$mode" == web || "$mode" == plain ]]; then script=presentation.mjs; fi
+            node "$script" "$tmp" "$pass" "$mode" 2>&1 | tee "$pass/browser.log" || status=$?
         else
             status=1
         fi
@@ -232,7 +255,11 @@ elif [[ "$backend" == browser ]]; then
             grep -q 'Recovered first press by forced readback' "$pass/host.log" || status=1
         fi
         check_ui
-        if [[ "$mode" == web ]]; then pass=; continue; fi
+        if [[ "$mode" == web || "$mode" == plain ]]; then
+            check_display
+            pass=
+            continue
+        fi
         python3 check-browser.py "$pass" || status=$?
         python3 latency.py "$pass" || status=$?
         python3 responsiveness.py "$pass" || status=$?
