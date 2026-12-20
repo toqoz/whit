@@ -7,6 +7,9 @@ public struct VisitID: Hashable, Codable, Sendable {
 
     public init() { id = UUID() }
 
+    /// A stable identifier for work tied to this presentation across restores.
+    public var uuidString: String { id.uuidString }
+
     public init(from decoder: Decoder) throws {
         id = try decoder.singleValueContainer().decode(UUID.self)
     }

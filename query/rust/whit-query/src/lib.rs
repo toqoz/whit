@@ -6,6 +6,7 @@
 pub mod changes;
 pub mod command;
 pub mod forward;
+pub mod input;
 pub mod paging;
 pub mod scheduler;
 pub mod window;
