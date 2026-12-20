@@ -47,7 +47,8 @@ pub enum Event {
     /// failed deliveries due.
     Resumed,
     /// The user asked for fresh data: push, pull once, then push again
-    /// if anything was scheduled meanwhile.
+    /// if anything was scheduled meanwhile. One explicit attempt bypasses
+    /// an outage deadline without discarding its failure count.
     Refresh,
     /// New credentials are in place. A job started with older credentials
     /// that reports [`Failure::Unauthorized`] no longer stops the driver.
@@ -89,6 +90,7 @@ pub enum Failure {
     Transient,
     /// The service or network is unavailable for every request. Nothing
     /// runs until the backoff ends or [`Event::Resumed`], new work included.
+    /// An explicit [`Event::Refresh`] permits one immediate attempt.
     Outage,
     /// The credentials this job started with were refused. Nothing runs
     /// until [`Event::Authorized`], unless newer credentials already arrived.
@@ -352,8 +354,10 @@ pub struct Driver {
     backoff: Backoff,
     /// New work that has not been pushed yet.
     push: bool,
-    /// A requested sync that has not started yet.
+    /// A sync to retry after a whole-job failure.
     sync: bool,
+    /// Explicit refreshes coalesce but bypass the outage deadline once.
+    refresh: bool,
     /// The runner's earliest alarm for a failed delivery.
     deliveries: Alarm,
     /// A push that failed as a whole, or spent its budget without progress.
@@ -401,7 +405,7 @@ impl Driver {
                 self.sync |= self.sync_retry.alarm.is_set();
                 self.sync_retry.reset();
             }
-            Event::Refresh => self.sync = true,
+            Event::Refresh => self.refresh = true,
             Event::Authorized => {
                 self.credentials += 1;
                 self.unauthorized = false;
@@ -489,16 +493,19 @@ impl Driver {
         }
         let pending = self.push
             || self.sync
+            || self.refresh
             || self.deliveries.is_set()
             || self.push_retry.alarm.is_set()
             || self.sync_retry.alarm.is_set();
         if !pending {
             return Next::Idle;
         }
-        if let Some(until) = self.outage.until.and_then(|u| u.until(now)) {
-            return Next::WaitUntil(until);
+        if !self.refresh {
+            if let Some(until) = self.outage.until.and_then(|u| u.until(now)) {
+                return Next::WaitUntil(until);
+            }
         }
-        let kind = if self.sync || self.sync_retry.alarm.is_due(now) {
+        let kind = if self.refresh || self.sync || self.sync_retry.alarm.is_due(now) {
             JobKind::Sync
         } else if self.push || self.push_retry.alarm.is_due(now) || self.deliveries.is_due(now) {
             JobKind::Push
@@ -516,6 +523,7 @@ impl Driver {
         self.push_retry.alarm.take_due(now);
         self.deliveries.take_due(now);
         if kind == JobKind::Sync {
+            self.refresh = false;
             self.sync = false;
             self.sync_retry.alarm.take_due(now);
         }
