@@ -9,15 +9,19 @@ import sys
 import time
 
 
-def output(*args, timeout=5):
+def output(*args, timeout=30):
     return subprocess.check_output(args, text=True, errors='replace', timeout=timeout,
                                    env={**os.environ, 'LC_ALL': 'C'})
 
 
-def snapshot():
+def snapshot(requested=None):
     # Keep executable basenames in memory for ancestry checks only. Never log argv.
     table = {}
-    for line in output('ps', '-axww', '-o', 'pid=,ppid=,lstart=,comm=').splitlines():
+    selection = ['-axww']
+    if requested is not None:
+        pids = sorted({os.getpid(), *requested})
+        selection = ['-ww', '-p', ','.join(map(str, pids))]
+    for line in output('ps', *selection, '-o', 'pid=,ppid=,lstart=,comm=').splitlines():
         fields = line.split(None, 7)
         if len(fields) >= 7 and fields[0].isdigit() and fields[1].isdigit():
             name = os.path.basename(fields[7]) if len(fields) == 8 else ''
@@ -53,9 +57,15 @@ def identify(udid, args):
     pids = {label: int(pid) for label, pid in (arg.split('=', 1) for arg in args)}
     if not pids or any(pid <= 1 or not k.isidentifier() for k, pid in pids.items()):
         raise ValueError('Expected label=PID')
-    until = time.monotonic() + 5
+    until = time.monotonic() + 45
+    query = None if 'guest' in pids or 'bridge' in pids else list(pids.values())
     while True:
-        table = snapshot()
+        try:
+            table = snapshot(query)
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= until:
+                raise
+            continue
         if 'guest' in pids:
             pids['sim'] = simulator(table, pids['guest'], udid)
         if 'bridge' in pids:
@@ -73,10 +83,10 @@ def identify(udid, args):
 def check(out, udid, rows):
     result = dict(udid=udid, counts=Counter(r['label'] for r in rows), remaining=[],
                   device_absent=False, ok=False)
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + 45
     while True:
         try:
-            table = snapshot()
+            table = snapshot(r['pid'] for r in rows)
             result['remaining'] = sorted(r['label'] for r in rows
                                          if r['pid'] in table and table[r['pid']][1] == r['lstart'])
             devices = json.loads(output('xcrun', 'simctl', 'list', 'devices', '-j',
