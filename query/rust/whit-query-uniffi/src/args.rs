@@ -1,5 +1,5 @@
 use proc_macro2::TokenStream;
-use quote::quote;
+use quote::{format_ident, quote};
 use syn::{
     Ident, Path, Token, Type, bracketed,
     parse::{Parse, ParseStream},
@@ -119,7 +119,18 @@ pub fn registration(reads: &[Type], item: Option<&Path>) -> TokenStream {
             let registration = self.listen(bus, move || {
                 if let Some(store) = weak.upgrade() {
                     let signal = store.signal.lock().unwrap().clone();
-                    if let Some(signal) = signal { signal.wake(); }
+                    if let Some(signal) = signal {
+                        if signal.wake().is_err() {
+                            // Do not detach a replacement registered by the callback itself.
+                            let mut slot = store.signal.lock().unwrap();
+                            let old = if slot.as_ref().is_some_and(|current| ::std::sync::Arc::ptr_eq(current, &signal)) {
+                                slot.take()
+                            } else { None };
+                            drop(slot);
+                            drop(old);
+                            ::whit_query::__private::callback_failed();
+                        }
+                    }
                 }
             });
             *self.connection.lock().unwrap() = Some(registration);
@@ -141,7 +152,9 @@ pub fn registration(reads: &[Type], item: Option<&Path>) -> TokenStream {
 }
 
 pub fn signal(store: &Ident, wake: &Ident, keep: bool, debounce: u32, delay: u32) -> TokenStream {
+    let error = format_ident!("{wake}Error");
     quote! {
+        ::whit_query::__private::callback_error!(pub #error);
         impl #store {
             pub fn share_workers(&self,bus:&::whit_query::changes::ChangeBus){
                 *self.scheduler.lock().unwrap()=bus.scheduler();
@@ -149,7 +162,7 @@ pub fn signal(store: &Ident, wake: &Ident, keep: bool, debounce: u32, delay: u32
         }
         #[::uniffi::export(callback_interface)]
         pub trait #wake: Send + Sync {
-            fn wake(&self);
+            fn wake(&self) -> ::std::result::Result<(), #error>;
         }
 
         #[::uniffi::export]

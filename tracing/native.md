@@ -63,7 +63,8 @@ printed as recorded, so keep user data out of them. Targets beginning with
 
 The process-wide sink runs on a background thread. Keep it independent of
 screen and account lifetimes. Avoid throwing, blocking or logging back
-through the same subscriber. The queue holds 256 lines, caps each line at
+through the same subscriber. A foreign exception disables the sink rather
+than unwinding into Rust. The queue holds 256 lines, caps each line at
 4096 bytes and drops new lines under pressure. Do not use it as an audit log.
 
 ## Follow a user action
