@@ -24,7 +24,9 @@ def guest(name):
 
 def verify():
     trace = json.loads((OUT/'browser.json').read_text())
-    contacts = list(csv.reader(guest('contacts.csv').splitlines()))
+    data = guest('contacts.csv')
+    contacts = list(csv.reader(data.splitlines()))
+    (OUT/'browser-contacts.csv').write_text(data+'\n')
     events = trace['inputs']
     assert len(contacts) == len(events), (len(contacts), len(events))
     for (serial, phase, x, y, _, generation), event in zip(contacts, events):
@@ -50,6 +52,7 @@ def idle():
     start, cpu, _ = sample()
     time.sleep(8)
     end, used, rss = sample()
+    assert rss > 0 and used >= cpu
     report = dict(seconds=end-start, cpuPct=100*(used-cpu)/(end-start), rssMiB=rss)
     print('Idle', report, flush=True)
     (OUT/'idle.json').write_text(json.dumps(report, indent=2)+'\n')
@@ -80,6 +83,10 @@ def main(tmp):
         if os.environ.get('TEST_BROWSER') == '1':
             sp.run(['node', '../ios-device/browser-test.mjs', tmp, OUT], timeout=180, check=True)
             verify()
+            sp.run(['node', 'session.mjs', tmp, OUT], timeout=120, check=True)
+            rows = list(csv.reader(guest('contacts.csv').splitlines()))
+            assert [row[1] + row[5] for row in rows[-30:]] == [
+                phase+str(i) for i in range(1, 11) for phase in 'BME']
             if sys.platform == 'linux':
                 idle()
             (OUT/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))

@@ -45,6 +45,7 @@ class StoryActivity : ComponentActivity() {
     private val encoder = Encoder()
     private val image = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
     private val generation = mutableIntStateOf(0)
+    @Volatile private var connection: LocalSocket? = null
     @Volatile private var client: LocalSocket? = null
     @Volatile private var closed = false
     private var serial = 0
@@ -54,8 +55,10 @@ class StoryActivity : ComponentActivity() {
     private var pending = false
     private var attempts = 0
     private val retry = Runnable { requestCrop() }
-    private val draw = ViewTreeObserver.OnDrawListener {
+    private val draw = ViewTreeObserver.OnPreDrawListener {
+        // The renderer collects these callbacks before it calls onDraw.
         if (client != null) pad.viewTreeObserver.registerFrameCommitCallback { requestCrop() }
+        true
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -77,7 +80,7 @@ class StoryActivity : ComponentActivity() {
         }
         surround.addView(pad, FrameLayout.LayoutParams(W, H, Gravity.CENTER))
         setContentView(surround)
-        pad.viewTreeObserver.addOnDrawListener(draw)
+        pad.viewTreeObserver.addOnPreDrawListener(draw)
         pad.post {
             check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == 3f)
             val p = IntArray(2)
@@ -87,12 +90,20 @@ class StoryActivity : ComponentActivity() {
         thread(name = "whit-contacts") {
             try {
                 val socket = server.accept()
-                client = socket
+                connection = socket
+                if (closed) {
+                    socket.close()
+                    return@thread
+                }
                 val input = socket.inputStream.bufferedReader()
-                require(input.readLine() == token)
+                if (input.readLine() != token || closed) {
+                    socket.close()
+                    return@thread
+                }
+                client = socket
                 main.post {
                     pad.invalidate()
-                    main.postDelayed(retry, 300)
+                    scheduleRecovery()
                 }
                 while (!closed) {
                     val line = input.readLine() ?: break
@@ -192,8 +203,8 @@ class StoryActivity : ComponentActivity() {
     override fun onDestroy() {
         closed = true
         main.removeCallbacksAndMessages(null)
-        if (pad.viewTreeObserver.isAlive) pad.viewTreeObserver.removeOnDrawListener(draw)
-        client?.close()
+        if (pad.viewTreeObserver.isAlive) pad.viewTreeObserver.removeOnPreDrawListener(draw)
+        connection?.close()
         server.close()
         writer.quitSafely()
         trace.close()

@@ -75,6 +75,8 @@ def wait_for_boot(emulator, serial, name):
             if adb(*target, 'getprop', 'sys.boot_completed') == '1':
                 actual = (adb(*target, 'getprop', 'ro.boot.qemu.avd_name') or
                           adb(*target, 'getprop', 'ro.kernel.qemu.avd_name'))
+                if not actual:
+                    actual = adb('-s', serial, 'emu', 'avd', 'name').splitlines()[0]
                 if actual != name or emulator.poll() is not None:
                     raise RuntimeError('Unexpected AVD identity')
                 break
