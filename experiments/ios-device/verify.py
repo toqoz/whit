@@ -38,10 +38,10 @@ check_path('UIKit', [event[2:] for event in events])
 with (root / 'frames.csv').open() as file:
     frames = [(color, float(x), float(y)) for color, x, y in csv.reader(file)]
 live = [(x, y) for c, x, y in frames if c == 'G']
-print(f'IOSurface: {len(set(live))} distinct live positions')
+print(f'Captured image: {len(set(live))} distinct live positions')
 if not frames or ''.join(f[0] for f in frames) != 'B' + 'G' * len(live) + 'R':
     sys.exit('Expected ready, motion and release pixels')
-check_path('IOSurface', live)
+check_path('Captured image', live)
 if math.dist(frames[-1][1:], ANCHORS[-1]) > 0.02:
     sys.exit('Wrong release pixels')
 elapsed = events[-1][1] - events[0][1]

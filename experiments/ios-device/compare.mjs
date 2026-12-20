@@ -18,7 +18,9 @@ const stop = setTimeout(() => {
   cli.kill()
   process.exit(1)
 }, 90000)
-const frames = []
+let count = 0
+let last
+writeFileSync('frames.csv', '')
 let socket
 let stream
 let acks = 0
@@ -39,9 +41,9 @@ async function collect(url) {
       if (!Number.isInteger(n) || n < 1 || n > 20_000_000) throw Error(header.slice(0,200))
       const size = end + 4 + n
       if (buffer.length < size) break
-      frames.push(buffer.subarray(end+4,size))
+      await measure(buffer.subarray(end+4,size))
       buffer = buffer.subarray(size)
-      if (frames.length >= 750) throw Error('stream exceeded sample limit')
+      if (++count >= 1000) throw Error('stream exceeded sample limit')
     }
   }
 }
@@ -71,24 +73,23 @@ try {
     else console.error('HID refused',ack)
   })
   await once(socket,'open')
-  for (let i=0;i<150 && !frames.length;i++) await sleep(100)
-  if (!frames.length) throw Error('No MJPEG data')
-  await sleep(2200)
+  await expect('B', .5, .5)
+  await sleep(2000)
   // Leave the app on screen while one pointer traces all three legs.
   const path = [[.2,.4],[.8,.4],[.3,.6],[.7,.6]]
   let seq = 0
   send('begin', ...path[0], ++seq)
   for (let k=1;k<path.length;k++) {
-    await sleep(350)
     const [x,y] = path[k-1], [u,v] = path[k]
+    await expect('G', x, y)
     for (let step=1;step<=20;step++) {
       send('move', x+(u-x)*step/20, y+(v-y)*step/20, ++seq)
       await sleep(40)
     }
   }
-  await sleep(350)
+  await expect('G', ...path[3])
   send('end', ...path[3], ++seq)
-  await sleep(1000)
+  await expect('R', ...path[3])
 } finally {
   socket?.terminate()
   running.abort()
@@ -96,10 +97,21 @@ try {
   clearTimeout(stop)
 }
 await stream
-console.log('serve-sim responses',acks,'/62, MJPEG images',frames.length)
-writeFileSync('frames.csv','')
-let last
-for (const frame of frames) {
+console.log('serve-sim responses',acks,'/62, MJPEG images',count)
+
+async function expect(color, x, y) {
+  const start = Date.now()
+  while (Date.now() - start < 10000) {
+    if (last && last[0] === color && Math.hypot(last[1]-x,last[2]-y) < .02) {
+      console.log('Observed', color, x, y, 'after', Date.now()-start, 'ms')
+      return
+    }
+    await sleep(10)
+  }
+  throw Error(`Missing checkpoint ${color} ${x} ${y}, last observed ${last}`)
+}
+
+async function measure(frame) {
   const rgb = await sharp(frame).resize(200,400,{fit:'fill'}).removeAlpha().raw().toBuffer()
   const stats = [[0,0,0],[0,0,0],[0,0,0]]
   for (let y=140;y<260;y++) for (let x=0;x<200;x++) {
@@ -111,10 +123,10 @@ for (const frame of frames) {
     }
   }
   const c=stats.findIndex(([n]) => n>=80 && n<=500)
-  if (c<0) continue
+  if (c<0) return
   const [n,sx,sy]=stats[c]
   const mark=['RGB'[c],(sx/n+.5)/200,(sy/n+.5)/400]
-  if (last && last[0]===mark[0] && Math.abs(last[1]-mark[1])<.003 && Math.abs(last[2]-mark[2])<.003) continue
+  if (last && last[0]===mark[0] && Math.abs(last[1]-mark[1])<.003 && Math.abs(last[2]-mark[2])<.003) return
   appendFileSync('frames.csv',mark.join(',')+'\n')
   if (last?.[0]!==mark[0]) writeFileSync(mark[0]+'.jpg',frame)
   last=mark

@@ -288,7 +288,7 @@ int main(int argc, char **argv) {
             for (int i = 1; i <= 20; ++i) {
                 double t = i/20.0;
                 send(1, from.x + t*(to.x-from.x), from.y + t*(to.y-from.y));
-                observe(1.0/30);
+                observe(0.040);
             }
             expect('G', to.x, to.y, segment+1);
         }
