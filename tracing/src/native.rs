@@ -90,6 +90,21 @@ impl Drop for Line {
 /// fields are printed as recorded, so keep them free of user data. Returns
 /// false without installing if a target is empty or could match a Whit target.
 pub fn install(detailed: bool, targets: &[&str], sink: impl Fn(String) + Send + 'static) -> bool {
+    install_until_failure(detailed, targets, move |line| {
+        sink(line);
+        true
+    })
+}
+
+#[doc(hidden)]
+pub use whit_uniffi::callback_error;
+
+#[doc(hidden)]
+pub fn install_until_failure(
+    detailed: bool,
+    targets: &[&str],
+    sink: impl Fn(String) -> bool + Send + 'static,
+) -> bool {
     if !targets.iter().all(|t| app_target(t)) {
         return false;
     }
@@ -105,7 +120,9 @@ pub fn install(detailed: bool, targets: &[&str], sink: impl Fn(String) + Send + 
         .name("whit-log".into())
         .spawn(move || {
             for line in rx {
-                sink(line);
+                if !sink(line) {
+                    break;
+                }
             }
         })
         .is_err()
@@ -159,9 +176,10 @@ macro_rules! export {
             }
         }
 
+        $crate::native::callback_error!(pub WhitLogSinkError);
         #[::uniffi::export(callback_interface)]
         pub trait WhitLogSink: Send + Sync {
-            fn write_line(&self, line: String);
+            fn write_line(&self, line: String) -> Result<(), WhitLogSinkError>;
         }
 
         /// `targets` adds the application's own Rust targets, such as "app_core".
@@ -172,7 +190,7 @@ macro_rules! export {
             sink: Box<dyn WhitLogSink>,
         ) -> bool {
             let targets: Vec<&str> = targets.iter().map(String::as_str).collect();
-            $crate::native::install(detailed, &targets, move |line| sink.write_line(line))
+            $crate::native::install_until_failure(detailed, &targets, move |line| sink.write_line(line).is_ok())
         }
     };
 }

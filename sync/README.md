@@ -247,7 +247,11 @@ Refreshes received before a job starts share that sync. Refreshes during
 it request one follow-up sync. For a pull-to-refresh control, call
 `worker.refresh_and_wait()` off the UI thread. It waits through the
 applicable `finished` hook, including a failed attempt. It returns
-without waiting for a pause or credential block to clear. An explicit refresh
+`RefreshOutcome::Completed` after publication (including an ordinary sync
+failure), `Deferred` without waiting for a pause or credential block to clear,
+or `Stopped` / `Failed` if the worker cannot service the request. A terminal
+worker releases pending and future waiters; `Handler::worker_failed` lets the
+application clear its progress state. Recreate the worker to recover. An explicit refresh
 bypasses an outage deadline for one attempt; if that attempt fails again,
 automatic retries still honor the exponential backoff.
 Subsequent retries have their own start and finish.

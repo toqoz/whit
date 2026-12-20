@@ -1,0 +1,11 @@
+[package]
+name = "whit-uniffi"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "FFI boundary primitives for Whit native components"
+publish = false
+
+[dev-dependencies]
+uniffi = "0.33"

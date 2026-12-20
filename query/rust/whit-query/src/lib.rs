@@ -13,6 +13,13 @@ pub mod window;
 /// Support for generated code. Not a public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use whit_uniffi::callback_error;
+
+    pub fn callback_failed() {
+        #[cfg(feature = "tracing")]
+        tracing::warn!(target: "whit_query", "foreign wake callback failed");
+    }
+
     #[cfg(feature = "tracing")]
     struct Run {
         span: tracing::span::EnteredSpan,
