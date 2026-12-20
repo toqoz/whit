@@ -71,7 +71,7 @@ impl<T> Clone for LogQueue<T> {
 }
 
 impl<T: Send + 'static> LogQueue<T> {
-    pub fn start(sink: impl Fn(T) -> bool + Send + 'static) -> io::Result<Self> {
+    pub fn start(mut sink: impl FnMut(T) -> bool + Send + 'static) -> io::Result<Self> {
         let (tx, rx) = sync_channel(256);
         std::thread::Builder::new()
             .name("whit-log".into())
@@ -83,6 +83,19 @@ impl<T: Send + 'static> LogQueue<T> {
                 }
             })?;
         Ok(Self(tx))
+    }
+
+    /// Turn a queue handle into a writer for formatted traces. The
+    /// conversion runs on the caller. Use a simple enum variant here.
+    pub fn into_writer(
+        self,
+        wrap: fn(String) -> T,
+    ) -> impl for<'a> tracing_subscriber::fmt::MakeWriter<'a> + Send + Sync {
+        move || Line {
+            tx: self.clone(),
+            wrap,
+            bytes: Vec::new(),
+        }
     }
 
     /// Best effort. Drop a report on reentry, during TLS teardown, or if
@@ -105,11 +118,12 @@ impl<T: Send + 'static> LogQueue<T> {
     }
 }
 
-struct Line {
-    tx: LogQueue<String>,
+struct Line<T: Send + 'static> {
+    tx: LogQueue<T>,
+    wrap: fn(String) -> T,
     bytes: Vec<u8>,
 }
-impl Write for Line {
+impl<T: Send + 'static> Write for Line<T> {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
         let len = data.len().min(4096 - self.bytes.len());
         self.bytes.extend_from_slice(&data[..len]);
@@ -119,11 +133,12 @@ impl Write for Line {
         Ok(())
     }
 }
-impl Drop for Line {
+impl<T: Send + 'static> Drop for Line<T> {
     fn drop(&mut self) {
         if !self.bytes.is_empty() {
-            self.tx
-                .try_send(String::from_utf8_lossy(&self.bytes).trim_end().to_owned());
+            self.tx.try_send((self.wrap)(
+                String::from_utf8_lossy(&self.bytes).trim_end().to_owned(),
+            ));
         }
     }
 }
@@ -158,11 +173,7 @@ pub fn install_until_failure(
     let Ok(tx) = LogQueue::start(sink) else {
         return false;
     };
-    let writer = move || Line {
-        tx: tx.clone(),
-        bytes: Vec::new(),
-    };
-    let subscriber = super::local_with(writer, detailed, extra);
+    let subscriber = super::local_with(tx.into_writer(std::convert::identity), detailed, extra);
     tracing::subscriber::set_global_default(subscriber).is_ok()
 }
 

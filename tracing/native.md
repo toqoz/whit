@@ -182,3 +182,38 @@ format the payload or call a foreign sink inside the hook. A queue holds
 256 records. Full, disconnected or reentrant sends drop the report.
 A sink returning false ends the log thread. There is no flush guarantee on
 process termination.
+
+### Keep the same diagnostics in development
+
+`event_names_with_traces` adds the detailed Whit formatter. It excludes
+selected events before visiting their fields. The application can route
+both kinds of output through a single bounded queue and use different
+platform logging policies for each kind.
+
+```rust
+enum Record {
+    Diagnostic(&'static str),
+    Trace(String),
+}
+let queue = LogQueue::start(move |record| match record {
+    Record::Diagnostic(name) => write_diagnostic(name),
+    Record::Trace(line) => write_private_trace(line),
+})?;
+let events = queue.clone();
+let report = move |name| events.try_send(Record::Diagnostic(name));
+if debug {
+    let writer = queue.clone().into_writer(Record::Trace);
+    tracing::subscriber::set_global_default(
+        whit_tracing::event_names_with_traces(EVENTS, report, writer),
+    )?;
+} else {
+    tracing::subscriber::set_global_default(
+        whit_tracing::event_names(EVENTS, report),
+    )?;
+}
+```
+
+Install only one subscriber. The formatter uses Whit's standard detailed
+targets. Listing an application event does not turn on other messages
+from that target. Debug traces may contain fields and span ancestry.
+Keep those lines out of any public diagnostic sink.
