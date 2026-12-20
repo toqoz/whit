@@ -169,7 +169,7 @@ custom types and their imports, packages of other crates.
 
 Whit reads only the component's `uniffi.toml`, and only the sections for
 the languages it generates. The types Whit's macros generate (`…Store`,
-`…Command`, their snapshots, payloads and outcomes, and `WhitTrace`) must
+`…Command`, `…Invocation`, their snapshots, payloads and outcomes, and `WhitTrace`) must
 stay in the bindings. Those whose names the files write must also keep the
 names the macros give them; the others, such as Swift's `SearchPhase`, may
 be renamed.

@@ -104,8 +104,18 @@ func checkCommands() async throws {
     await load.value
     try await remove("Ruby")
     try await expect([], [])
-    _ = try await add("Swift")
-    precondition(add.error == nil)
+    let submitted: AddProductOutcome = await withCheckedContinuation { continuation in
+        let accepted = add.submit("Swift") { outcome in
+            precondition(!add.isRunning && add.error == nil)
+            continuation.resume(returning: outcome)
+        }
+        precondition(accepted && add.isRunning)
+        // The second action shares the Rust gate before this actor yields.
+        let other = AddProductAction(session.add())
+        let duplicate = other.submit("Other") { _ in preconditionFailure("Busy callback") }
+        precondition(!duplicate && !other.isRunning)
+    }
+    guard case .success(let value) = submitted, value == "Swift" else { fatalError() }
     try await expect(["Swift"], [2])
     a.cancel()
     b.cancel()

@@ -249,6 +249,13 @@ FLOW_QUERY = """
 #[whit_query_uniffi::query(Flow)]
 fn flow(key: String) -> Result<String, Failure> { Ok(key) }
 """
+# The generated helpers infer a custom input and the Kotlin exception type.
+COMMAND = """
+#[whit_query_uniffi::command(Submit, notify = external, trace = WhitTrace)]
+fn submit(key: NoteId) -> Option<whit_query::command::Invocation<String, LookupError>> {
+    Some(whit_query::command::Invocation::new(move || Ok(key.0)))
+}
+"""
 SHARED_RENAME = '[bindings.kotlin.rename]\nItem = "OtherItem"\n[bindings.swift.rename]\nItem = "OtherItem"\n'
 
 
@@ -259,6 +266,15 @@ def case(name, toml=None, query=True, failure=None, warning=None, code="", share
 
 
 CONFIG_CASES = [
+    case("command with renamed input and omitted labels",
+         '[bindings.swift]\nomit_argument_labels = true\n[bindings.swift.rename]\nNoteId = "EditedId"\n'
+         '[bindings.kotlin.rename]\nNoteId = "EditedId"\n', code=COMMAND),
+    case("excluded invocation", '[bindings.kotlin]\nexclude = ["SubmitInvocation.execute"]\n',
+         code=COMMAND, failure="removes SubmitInvocation.execute"),
+    case("renamed command input label", '[bindings.swift.rename]\n"SubmitCommand.begin.input" = "edited"\n',
+         code=COMMAND, failure="renames SubmitCommand.begin.input"),
+    case("renamed invocation parent", '[bindings.swift.rename]\n"SubmitInvocation.execute_traced.parent" = "edited"\n',
+         code=COMMAND, failure="renames SubmitInvocation.execute_traced.parent"),
     case("default"),
     case("default without query", query=False),
     case("kotlin package", '[bindings.kotlin]\npackage_name = "com.example.editor"\n'),

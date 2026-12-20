@@ -14,7 +14,7 @@ public final class @NAME@Action {
     /// file never spells them and follows any uniffi.toml rename.
     public protocol Command {
         associatedtype WhitInput
-        func runCommand(⟪_ ⟫input: WhitInput) -> @NAME@Outcome
+        func begin(⟪_ ⟫input: WhitInput) -> @NAME@Invocation?
     }
     public protocol Outcome {
         associatedtype WhitFailure
@@ -33,24 +33,40 @@ public final class @NAME@Action {
         rejectsOverlap = command.rejectsOverlap()
     }
 
-    public func callAsFunction(_ input: @INPUT@) async throws(@NAME@ActionError) -> @OUTPUT@ {
-        guard !rejectsOverlap || pending == 0 else { throw .busy }
+    /// Capture input synchronously. A refused submission returns false without a callback.
+    @discardableResult
+    public func submit(
+        _ input: @INPUT@,
+        completion: @escaping @_Concurrency.MainActor (@NAME@Outcome) -> Swift.Void = { _ in }
+    ) -> Swift.Bool {
+        guard !rejectsOverlap || pending == 0,
+              let invocation = command.begin(⟨input: ⟩input) else { return false }
         pending += 1
-        defer { pending -= 1 }
         generation &+= 1
         let ticket = generation
         error = nil
-        @CAPTURE@let outcome: @NAME@Outcome = await withCheckedContinuation { continuation in
-            Foundation.DispatchQueue.global(qos: .userInitiated).async { [command] in
-                continuation.resume(returning: @CALL@)
+        @CAPTURE@_Concurrency.Task { @_Concurrency.MainActor in
+            let outcome: @NAME@Outcome = await _Concurrency.withCheckedContinuation { continuation in
+                Foundation.DispatchQueue.global(qos: .userInitiated).async {
+                    continuation.resume(returning: @CALL@)
+                }
             }
+            if case .failed(let reason) = outcome, ticket == generation { error = reason }
+            pending -= 1
+            completion(outcome)
+        }
+        return true
+    }
+
+    public func callAsFunction(_ input: @INPUT@) async throws(@NAME@ActionError) -> @OUTPUT@ {
+        let outcome: @NAME@Outcome = await _Concurrency.withCheckedContinuation { continuation in
+            let accepted = submit(input) { continuation.resume(returning: $0) }
+            if !accepted { continuation.resume(returning: .busy) }
         }
         switch outcome {
         @SUCCESS@
         case .busy: throw .busy
-        case .failed(let reason):
-            if ticket == generation { error = reason }
-            throw .failed(reason)
+        case .failed(let reason): throw .failed(reason)
         }
     }
 }
