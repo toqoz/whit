@@ -11,7 +11,7 @@ pub struct Args {
     name: Option<Ident>,
     writes: Vec<Type>,
     external: bool,
-    policy: Ident,
+    policy: Option<Ident>,
     key: Option<syn::Path>,
     item: Option<syn::Path>,
     trace: Option<syn::Path>,
@@ -91,7 +91,7 @@ impl Parse for Args {
             } else {
                 writes.ok_or_else(|| input.error("expected writes = [Collection]"))?
             },
-            policy: policy.unwrap_or_else(|| format_ident!("Serial")),
+            policy,
             key: lane,
             trace,
             item,
@@ -99,10 +99,52 @@ impl Parse for Args {
     }
 }
 
+// Normalize the two-stage form for the same signature checks as a direct write.
+fn invocation_signature(api: &mut ItemFn) -> syn::Result<bool> {
+    let syn::ReturnType::Type(_, ret) = &api.sig.output else {
+        return Ok(false);
+    };
+    let Type::Path(path) = &**ret else {
+        return Ok(false);
+    };
+    let Some(option) = path.path.segments.last().filter(|s| s.ident == "Option") else {
+        return Ok(false);
+    };
+    let bad = || Error::new_spanned(ret, "expected Option<Invocation<Output, Error>>");
+    let syn::PathArguments::AngleBracketed(args) = &option.arguments else {
+        return Err(bad());
+    };
+    if args.args.len() != 1 {
+        return Err(bad());
+    }
+    let Some(syn::GenericArgument::Type(Type::Path(inner))) = args.args.first() else {
+        return Err(bad());
+    };
+    let inv = inner
+        .path
+        .segments
+        .last()
+        .filter(|s| s.ident == "Invocation")
+        .ok_or_else(bad)?;
+    let syn::PathArguments::AngleBracketed(values) = &inv.arguments else {
+        return Err(bad());
+    };
+    api.sig.output = syn::parse_quote!(-> Result #values);
+    Ok(true)
+}
+
 pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     let mut api = function.clone();
     let write_fn = &function.sig.ident;
-    let (context, writer) = if let Some(ty) = crate::args::context(&mut api)? {
+    let custom = invocation_signature(&mut api)?;
+    if custom && (!args.external || args.policy.is_some() || args.key.is_some()) {
+        return Err(Error::new_spanned(
+            &function.sig.output,
+            "a two-stage command owns admission and requires notify = external without concurrency or key",
+        ));
+    }
+    let ty = crate::args::context(&mut api)?;
+    let (context, writer) = if let Some(ty) = &ty {
         (
             quote!(, context: ::std::sync::Arc<#ty>),
             quote!(move |input|self::#write_fn(context.as_ref(),input)),
@@ -123,6 +165,7 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     });
     let command = format_ident!("{name}Command");
     let outcome = format_ident!("{name}Outcome");
+    let invocation = format_ident!("{name}Invocation");
     let writes = args.writes;
     let mark = if args.external {
         if let Some(item) = args.item {
@@ -144,7 +187,7 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     } else {
         quote!(let _ = input; #(changes.mark::<#writes>();)*)
     };
-    let policy = args.policy;
+    let policy = args.policy.unwrap_or_else(|| format_ident!("Serial"));
     let parallel = policy == "Parallel";
     let reject = policy == "Reject";
     if parallel && args.key.is_some() {
@@ -163,9 +206,50 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             quote!(Ok(value) => #outcome::Success{value}),
         )
     };
+    let constructor = if custom {
+        let context = ty.map(|t| quote!(context: ::std::sync::Arc<#t>));
+        quote! {
+            impl #command {
+                pub fn new(#context) -> ::std::sync::Arc<Self> {
+                    ::std::sync::Arc::new(Self {
+                        inner: ::whit_query::command::Command::from_begin(#writer),
+                    })
+                }
+            }
+        }
+    } else {
+        quote! {
+            impl #command {
+                pub fn new(bus: &::whit_query::changes::ChangeBus #context) -> ::std::sync::Arc<Self> {
+                    Self::with_writer(bus, #writer)
+                }
+
+                pub fn with_writer(
+                    bus: &::whit_query::changes::ChangeBus,
+                    writer: impl Fn(#input) -> ::std::result::Result<#output, #error> + Send + Sync + 'static,
+                ) -> ::std::sync::Arc<Self> {
+                    ::std::sync::Arc::new(Self {
+                        inner: ::whit_query::command::Command::scoped(
+                            bus.clone(),
+                            ::whit_query::command::Concurrency::#policy #key,
+                            |changes,input| { #mark },
+                            writer,
+                        ),
+                    })
+                }
+            }
+        }
+    };
+    let execute_traced = args.trace.as_ref().map(|trace| {
+        quote! {
+            pub fn execute_traced(&self, parent: ::std::sync::Arc<#trace>) -> #outcome {
+                self.execute_with(|call| parent.in_scope(|| Self::run(call)))
+            }
+        }
+    });
     let traced = args.trace.map(|trace| quote! {
         pub fn run_command_traced(&self, input: #input, parent: ::std::sync::Arc<#trace>) -> #outcome {
-            parent.in_scope(|| self.run_command(input))
+            Self::guard(|| parent.in_scope(|| self.run(input)))
         }
     });
     Ok(quote! {
@@ -176,6 +260,8 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             #success,
             Failed { reason: #error },
             Busy,
+            /// Rust unwound. The write may already have committed.
+            Indeterminate,
         }
 
         #[derive(::uniffi::Object)]
@@ -186,23 +272,62 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         impl ::whit_query::changes::Writes for #command {
             fn writes()->Vec<::std::any::TypeId>{vec![#(::std::any::TypeId::of::<#writes>()),*]}
         }
+        #constructor
         impl #command {
-            pub fn new(bus: &::whit_query::changes::ChangeBus #context) -> ::std::sync::Arc<Self> {
-                Self::with_writer(bus, #writer)
+            // The native methods are infallible to UniFFI. Contain unwinds
+            // outside tracing, notification and release, including failures
+            // after the writer committed. Never expose a panic payload.
+            fn guard(work: impl FnOnce() -> #outcome) -> #outcome {
+                ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(work))
+                    .unwrap_or(#outcome::Indeterminate)
             }
+            fn run(&self, input: #input) -> #outcome {
+                Self::outcome(::whit_query::__private::command(
+                    stringify!(#command), || self.inner.execute(input),
+                ))
+            }
+            fn outcome(result: ::std::result::Result<#output, ::whit_query::command::CommandError<#error>>) -> #outcome {
+                match result {
+                    #ok,
+                    Err(::whit_query::command::CommandError::Busy) => #outcome::Busy,
+                    Err(::whit_query::command::CommandError::Failed(reason)) => #outcome::Failed { reason },
+                }
+            }
+        }
 
-            pub fn with_writer(
-                bus: &::whit_query::changes::ChangeBus,
-                writer: impl Fn(#input) -> ::std::result::Result<#output, #error> + Send + Sync + 'static,
-            ) -> ::std::sync::Arc<Self> {
-                ::std::sync::Arc::new(Self {
-                    inner: ::whit_query::command::Command::scoped(
-                        bus.clone(),
-                        ::whit_query::command::Concurrency::#policy,
-                        |changes,input| { #mark },
-                        writer,
-                    ) #key,
-                })
+        #[derive(::uniffi::Object)]
+        pub struct #invocation {
+            // None means consumed. An admission unwind carries only its
+            // terminal outcome through the same one-shot native handoff.
+            pending: ::std::sync::Mutex<Option<::std::result::Result<
+                ::whit_query::command::Invocation<#output, #error>, ()
+            >>>,
+        }
+
+        impl #invocation {
+            // Claim before entering even the parent span. A panic there must
+            // release the invocation and leave every alias consumed.
+            fn execute_with(
+                &self,
+                run: impl FnOnce(::whit_query::command::Invocation<#output, #error>) -> #outcome,
+            ) -> #outcome {
+                let pending = self.pending.lock().unwrap().take();
+                match pending {
+                    Some(Ok(call)) => #command::guard(|| run(call)),
+                    Some(Err(())) => #outcome::Indeterminate,
+                    None => #outcome::Busy,
+                }
+            }
+            fn run(call: ::whit_query::command::Invocation<#output, #error>) -> #outcome {
+                #command::outcome(::whit_query::__private::command(stringify!(#command), || call.execute()))
+            }
+        }
+
+        #[::uniffi::export]
+        impl #invocation {
+            #execute_traced
+            pub fn execute(&self) -> #outcome {
+                self.execute_with(Self::run)
             }
         }
 
@@ -212,15 +337,19 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             pub fn rejects_overlap(&self)->bool {#reject && #reject_all}
             pub fn allows_parallel(&self) -> bool { #parallel }
 
-            /// Blocking call. Native applications should use the generated async model.
+            /// Synchronous admission. Execute on a worker or release the handle.
+            pub fn begin(&self, input: #input) -> Option<::std::sync::Arc<#invocation>> {
+                let pending = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(
+                    || self.inner.begin(input)
+                )).map_err(|_| ()).transpose()?;
+                Some(::std::sync::Arc::new(#invocation {
+                    pending: ::std::sync::Mutex::new(Some(pending)),
+                }))
+            }
+
+            /// Blocking call. Native applications should use the generated action.
             pub fn run_command(&self, input: #input) -> #outcome {
-                match ::whit_query::__private::command(
-                    stringify!(#command), || self.inner.execute(input),
-                ) {
-                    #ok,
-                    Err(::whit_query::command::CommandError::Busy) => #outcome::Busy,
-                    Err(::whit_query::command::CommandError::Failed(reason)) => #outcome::Failed { reason },
-                }
+                Self::guard(|| self.run(input))
             }
         }
     })
@@ -240,5 +369,21 @@ mod tests {
         ] {
             assert!(syn::parse_str::<Args>(s).is_err(), "{s}");
         }
+    }
+    #[test]
+    fn custom_admission_has_one_authority_and_owns_notifications() {
+        let item: ItemFn = syn::parse_quote! {
+            fn editor(op: Op) -> Option<Invocation<(), Error>> { todo!() }
+        };
+        for options in [
+            "writes = [Rows]",
+            "notify = external, concurrency = reject",
+            "notify = external, key = id",
+            "notify = external, item = id",
+        ] {
+            assert!(expand(syn::parse_str(options).unwrap(), item.clone()).is_err());
+        }
+        let tokens = expand(syn::parse_quote!(notify = external), item).unwrap();
+        syn::parse2::<syn::File>(tokens).unwrap();
     }
 }

@@ -99,21 +99,36 @@ def package(path):
     return next(l for l in path.read_text().splitlines() if l.startswith("package "))
 
 
-def compile_kotlin(out):
+def check_command(*args):
+    # The fixture deliberately panics. Keep its panic hook output on failure.
+    result = subprocess.run(args, stderr=subprocess.PIPE, text=True, timeout=30)
+    if result.returncode:
+        raise RuntimeError(result.stderr)
+
+
+def compile_kotlin(out, command=False):
     """Compile the generated Kotlin when a compiler and its jars are available."""
     jars = [os.environ.get("JNA_JAR"), os.environ.get("COROUTINES_JAR")]
     if not shutil.which("kotlinc") or not all(jars):
         return "skipped"
     sources = [str(p) for p in (out / "kotlin").rglob("*.kt") if p.name != "WhitCompose.kt"]
     sources += [str(p) for p in (ROOT / "query/kotlin/src/main/kotlin/whit/query").glob("*.kt")]
+    if command:
+        probe = out / "CommandCheck.kt"
+        probe.write_text(KOTLIN_COMMAND)
+        sources.extend(["-include-runtime", str(probe)])
     subprocess.run(
         ["kotlinc", "-nowarn", "-classpath", ":".join(jars), "-d", str(out / "kotlin.jar"), *sources],
         check=True,
     )
+    if command:
+        check_command("java", f"-Djna.library.path={out / 'lib'}", "-cp",
+                      ":".join([str(out / "kotlin.jar"), *jars]), "CommandCheckKt")
+        return "compiled and ran command checks"
     return "compiled"
 
 
-def compile_swift(out, embedded=True):
+def compile_swift(out, embedded=True, command=False):
     """Type-check the generated Swift when a compiler is available, both
     against the runtime built as the WhitQuery module and with the runtime's
     sources in the same module, the two ways query/README.md describes."""
@@ -137,12 +152,21 @@ def compile_swift(out, embedded=True):
     )
     if not embedded:
         return "type-checked"
+    flags = ["-typecheck"]
+    if command:
+        probe = out / "CommandCheck.swift"
+        probe.write_text(SWIFT_COMMAND)
+        flags = [probe, "-L", out / "lib", "-lconfig_test", "-Xlinker", "-rpath",
+                 "-Xlinker", out / "lib", "-o", out / "command-check"]
     subprocess.run(
-        ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck",
+        ["swiftc", "-swift-version", "6", "-suppress-warnings", *flags,
          *map(str, swift.glob("*.swift")), *map(str, (ROOT / "query/swift").glob("*.swift")),
          *[a for m in maps for a in ("-Xcc", f"-fmodule-map-file={m}")]],
         check=True,
     )
+    if command:
+        check_command(out / "command-check")
+        return "compiled and ran command checks"
     return "type-checked"
 
 
@@ -249,6 +273,59 @@ FLOW_QUERY = """
 #[whit_query_uniffi::query(Flow)]
 fn flow(key: String) -> Result<String, Failure> { Ok(key) }
 """
+# The generated helpers infer a custom input and the Kotlin exception type.
+COMMAND = """
+#[whit_query_uniffi::command(Submit, notify = external, trace = WhitTrace)]
+fn submit(key: NoteId) -> Option<whit_query::command::Invocation<String, LookupError>> {
+    assert_ne!(key.0, "admission");
+    Some(whit_query::command::Invocation::new(move || {
+        assert_ne!(key.0, "execution");
+        Ok(key.0)
+    }))
+}
+
+#[uniffi::export]
+pub fn make_submit() -> Arc<SubmitCommand> { SubmitCommand::new() }
+"""
+
+# Exercise the real FFI boundary. An escaping Rust panic used to trap in
+# Swift's try! or escape the coroutine before its completion in Kotlin.
+KOTLIN_COMMAND = """
+import kotlinx.coroutines.*
+import uniffi.config_test.SubmitAction
+import uniffi.config_test.SubmitOutcome
+import uniffi.config_test.makeSubmit
+
+fun main() = runBlocking {
+    makeSubmit().use { command ->
+        val action = SubmitAction(command)
+        for (input in listOf("admission", "execution")) {
+            val result = CompletableDeferred<SubmitOutcome>()
+            check(action.submit(this, input) { check(result.complete(it)) })
+            check(result.await() == SubmitOutcome.Indeterminate)
+            check(!action.isRunning.value && action.error.value == null)
+        }
+        check(action("ok") == SubmitOutcome.Success("ok"))
+    }
+}
+"""
+
+SWIFT_COMMAND = """
+@main struct CommandCheck {
+    @MainActor static func main() async throws {
+        let action = SubmitAction(makeSubmit())
+        for input in ["admission", "execution"] {
+            do {
+                _ = try await action(input)
+                preconditionFailure("Expected an indeterminate outcome")
+            } catch SubmitActionError.indeterminate {}
+            precondition(!action.isRunning && action.error == nil)
+        }
+        let value = try await action("ok")
+        precondition(value == "ok")
+    }
+}
+"""
 SHARED_RENAME = '[bindings.kotlin.rename]\nItem = "OtherItem"\n[bindings.swift.rename]\nItem = "OtherItem"\n'
 
 
@@ -259,6 +336,17 @@ def case(name, toml=None, query=True, failure=None, warning=None, code="", share
 
 
 CONFIG_CASES = [
+    case("command with renamed input and omitted labels",
+         '[bindings.swift]\nomit_argument_labels = true\n[bindings.swift.rename]\nNoteId = "EditedId"\n'
+         '[bindings.kotlin.rename]\nNoteId = "EditedId"\n', code=COMMAND),
+    case("excluded invocation", '[bindings.kotlin]\nexclude = ["SubmitInvocation.execute"]\n',
+         code=COMMAND, failure="removes SubmitInvocation.execute"),
+    case("renamed command input label", '[bindings.swift.rename]\n"SubmitCommand.begin.input" = "edited"\n',
+         code=COMMAND, failure="renames SubmitCommand.begin.input"),
+    case("renamed invocation parent", '[bindings.swift.rename]\n"SubmitInvocation.execute_traced.parent" = "edited"\n',
+         code=COMMAND, failure="renames SubmitInvocation.execute_traced.parent"),
+    case("renamed indeterminate outcome", '[bindings.swift.rename]\n"SubmitOutcome.Indeterminate" = "uncertain"\n',
+         code=COMMAND, failure="renames SubmitOutcome.Indeterminate"),
     case("default"),
     case("default without query", query=False),
     case("kotlin package", '[bindings.kotlin]\npackage_name = "com.example.editor"\n'),
@@ -411,7 +499,10 @@ uniffi = "0.33"
         if c["shared"]:
             # The other crate's Item really is in the library and renamed.
             assert any("class OtherItem" in p.read_text() for p in (out / "kotlin").rglob("*.kt"))
-        print(f"config {name}: Kotlin {compile_kotlin(out)}, Swift {compile_swift(out, c['embedded'])}", flush=True)
+        command = c["code"] == COMMAND
+        kotlin_status = compile_kotlin(out, command)
+        swift_status = compile_swift(out, c["embedded"], command)
+        print(f"config {name}: Kotlin {kotlin_status}, Swift {swift_status}", flush=True)
 
     # A type that is only named WhitTrace gets no helpers.
     if only:

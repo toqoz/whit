@@ -712,3 +712,146 @@ fn failed_mapping_keeps_known_tables_and_a_later_change_recovers() -> Result<()>
     assert!(matches!(frame.payload,OverviewPayload::Updated{value} if value == ["fixed"]));
     Ok(())
 }
+
+#[derive(Default)]
+struct Editor {
+    busy: Arc<std::sync::atomic::AtomicBool>,
+    text: std::sync::Mutex<String>,
+    releases: Arc<AtomicUsize>,
+}
+
+#[whit_query_uniffi::command(Submit, notify = external)]
+fn submit(ctx: &Editor, _input: u32) -> Option<whit_query::command::Invocation<String, String>> {
+    if ctx.busy.swap(true, SeqCst) {
+        return None;
+    }
+    let text = ctx.text.lock().unwrap().clone();
+    let busy = ctx.busy.clone();
+    let releases = ctx.releases.clone();
+    Some(
+        whit_query::command::Invocation::new(move || Ok(text)).on_release(move || {
+            releases.fetch_add(1, SeqCst);
+            busy.store(false, SeqCst)
+        }),
+    )
+}
+
+#[test]
+fn generated_invocations_can_be_shared_but_consumed_only_once() {
+    let editor = Arc::new(Editor::default());
+    let a = SubmitCommand::new(editor.clone());
+    let b = SubmitCommand::new(editor.clone());
+    *editor.text.lock().unwrap() = "A".into();
+    let first = a.begin(1).unwrap();
+    *editor.text.lock().unwrap() = "B".into();
+    assert!(b.begin(2).is_none());
+    assert!(matches!(b.run_command(2), SubmitOutcome::Busy));
+    let other = first.clone();
+    let worker = std::thread::spawn(move || other.execute());
+    match (first.execute(), worker.join().unwrap()) {
+        (SubmitOutcome::Success { value }, SubmitOutcome::Busy)
+        | (SubmitOutcome::Busy, SubmitOutcome::Success { value }) => assert_eq!(value, "A"),
+        _ => panic!("expected exactly one writer"),
+    }
+    assert_eq!(editor.releases.load(SeqCst), 1);
+    let pending = b.begin(3).unwrap();
+    assert!(matches!(first.execute(), SubmitOutcome::Busy));
+    drop(first);
+    assert!(editor.busy.load(SeqCst));
+    drop(pending);
+    assert_eq!(editor.releases.load(SeqCst), 2);
+    let last = a.begin(4).unwrap();
+    drop(a);
+    drop(b);
+    assert!(matches!(last.execute(), SubmitOutcome::Success { value } if value == "B"));
+    assert_eq!(editor.releases.load(SeqCst), 3);
+}
+
+#[derive(uniffi::Object)]
+struct BrokenSpan;
+
+impl BrokenSpan {
+    fn in_scope<T>(&self, _: impl FnOnce() -> T) -> T {
+        panic!("entering parent trace");
+    }
+}
+
+#[whit_query_uniffi::command(Attempt, notify = external, trace = BrokenSpan)]
+fn attempt(ctx: &Editor, phase: u32) -> Option<whit_query::command::Invocation<(), String>> {
+    if phase == 0 {
+        panic!("admission");
+    }
+    let busy = ctx.busy.clone();
+    if busy.swap(true, SeqCst) {
+        return None;
+    }
+    let releases = ctx.releases.clone();
+    Some(
+        whit_query::command::Invocation::new(move || {
+            if phase == 1 {
+                panic!("writer");
+            }
+            Ok(())
+        })
+        .on_release(move || {
+            busy.store(false, SeqCst);
+            releases.fetch_add(1, SeqCst);
+        }),
+    )
+}
+
+#[test]
+fn generated_commands_distinguish_unwinds_from_refusals_and_release_the_editor() {
+    let editor = Arc::new(Editor::default());
+    let command = AttemptCommand::new(editor.clone());
+    for phase in [0, 1] {
+        let call = command.begin(phase).unwrap();
+        assert!(matches!(call.execute(), AttemptOutcome::Indeterminate));
+        assert!(matches!(call.execute(), AttemptOutcome::Busy));
+        assert!(matches!(
+            command.run_command(phase),
+            AttemptOutcome::Indeterminate
+        ));
+    }
+    assert_eq!(editor.releases.load(SeqCst), 2);
+    assert!(matches!(command.run_command(2), AttemptOutcome::Success));
+}
+
+#[test]
+fn tracing_unwinds_consume_the_handle_before_the_writer_starts() {
+    let editor = Arc::new(Editor::default());
+    let command = AttemptCommand::new(editor.clone());
+    let call = command.begin(2).unwrap();
+    let span = Arc::new(BrokenSpan);
+    assert!(matches!(
+        call.execute_traced(span.clone()),
+        AttemptOutcome::Indeterminate
+    ));
+    assert!(matches!(call.execute(), AttemptOutcome::Busy));
+    assert!(matches!(
+        call.execute_traced(span.clone()),
+        AttemptOutcome::Busy
+    ));
+    assert_eq!(editor.releases.load(SeqCst), 1);
+    assert!(matches!(
+        command.run_command_traced(2, span),
+        AttemptOutcome::Indeterminate
+    ));
+    assert!(matches!(command.run_command(2), AttemptOutcome::Success));
+}
+
+#[test]
+fn lost_completion_after_commit_does_not_replay_the_write() -> Result<()> {
+    let dir = tempdir().unwrap();
+    let db = Arc::new(open(&dir.path().join("db"))?);
+    let writer = db.clone();
+    let command = CreateBookCommand::with_writer(db.bus(), move |title| {
+        create_book(&writer, title)?;
+        panic!("publication");
+    });
+    let call = command.begin("Tea".into()).unwrap();
+    assert!(matches!(call.execute(), CreateBookOutcome::Indeterminate));
+    assert!(matches!(call.execute(), CreateBookOutcome::Busy));
+    assert_eq!(titles(&db, String::new()).unwrap(), ["Tea"]);
+    Ok(())
+}

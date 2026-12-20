@@ -143,20 +143,63 @@ let add = AddProductAction(session.add())
 let saved = try await add("Rust")
 ```
 
-Swift generates an observable main-actor action with `isRunning`, `error`, and typed throws (`.busy` or `.failed(reason)`). Keep the action in view state or a longer-lived owner.
+Swift generates an observable main-actor action with `isRunning`, `error`, and typed throws (`.busy`, `.failed(reason)`, or `.indeterminate`). Keep the action in view state or a longer-lived owner.
 
 ```kotlin
 val add = command.rememberAction()
 val running by add.isRunning.collectAsState()
 val scope = rememberCoroutineScope()
-Button(enabled = !running, onClick = { scope.launch { add("Rust") } }) {
+Button(enabled = !running, onClick = { add.submit(scope, "Rust") }) {
     Text("Add")
 }
 ```
 
 Kotlin actions expose `isRunning` and `error` as StateFlows and return a sealed outcome. Outside Compose, construct `AddProductAction(command)` directly. The owner must close the Kotlin command handle after its callers finish. Once a blocking write begins, cancelling a UI task cannot roll it back. Committed changes still reach other observers.
 
-Commands default to `concurrency = serial`. Concurrent calls run in FIFO order of arrival at the Rust handle. Native tasks may reach Rust in a different order than the taps that created them. With `key = product_id`, the selector receives the borrowed input and each distinct ID can run independently. Use `concurrency = reject` for duplicate-submit protection or `concurrency = parallel` for unrestricted overlap. Recursive entry on the same serial lane returns Busy. Waiting occupies a worker, so keep blocking calls off the UI thread. Serialization provides no deduplication or retries. Each action tracks its own pending calls and displays the most recently started call's error. Each caller gets its own outcome.
+### Accept a tap before dispatch
+
+Call `add.submit("Rust") { outcome in ... }` on Swift or `add.submit(scope, "Rust") { outcome -> ... }` on Kotlin to capture input in the tap handler. A refusal returns false and skips the callback. A true return schedules delivery of one outcome on the main actor or the supplied coroutine scope. Use a scope that outlives the screen when a write should survive navigation. Cancelling a Kotlin job may skip delivery of its result. The generated action releases even an invocation cancelled before its coroutine starts.
+
+When Rust unwinds during admission or execution, the generated command reports `Indeterminate`. Admission returns a one-shot handle carrying that outcome. Execution may already have committed before publication failed. Read durable state before offering a retry. The action's `error` property holds only domain errors from `Failed`, so handle `Indeterminate` in the result or completion. This requires `panic = "unwind"`. A process abort cannot deliver a result.
+
+A Rust `Command` supports immediate `execute(input)` and split `begin(input)` followed by `invocation.execute()`. Capture owned values, including text copied from mutable fields. Keep key selection and admission short and free of I/O. Acceptance is in memory until the writer commits. Dropping an unstarted invocation cancels it. The generated native handle allows only one execution even if two callers share it.
+
+| Policy | At admission | At execution |
+| --- | --- | --- |
+| `serial` (default) | Select a lane | Join its FIFO on the worker |
+| `reject` | Claim the key or decline | Keep the key through write and notification |
+| `parallel` | Capture input | Run without a gate |
+
+Serial orders calls by arrival at the execution gate. An unstarted invocation cannot hold up a worker. Native scheduling can reorder taps. Recursive serial entry on the same lane returns Busy. Serialization provides no deduplication or retries. Each action tracks its own pending calls and displays the most recently started call's error.
+
+Use `key = product_id` for per-ID admission. The selector borrows the input. In the low-level Rust API, pass `Concurrency::Reject.by_key(product_id)` as the policy to `Command::new` or `Command::scoped`. This replaces calling `by_key` on the constructed command.
+
+### Let the application decide admission
+
+A command can accept a request and capture a snapshot under the same application lock. Return `Option<Invocation<Output, Error>>` from a function annotated with `#[whit_query_uniffi::command(Save, notify = external)]`. This generates a `SaveCommand` using `Command::from_begin`. Pass the shared context to `SaveCommand::new(context)`. The application owns admission and the database publishes changes. Combining this form with `key`, `item` or `concurrency` is a compile error.
+
+```rust
+use std::sync::{Arc, Mutex};
+use whit_query::command::{Command, Invocation};
+
+let fields = Arc::new(Mutex::new(Some("first".to_string())));
+let save = Command::<(), usize, String>::from_begin({
+    let fields = fields.clone();
+    move |()| {
+        let text = fields.lock().unwrap().take()?;
+        let length = text.len();
+        let fields = fields.clone();
+        Some(Invocation::new(move || Ok(length))
+            .on_release(move || *fields.lock().unwrap() = Some(text)))
+    }
+});
+let call = save.begin(()).unwrap();
+assert!(save.begin(()).is_none());
+drop(call);
+assert_eq!(save.execute(()), Ok(5));
+```
+
+`None` declines the call. `on_release` runs once on success, failure, unwind or cancellation. It can run on the thread dropping the last handle and must never panic. Publish editor notifications after releasing locks. Reserve durable effects for the database transaction.
 
 See the [session implementation](examples/catalog/src/writes.rs) and the [Swift](examples/catalog/swift/Commands.swift) and [Kotlin](examples/catalog/kotlin/Commands.kt) checks for both value and unit results.
 

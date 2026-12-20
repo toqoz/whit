@@ -1,3 +1,5 @@
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.*
 import uniffi.whit_catalog.*
@@ -33,6 +35,30 @@ fun checkCommands() = runBlocking {
                         ids.first { it.data == keys && it.revision != null }
                     }
                     expect(emptyList(), emptyList())
+                    // The worker cannot start until this coroutine suspends.
+                    val owner = Job(coroutineContext.job)
+                    val queued = CoroutineScope(coroutineContext + owner)
+                    check(add.submit(queued, "Cancelled") { error("Cancelled callback") })
+                    check(add.isRunning.value)
+                    check(!AddProductAction(create).submit(queued, "Other") { error("Busy callback") })
+                    val released = async(Dispatchers.Unconfined) {
+                        add.isRunning.first { !it }
+                        create.begin("Next")?.use { true } ?: false
+                    }
+                    // A StateFlow collector can run inline. It must be able to
+                    // wait for a different thread to submit on this same action.
+                    val nested = async(Dispatchers.Unconfined) {
+                        remove.isRunning.first { it }
+                        CompletableFuture.supplyAsync {
+                            remove.submit(queued, "Nested") { error("Cancelled callback") }
+                        }.get(3, TimeUnit.SECONDS)
+                    }
+                    check(remove.submit(queued, "Outer") { error("Cancelled callback") })
+                    check(nested.isCompleted && nested.await())
+                    owner.cancelAndJoin()
+                    check(!remove.isRunning.value)
+                    check(released.await() && !add.isRunning.value)
+                    check(!add.submit(queued, "Already cancelled"))
                     val first = async(start = CoroutineStart.UNDISPATCHED) { add(" Rust ") }
                     check(add.isRunning.value)
                     check(add("Other") == AddProductOutcome.Busy)
@@ -58,8 +84,12 @@ fun checkCommands() = runBlocking {
                     item.first { it.data == "Ruby" }
                     check(remove("Ruby") == RemoveProductOutcome.Success)
                     expect(emptyList(), emptyList())
-                    check(add("Swift") == AddProductOutcome.Success("Swift"))
-                    check(add.error.value == null)
+                    val submitted = CompletableDeferred<AddProductOutcome>()
+                    check(add.submit(this, "Swift") { outcome ->
+                        check(!add.isRunning.value && add.error.value == null)
+                        submitted.complete(outcome)
+                    })
+                    check(submitted.await() == AddProductOutcome.Success("Swift"))
                     expect(listOf("Swift"), listOf(2u))
                     coroutineContext.cancelChildren()
                 }
