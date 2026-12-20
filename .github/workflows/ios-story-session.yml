@@ -4,6 +4,7 @@ on:
     branches: [codex/ios-story-session]
     paths:
       - 'experiments/ios-device/**'
+      - 'experiments/ios-session.py'
       - '.github/workflows/ios-story-session.yml'
 permissions:
   contents: read
@@ -37,6 +38,7 @@ jobs:
           [[ "$code" == "$expected" ]]
           test -s "$RUNNER_TEMP/observations/session.json"
           grep -q '"ok": true' "$RUNNER_TEMP/observations/cleanup.json"
+          python3 experiments/ios-session.py "$RUNNER_TEMP/observations"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
