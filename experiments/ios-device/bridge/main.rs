@@ -1,5 +1,6 @@
 // Development only. A single loopback session owns one simulator contact.
-use bytes::Bytes;
+use bytes::{Bytes, BytesMut};
+use futures_util::{SinkExt, StreamExt};
 use http_body_util::Full;
 use hyper::{Method, Request, Response, body::Incoming, server::conn::http1, service::service_fn};
 use hyper_util::rt::TokioIo;
@@ -9,7 +10,7 @@ use std::{
     fs::File,
     io::{self, Read, Write},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 use tokio::{
@@ -17,15 +18,88 @@ use tokio::{
     sync::{mpsc, watch},
     time::timeout,
 };
+use tokio_tungstenite::{
+    WebSocketStream,
+    tungstenite::{
+        Message,
+        handshake::derive_accept_key,
+        protocol::{Role, WebSocketConfig},
+    },
+};
 
 type Reply = Response<Full<Bytes>>;
-type Frame = (u64, Bytes);
+type Input = (u8, f64, f64, u32);
+type History = Arc<Mutex<[(u32, f64); 256]>>;
+
+#[derive(Default)]
+struct Frame {
+    seq: u64,
+    id: u32,
+    ingress: f64,
+    hid: f64,
+    sampled: f64,
+    encoded: f64,
+    data: Bytes,
+}
+
+impl Frame {
+    fn timing(&self) -> [f64; 7] {
+        [
+            self.seq as f64,
+            self.id as f64,
+            self.ingress,
+            self.hid,
+            self.sampled,
+            self.encoded,
+            now(),
+        ]
+    }
+
+    fn packet(&self) -> Bytes {
+        let mut packet = BytesMut::with_capacity(56 + self.data.len());
+        for value in self.timing() {
+            packet.extend_from_slice(&value.to_le_bytes());
+        }
+        packet.extend_from_slice(&self.data);
+        packet.freeze()
+    }
+}
+
+// Use the same time base as the helper and the Simulator guest.
+#[cfg(target_os = "macos")]
+fn now() -> f64 {
+    #[repr(C)]
+    struct Scale {
+        numer: u32,
+        denom: u32,
+    }
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(scale: *mut Scale) -> i32;
+    }
+    static SCALE: OnceLock<f64> = OnceLock::new();
+    let ms = SCALE.get_or_init(|| {
+        let mut scale = Scale { numer: 0, denom: 0 };
+        // SAFETY: the pointer is writable and matches mach_timebase_info_data_t.
+        assert_eq!(unsafe { mach_timebase_info(&mut scale) }, 0);
+        f64::from(scale.numer) / f64::from(scale.denom) / 1e6
+    });
+    // SAFETY: mach_absolute_time takes no arguments and has no preconditions.
+    (unsafe { mach_absolute_time() }) as f64 * ms
+}
+
+#[cfg(not(target_os = "macos"))]
+fn now() -> f64 {
+    use std::time::Instant;
+    static START: OnceLock<Instant> = OnceLock::new();
+    START.get_or_init(Instant::now).elapsed().as_secs_f64() * 1e3
+}
 
 fn reply(code: u16, kind: &str, data: impl Into<Bytes>) -> Reply {
     Response::builder().status(code)
         .header("Content-Type", kind)
         .header("Cache-Control", "no-store")
-        .header("Content-Security-Policy", "default-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+        .header("Content-Security-Policy", "default-src 'self'; connect-src 'self' ws://127.0.0.1:*; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
         .header("Referrer-Policy", "same-origin")
         .header("X-Content-Type-Options", "nosniff")
         .body(Full::new(data.into())).unwrap()
@@ -35,8 +109,8 @@ fn empty(code: u16) -> Reply {
     reply(code, "text/plain", "")
 }
 
-fn read_frame(src: &mut impl Read) -> io::Result<Bytes> {
-    let mut header = [0; 12];
+fn read_frame(src: &mut impl Read) -> io::Result<Frame> {
+    let mut header = [0; 40];
     src.read_exact(&mut header)?;
     let width = u32::from_le_bytes(header[..4].try_into().unwrap());
     let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
@@ -47,7 +121,7 @@ fn read_frame(src: &mut impl Read) -> io::Result<Bytes> {
             format!("unexpected crop {width} x {height}"),
         ));
     }
-    let size = u32::from_le_bytes(header[8..].try_into().unwrap());
+    let size = u32::from_le_bytes(header[8..12].try_into().unwrap());
     if size == 0 || size > 3 * 1024 * 1024 {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -56,27 +130,87 @@ fn read_frame(src: &mut impl Read) -> io::Result<Bytes> {
     }
     let mut pixels = vec![0; size as usize];
     src.read_exact(&mut pixels)?;
-    Ok(pixels.into())
+    Ok(Frame {
+        id: u32::from_le_bytes(header[12..16].try_into().unwrap()),
+        hid: f64::from_le_bytes(header[16..24].try_into().unwrap()),
+        sampled: f64::from_le_bytes(header[24..32].try_into().unwrap()),
+        encoded: f64::from_le_bytes(header[32..40].try_into().unwrap()),
+        data: pixels.into(),
+        ..Frame::default()
+    })
 }
 
-fn touch(value: &str) -> Option<(u8, f64, f64)> {
+fn touch(value: &str) -> Option<Input> {
     let mut tokens = value.split_ascii_whitespace();
     let phase = tokens.next()?.parse::<u8>().ok()?;
     let x = tokens.next()?.parse::<f64>().ok()?;
     let y = tokens.next()?.parse::<f64>().ok()?;
-    (tokens.next().is_none() && phase <= 2 && (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&y))
-        .then_some((phase, x, y))
+    let id = tokens.next()?.parse::<u32>().ok()?;
+    (id != 0
+        && tokens.next().is_none()
+        && phase <= 2
+        && (0.0..=1.0).contains(&x)
+        && (0.0..=1.0).contains(&y))
+    .then_some((phase, x, y, id))
 }
 
 struct Session {
     prefix: String,
     host: String,
     frames: watch::Receiver<Frame>,
-    input: mpsc::Sender<(u8, f64, f64)>,
+    input: mpsc::Sender<Input>,
+    history: History,
+    baseline: bool,
 }
 
 impl Session {
-    async fn handle(&self, req: Request<Incoming>) -> Reply {
+    fn submit(&self, event: Input) -> bool {
+        let id = event.3;
+        self.history.lock().unwrap()[id as usize % 256] = (id, now());
+        self.input.try_send(event).is_ok()
+    }
+
+    async fn stream(&self, upgraded: hyper::upgrade::Upgraded) {
+        let config = WebSocketConfig::default()
+            .max_message_size(Some(128))
+            .max_frame_size(Some(128));
+        let mut socket =
+            WebSocketStream::from_raw_socket(TokioIo::new(upgraded), Role::Server, Some(config))
+                .await;
+        let mut frames = self.frames.clone();
+        if frames.borrow().seq > 0 {
+            frames.mark_changed();
+        }
+        // One frame in flight. Never build up a backlog of stale pixels, and
+        // keep reading touch even while the page is busy decoding a frame.
+        let mut pending = false;
+        let mut down = None;
+        loop {
+            tokio::select! {
+                changed = frames.changed(), if !pending => {
+                    if changed.is_err() { break; }
+                    let packet = frames.borrow_and_update().packet();
+                    if socket.send(Message::Binary(packet)).await.is_err() { break; }
+                    pending = true;
+                }
+                received = socket.next() => match received {
+                    Some(Ok(Message::Text(line))) if line.as_str() == "ack" && pending => pending = false,
+                    Some(Ok(Message::Text(line))) => {
+                        let Some(event) = touch(line.as_str()) else { break; };
+                        if !self.submit(event) { break; }
+                        down = (event.0 != 2).then_some(event);
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                    _ => break,
+                }
+            }
+        }
+        if let Some((_, x, y, id)) = down {
+            let _ = self.input.send((2, x, y, id)).await;
+        }
+    }
+
+    async fn handle(self: Arc<Self>, mut req: Request<Incoming>) -> Reply {
         if req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(&self.host) {
             return empty(403);
         }
@@ -95,25 +229,69 @@ impl Session {
             (&Method::GET, "app.js") => reply(
                 200,
                 "text/javascript; charset=utf-8",
-                include_bytes!("../app.js").as_slice(),
+                format!(
+                    "const baseline = {};\n{}",
+                    self.baseline,
+                    include_str!("../app.js")
+                ),
             ),
-            (&Method::GET, "frame") => {
+            (&Method::GET, "live") if !self.baseline => {
+                let headers = req.headers();
+                if headers.get("origin").and_then(|h| h.to_str().ok())
+                    != Some(&format!("http://{}", self.host))
+                {
+                    return empty(403);
+                }
+                let Some(key) = headers.get("sec-websocket-key") else {
+                    return empty(400);
+                };
+                if !headers
+                    .get("upgrade")
+                    .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
+                    || !headers
+                        .get("sec-websocket-version")
+                        .is_some_and(|v| v == "13")
+                    || !headers
+                        .get("connection")
+                        .and_then(|v| v.to_str().ok())
+                        .is_some_and(|s| {
+                            s.split(',')
+                                .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
+                        })
+                {
+                    return empty(400);
+                }
+                let accept = derive_accept_key(key.as_bytes());
+                let upgrade = hyper::upgrade::on(&mut req);
+                tokio::spawn(async move {
+                    if let Ok(io) = upgrade.await {
+                        self.stream(io).await;
+                    }
+                });
+                Response::builder()
+                    .status(101)
+                    .header("Connection", "Upgrade")
+                    .header("Upgrade", "websocket")
+                    .header("Sec-WebSocket-Accept", accept)
+                    .body(Full::new(Bytes::new()))
+                    .unwrap()
+            }
+            (&Method::GET, "frame") if self.baseline => {
                 let Some(after) = req.uri().query().and_then(|q| q.parse::<u64>().ok()) else {
                     return empty(400);
                 };
                 // Long polling keeps at most one latest frame even on a slow tab.
                 let mut frames = self.frames.clone();
-                let result = timeout(
-                    Duration::from_secs(8),
-                    frames.wait_for(|(seq, _)| *seq > after),
-                )
-                .await;
+                let result =
+                    timeout(Duration::from_secs(8), frames.wait_for(|f| f.seq > after)).await;
                 match result {
                     Err(_) => empty(204),
                     Ok(Err(_)) => empty(503),
                     Ok(Ok(frame)) => {
-                        let mut res = reply(200, "application/octet-stream", frame.1.clone());
-                        res.headers_mut().insert("X-Frame", frame.0.into());
+                        let mut res = reply(200, "application/octet-stream", frame.data.clone());
+                        let timing = frame.timing().map(|v| v.to_string()).join(",");
+                        res.headers_mut()
+                            .insert("X-Timing", timing.parse().unwrap());
                         res.headers_mut().insert(
                             "Content-Encoding",
                             hyper::header::HeaderValue::from_static("deflate"),
@@ -122,7 +300,7 @@ impl Session {
                     }
                 }
             }
-            (&Method::POST, "input") => {
+            (&Method::POST, "input") if self.baseline => {
                 if req.headers().get("origin").and_then(|h| h.to_str().ok())
                     != Some(&format!("http://{}", self.host))
                 {
@@ -136,7 +314,7 @@ impl Session {
                 else {
                     return empty(400);
                 };
-                if self.input.try_send(event).is_err() {
+                if !self.submit(event) {
                     return empty(503);
                 }
                 empty(204)
@@ -160,13 +338,20 @@ async fn run() -> io::Result<()> {
         .spawn()?;
     let mut pixels = helper.stdout.take().unwrap();
     let mut controls = helper.stdin.take().unwrap();
-    let (publish, frames) = watch::channel((0, Bytes::new()));
+    let (publish, frames) = watch::channel(Frame::default());
+    let history: History = Arc::new(Mutex::new([(0, 0.); 256]));
+    let timestamps = Arc::clone(&history);
     let (input, mut events) = mpsc::channel(16);
     std::thread::spawn(move || {
         for seq in 1.. {
             match read_frame(&mut pixels) {
-                Ok(data) => {
-                    if publish.send((seq, data)).is_err() {
+                Ok(mut frame) => {
+                    frame.seq = seq;
+                    let (id, ingress) = timestamps.lock().unwrap()[frame.id as usize % 256];
+                    if id == frame.id {
+                        frame.ingress = ingress;
+                    }
+                    if publish.send(frame).is_err() {
                         break;
                     }
                 }
@@ -181,8 +366,9 @@ async fn run() -> io::Result<()> {
         std::process::exit(1);
     });
     std::thread::spawn(move || {
-        while let Some((phase, x, y)) = events.blocking_recv() {
-            if writeln!(controls, "{phase} {x} {y}").is_err() {
+        while let Some((phase, x, y, id)) = events.blocking_recv() {
+            let line = format!("{phase} {x} {y} {id}\n");
+            if controls.write_all(line.as_bytes()).is_err() {
                 break;
             }
         }
@@ -194,6 +380,8 @@ async fn run() -> io::Result<()> {
         prefix,
         frames,
         input,
+        history,
+        baseline: env::var("WHIT_BASELINE").as_deref() == Ok("1"),
     });
     loop {
         let (socket, _) = server.accept().await?;
@@ -206,6 +394,7 @@ async fn run() -> io::Result<()> {
             });
             let _ = http1::Builder::new()
                 .serve_connection(TokioIo::new(socket), serve)
+                .with_upgrades()
                 .await;
         });
     }
@@ -222,17 +411,33 @@ mod tests {
     use super::*;
     #[test]
     fn reject_invalid_input() {
-        assert_eq!(touch("1 0.3 1"), Some((1, 0.3, 1.0)));
-        for s in ["1 NaN 0", "2 1 -1", "3 1 0", "0 0 2", "1 1 1 1", "1 0"] {
+        assert_eq!(touch("1 0.3 1 13"), Some((1, 0.3, 1.0, 13)));
+        for s in [
+            "1 NaN 0 1",
+            "2 1 -1 1",
+            "3 1 0 1",
+            "0 0 2 1",
+            "1 1 1 1 1",
+            "1 0",
+            "1 0 0 0",
+            "1 1 1",
+            "1 1 1 -1",
+        ] {
             assert!(touch(s).is_none());
         }
     }
     #[test]
     fn packet_boundaries() {
-        let mut data = [960_u32, 576, 3].map(u32::to_le_bytes).concat();
+        let mut data = [960_u32, 576, 3, 42].map(u32::to_le_bytes).concat();
+        data.extend([1.5, 2.0, 2.5].map(f64::to_le_bytes).concat());
         data.extend([1, 2, 3, 4]);
         let mut src = data.as_slice();
-        assert_eq!(read_frame(&mut src).unwrap().as_ref(), &[1, 2, 3]);
+        let frame = read_frame(&mut src).unwrap();
+        assert_eq!(frame.id, 42);
+        assert_eq!((frame.hid, frame.sampled, frame.encoded), (1.5, 2., 2.5));
+        let packet = frame.packet();
+        assert_eq!(&packet[8..16], &42.0_f64.to_le_bytes());
+        assert_eq!(&packet[56..], &[1, 2, 3]);
         assert_eq!(src, &[4]);
     }
 
@@ -245,6 +450,7 @@ mod tests {
             (960, 576, 0),
         ] {
             let mut data = [w.to_le_bytes(), h.to_le_bytes(), size.to_le_bytes()].concat();
+            data.resize(40, 0);
             data.extend([1, 2, 3]);
             assert!(read_frame(&mut data.as_slice()).is_err());
         }
