@@ -27,6 +27,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
+                if (intent.getBooleanExtra("canvas", false)) {
+                    CanvasDemo()
+                    return@MaterialTheme
+                }
                 var catalog by remember { mutableStateOf<Catalog?>(null) }
                 LaunchedEffect(Unit) {
                     withContext(Dispatchers.IO) {

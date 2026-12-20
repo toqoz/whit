@@ -2,6 +2,9 @@
 
 A small Rust prefix search with Swift and Kotlin clients. This standalone Cargo workspace keeps UniFFI and its generator out of the core dependency graph.
 
+The [mobile canvas experiment](mobile#try-ordered-canvas-layers) uses the same
+build to try a Rust draw list with native views between drawing commands.
+
 ## Run the contract checks
 
 For Swift, install Rust and Swift 6. For Kotlin with Compose, run `gradle -p query/kotlin build` from the repository root with Rust, Gradle 8.14.3 and JDK 17 or 21. This generates the bindings and executes both the JVM client and a headless Compose lifecycle check. The standalone Kotlin script uses the Kotlin CLI, JDK and [JNA](https://github.com/java-native-access/jna). From this directory run either check separately or omit the argument to run both.

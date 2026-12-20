@@ -68,6 +68,49 @@ of the raw AAR must supply the module's declared external dependencies,
 including the JNA Android AAR. The debug APK is for functional checks.
 Profile an optimized build signed locally.
 
+## Try ordered canvas layers
+
+Launch with the Xcode scheme argument `-canvas` or the Android intent extra:
+
+```sh
+adb shell am start -S -n dev.whit.catalog/.MainActivity --ez canvas true
+```
+
+This opens a separate screen without starting a catalog session. [Rust](../src/canvas.rs)
+returns a back-to-front list of drawing commands and native slots. Each slot
+breaks a run of draws. Moving the gold stripe changes how many canvases the
+host needs, while the panel and answer field keep their slot IDs and their
+reading order. The hosts request a frame when the size or the order changes.
+Typing and tapping do not require a new frame.
+
+| Stripe | Layers from back to front |
+| --- | --- |
+| In front | Canvas (background), panel, Canvas (stripe), answer field |
+| Behind | Canvas (background and stripe), panel, answer field |
+
+The [SwiftUI host](ios/CanvasDemo.swift) uses an MTKView and the
+[Compose host](android/src/main/java/dev/whit/catalog/CanvasDemo.kt) uses
+AndroidEmbeddedExternalSurface so that the panel participates in the same
+view hierarchy as the other layers. The sample uses an opaque panel with
+a single clear color. It needs no renderer-specific variant in the Rust enum.
+The experiment covers layer order and identity in one screen. Independently
+animated GPU content may present at a different time from the UI.
+
+1. Tap the middle of the stripe. The panel count should increase once. Tapping
+   either end of the stripe outside the panel or editing the answer should
+   leave the count unchanged.
+2. Tap **Move stripe behind**. Only the ends of the stripe should remain visible.
+   Check that the Metal view ID or Android surface creation count is unchanged
+   when switching back and forth.
+3. Tap **Switch in 5 seconds**, then start composing text with a Japanese IME.
+   Leave the composition open. Check that the field keeps focus, selection
+   and marked text when the layers change. Repeat in the other direction.
+4. With VoiceOver or TalkBack, check that the panel and field remain reachable
+   in that order and that the stripe adds no accessibility stop.
+
+The [host checks](../README.md#run-the-contract-checks) exercise both layouts
+through UniFFI. The checks above require the mobile UI.
+
 ## Try Android restoration
 
 The optional Android example uses [Whit Restore](../../../restore/kotlin)

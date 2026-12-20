@@ -7,8 +7,12 @@ import WhitRestore
 struct CatalogApp: App {
     var body: some Scene {
         WindowGroup {
-            RestorationHost(initial: CatalogNavigation()) { session in
-                DirectoryEntry().visitScope(session.navigation.directory, in: session)
+            if ProcessInfo.processInfo.arguments.contains("-canvas") {
+                CanvasDemo()
+            } else {
+                RestorationHost(initial: CatalogNavigation()) { session in
+                    DirectoryEntry().visitScope(session.navigation.directory, in: session)
+                }
             }
         }
     }

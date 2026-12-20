@@ -51,3 +51,16 @@ try await checkLoading()
 #if canImport(SwiftUI) || WHIT_OBSERVATION
 checkObservation()
 #endif
+
+private func checkCanvasLayers() {
+    let front = canvasFrame(width: 360, height: 240, bandInFront: true)!
+    let back = canvasFrame(width: 360, height: 240, bandInFront: false)!
+    precondition(front.readingOrder == [.panel, .answer] && back.readingOrder == front.readingOrder)
+    guard front.layers.count == 4, back.layers.count == 3,
+          case .draw(let background) = front.layers[0],
+          case .draw(let stripe) = front.layers[2],
+          case .draw(let merged) = back.layers[0] else { preconditionFailure() }
+    precondition(merged == background + stripe)
+    precondition(front.layers[1] == back.layers[1] && front.layers[3] == back.layers[2])
+}
+checkCanvasLayers()

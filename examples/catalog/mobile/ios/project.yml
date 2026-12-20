@@ -9,6 +9,7 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - CatalogApp.swift
+      - CanvasDemo.swift
       - ../../swift/ManualDirectory.swift
       # Real compile inputs even on the first build, before the files exist.
       - path: $(DERIVED_FILE_DIR)/whit/swift/WhitModels.swift

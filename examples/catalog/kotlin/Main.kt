@@ -1,6 +1,7 @@
 import uniffi.whit_catalog.*
 
 fun main() {
+    checkCanvasLayers()
     checkLoading()
     checkRows()
     checkReactive()
@@ -58,4 +59,16 @@ fun main() {
         }
     }
     println("Kotlin bridge passed")
+}
+
+private fun checkCanvasLayers() {
+    val front = canvasFrame(360.0, 240.0, true)!!
+    val back = canvasFrame(360.0, 240.0, false)!!
+    check(front.readingOrder == listOf(CanvasSlot.PANEL, CanvasSlot.ANSWER))
+    check(front.readingOrder == back.readingOrder)
+    check(front.layers.size == 4 && back.layers.size == 3)
+    val background = front.layers[0] as CanvasLayer.Draw
+    val stripe = front.layers[2] as CanvasLayer.Draw
+    check(back.layers[0] == CanvasLayer.Draw(background.commands + stripe.commands))
+    check(front.layers[1] == back.layers[1] && front.layers[3] == back.layers[2])
 }
