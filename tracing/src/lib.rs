@@ -5,12 +5,16 @@ pub mod http;
 pub mod inspect;
 pub mod native;
 
-use tracing::{Level, Subscriber, subscriber::SetGlobalDefaultError};
+use tracing::{
+    Event, Level, Metadata, Subscriber,
+    span::{Attributes, Id, Record},
+    subscriber::SetGlobalDefaultError,
+};
 use tracing_subscriber::{
     Layer,
-    filter::{Targets, filter_fn},
+    filter::Targets,
     fmt::{MakeWriter, format::FmtSpan},
-    layer::{Context, SubscriberExt},
+    layer::{Context, Identity, SubscriberExt},
     registry::LookupSpan,
 };
 
@@ -89,7 +93,12 @@ pub fn event_names(
     allow: &'static [(&'static str, &'static str)],
     report: impl Fn(&'static str) + Send + Sync + 'static,
 ) -> impl Subscriber + Send + Sync {
-    tracing_subscriber::registry().with(names(allow, report))
+    tracing_subscriber::registry().with(Diagnostics {
+        allow,
+        report,
+        targets: Targets::new(),
+        traces: Identity::new(),
+    })
 }
 
 /// Keep the same diagnostics as [event_names] and send ordinary detailed
@@ -105,39 +114,66 @@ pub fn event_names_with_traces<W>(
 where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
-    let targets = local_targets(true);
-    let ordinary = filter_fn(move |meta| {
-        !selected(allow, meta) && targets.would_enable(meta.target(), meta.level())
-    });
-    tracing_subscriber::registry()
-        .with(names(allow, report))
-        .with(formatter(writer).with_filter(ordinary))
+    tracing_subscriber::registry().with(Diagnostics {
+        allow,
+        report,
+        targets: local_targets(true),
+        traces: formatter(writer),
+    })
 }
 
-fn selected(allow: &[(&str, &str)], meta: &tracing::Metadata<'_>) -> bool {
-    meta.is_event() && allow.contains(&(meta.target(), meta.name()))
-}
-
-fn names<S>(
+struct Diagnostics<F, L> {
     allow: &'static [(&'static str, &'static str)],
-    report: impl Fn(&'static str) + Send + Sync + 'static,
-) -> impl Layer<S>
-where
-    S: Subscriber + for<'a> LookupSpan<'a>,
-{
-    struct Names<F> {
-        allow: &'static [(&'static str, &'static str)],
-        report: F,
+    report: F,
+    targets: Targets,
+    traces: L,
+}
+
+impl<F, L> Diagnostics<F, L> {
+    fn selected(&self, meta: &Metadata<'_>) -> bool {
+        meta.is_event() && self.allow.contains(&(meta.target(), meta.name()))
     }
-    impl<S: Subscriber, F: Fn(&'static str) + Send + Sync + 'static> Layer<S> for Names<F> {
-        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
-            // Direct dispatch can bypass the callsite's enabled check.
-            let meta = event.metadata();
-            if selected(self.allow, meta) {
-                (self.report)(meta.name());
-            }
+
+    fn detailed(&self, meta: &Metadata<'_>) -> bool {
+        self.targets.would_enable(meta.target(), meta.level())
+    }
+}
+
+impl<S: Subscriber, F: Fn(&'static str) + 'static, L: Layer<S>> Layer<S> for Diagnostics<F, L> {
+    fn enabled(&self, meta: &Metadata<'_>, _: Context<'_, S>) -> bool {
+        self.selected(meta) || self.detailed(meta)
+    }
+
+    fn on_event(&self, event: &Event<'_>, ctx: Context<'_, S>) {
+        // Direct dispatch can skip enabled(). Nested events during field
+        // evaluation can also replace a per-layer filter's thread-local state.
+        // Route once, using the event actually being delivered.
+        let meta = event.metadata();
+        if self.selected(meta) {
+            (self.report)(meta.name());
+        } else if self.detailed(meta) {
+            self.traces.on_event(event, ctx);
         }
     }
-    // A global enabled check would also disable the sibling formatter.
-    Names { allow, report }.with_filter(filter_fn(move |meta| selected(allow, meta)))
+
+    // Only the trace formatter needs span state for ancestry and close timing.
+    fn on_new_span(&self, attrs: &Attributes<'_>, id: &Id, ctx: Context<'_, S>) {
+        self.traces.on_new_span(attrs, id, ctx);
+    }
+
+    fn on_record(&self, id: &Id, values: &Record<'_>, ctx: Context<'_, S>) {
+        self.traces.on_record(id, values, ctx);
+    }
+
+    fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
+        self.traces.on_enter(id, ctx);
+    }
+
+    fn on_exit(&self, id: &Id, ctx: Context<'_, S>) {
+        self.traces.on_exit(id, ctx);
+    }
+
+    fn on_close(&self, id: Id, ctx: Context<'_, S>) {
+        self.traces.on_close(id, ctx);
+    }
 }

@@ -101,3 +101,50 @@ fn detail_preserves_spans_and_does_not_format_selected_events() {
     assert!(lines[1].contains("one summary"));
     assert!(lines[2].contains("observe") && lines[2].contains("close"));
 }
+
+#[test]
+fn direct_and_nested_events_are_routed_by_their_own_metadata() {
+    use tracing::callsite::Callsite;
+
+    let (tx, rx) = channel();
+    let q = LogQueue::start(move |line| tx.send(line).is_ok()).unwrap();
+    let names = q.clone();
+    let subscriber = whit_tracing::event_names_with_traces(
+        &[("whit_query", "failure")],
+        move |name| names.try_send(name.to_owned()),
+        q.clone().into_writer(std::convert::identity),
+    );
+    tracing::subscriber::with_default(subscriber, || {
+        // An inner event can change a per-layer filter's thread-local state
+        // after the outer enabled check, before its fields are dispatched.
+        tracing::warn!(name: "failure", target: "whit_query", private = {
+            tracing::info!(target: "whit_query", "nested");
+            "sensitive"
+        });
+        tracing::warn!(name: "failure", target: "whit_query", private = {
+            tracing::enabled!(target: "whit_query", tracing::Level::INFO)
+        });
+        // Event::dispatch doesn't require an enabled check.
+        let selected = tracing::callsite! {
+            name: "failure", kind: tracing::metadata::Kind::EVENT,
+            target: "whit_query", level: tracing::Level::WARN, fields: private
+        };
+        let unrelated = tracing::callsite! {
+            name: "failure", kind: tracing::metadata::Kind::EVENT,
+            target: "other", level: tracing::Level::WARN, fields: private
+        };
+        for meta in [selected.metadata(), unrelated.metadata()] {
+            let field = meta.fields().field("private").unwrap();
+            tracing::Event::dispatch(
+                meta,
+                &meta
+                    .fields()
+                    .value_set(&[(&field, Some(&"sensitive" as &dyn tracing::field::Value))]),
+            );
+        }
+    });
+    drop(q);
+    let lines: Vec<_> = rx.iter().collect();
+    assert!(lines[0].contains("nested"));
+    assert_eq!(&lines[1..], ["failure"; 3]);
+}
