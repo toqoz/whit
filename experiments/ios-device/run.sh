@@ -22,7 +22,7 @@ trap cleanup EXIT
 app="$tmp/Pad.app"
 mkdir "$app"
 xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios18.0-simulator" \
-    -fobjc-arc -O2 -framework UIKit -framework Foundation Fixture.m -o "$app/Pad"
+    -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation Fixture.m -o "$app/Pad"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
