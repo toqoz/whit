@@ -55,33 +55,77 @@ checkObservation()
 #endif
 
 private func checkCanvasLayers() {
-    let screen = CanvasScreen()
-    let front = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!
+    let screen = PrismScreen()
+    let initial = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!
+    let front = initial.canvas
     precondition(screen.adopt(revision: front.revision) == nil)
-    let back = screen.toggle()!
-    precondition(front.readingOrder == [.panel, .answer] && back.readingOrder == front.readingOrder)
+    let toggled = screen.toggle()!
+    let back = toggled.canvas
+    precondition(front.readingOrder == ["panel", "answer"] && front.readingOrder == back.readingOrder)
     guard front.layers.count == 4, back.layers.count == 3,
           case .draw(let background) = front.layers[0],
           case .draw(let stripe) = front.layers[2],
           case .draw(let merged) = back.layers[0] else { preconditionFailure() }
     precondition(merged == background + stripe)
     precondition(front.layers[1] == back.layers[1] && front.layers[3] == back.layers[2])
-    precondition(!front.triangles.isEmpty && front.triangles == back.triangles)
+    precondition(!initial.triangles.isEmpty && initial.triangles == toggled.triangles)
     // The host is still showing front. Finish before it applies back.
     let press = screen.begin(revision: front.revision, x: 180, y: 84)
     precondition(press != 0 && screen.endDrag(operation: press, x: 225) == nil)
     let final = screen.adopt(revision: back.revision)!
-    precondition(final.angle == 2 && !final.front && final.triangles != back.triangles)
-    precondition(screen.adopt(revision: final.revision) == nil)
-    let next = screen.reset()!
-    precondition(next.scope != final.scope && screen.adjust(scope: final.scope, delta: 1) == nil)
+    precondition(final.angle == 2 && !final.front && final.triangles != toggled.triangles)
+    precondition(screen.adopt(revision: final.canvas.revision) == nil)
+    let next = screen.reset()!.canvas
+    precondition(next.scope != final.canvas.scope && screen.adjust(scope: final.canvas.scope, delta: 1) == nil)
     precondition(screen.adopt(revision: next.revision) == nil)
+
+    // Reverse 9 points into a turn. Taking control must not finish the turn.
+    let turn = screen.activate(scope: next.scope, nowMs: 0, reduceMotion: false)!
+    precondition(screen.adopt(revision: turn.canvas.revision) == nil)
+    let partial = screen.tick(nowMs: 40, reduceMotion: false)!
+    precondition(screen.adopt(revision: partial.canvas.revision) == nil)
+    let drag = screen.begin(revision: partial.canvas.revision, x: 180, y: 84)
+    let reversed = screen.drag(operation: drag, x: 171)!
+    precondition(!reversed.animating)
+    precondition(screen.adopt(revision: reversed.canvas.revision) == nil)
+    let target = screen.cancel(operation: drag)!
+    precondition(target.angle == 1 && target.triangles != reversed.triangles)
 }
+
+private func checkFields() {
+    func top(_ frame: CanvasFrame, _ field: String) -> Double {
+        for case let .slot(id, rect) in frame.layers where id == field { return rect.top }
+        preconditionFailure("Missing field " + field)
+    }
+
+    let screen = FieldsScreen()
+    let initial = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!.canvas
+    precondition(initial == FieldsPreview.frame)
+    precondition(initial.readingOrder == ["a", "divider", "b"] && top(initial, "a") < top(initial, "b"))
+    precondition(screen.adopt(revision: initial.revision) == nil)
+    let lost = screen.swap()!.canvas
+    let retry = screen.discard(revision: lost.revision)!.canvas
+    precondition(retry.revision > lost.revision && retry.readingOrder == initial.readingOrder)
+    precondition(top(retry, "a") > top(retry, "b"))
+    precondition(screen.adopt(revision: lost.revision) == nil)
+    precondition(screen.adopt(revision: retry.revision) == nil)
+
+    let hidden = screen.toggleFirst()!.canvas
+    let fresh = screen.reconnect()!.canvas
+    precondition(fresh.revision > hidden.revision && fresh.readingOrder == ["divider", "b"])
+    precondition(screen.adopt(revision: hidden.revision) == nil)
+    precondition(screen.toggleFirst() == nil) // The fresh frame is still pending.
+    let restored = screen.adopt(revision: fresh.revision)!.canvas
+    precondition(restored.readingOrder == initial.readingOrder)
+    precondition(screen.adopt(revision: restored.revision) == nil)
+}
+
 checkCanvasLayers()
+checkFields()
 
 if ProcessInfo.processInfo.environment["WHIT_BENCH"] == "1" {
-    let screen = CanvasScreen()
-    let frame = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!
+    let screen = PrismScreen()
+    let frame = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!.canvas
     precondition(screen.adopt(revision: frame.revision) == nil)
     let op = screen.begin(revision: frame.revision, x: 180, y: 84)
     var changed: [UInt64] = [], unchanged: [UInt64] = []
@@ -89,7 +133,7 @@ if ProcessInfo.processInfo.environment["WHIT_BENCH"] == "1" {
         let x = i.isMultiple(of: 2) ? 225.0 : 180.0
         let start = DispatchTime.now().uptimeNanoseconds
         let next = screen.drag(operation: op, x: x)!
-        precondition(screen.adopt(revision: next.revision) == nil)
+        precondition(screen.adopt(revision: next.canvas.revision) == nil)
         let end = DispatchTime.now().uptimeNanoseconds
         precondition(!next.triangles.isEmpty)
         let repeatStart = DispatchTime.now().uptimeNanoseconds

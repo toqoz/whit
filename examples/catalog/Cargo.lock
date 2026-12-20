@@ -845,12 +845,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-canvas"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
 name = "whit-catalog"
 version = "0.1.0"
 dependencies = [
  "serde_json",
  "tracing",
  "uniffi",
+ "whit-canvas",
  "whit-query",
  "whit-query-uniffi",
  "whit-tracing",

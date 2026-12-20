@@ -86,13 +86,13 @@ editor. The normal launch still shows the catalog.
 | In front | Canvas (background), panel, Canvas (stripe), answer field |
 | Behind | Canvas (background and stripe), panel, answer field |
 
-[Rust](../src/canvas.rs) aligns edges to pixels, combines consecutive draws and
+[Whit Canvas](../../../canvas) aligns edges to pixels, combines consecutive draws and
 gives each native slot a stable identity within its scope. The panel and
 editor keep their reading order across both layouts. [SwiftUI](ios/CanvasDemo.swift)
 and [Compose](android/src/main/java/dev/whit/catalog/CanvasDemo.kt) use the same
 ordered frame. A decoration has no input handler or accessibility stop.
 
-The [screen handle](../src/canvas/screen.rs) holds one visible layout and at
+The [Prism screen](../src/canvas/screen.rs) uses a presenter with one visible layout and at
 most one pending layout. Apply each returned frame and acknowledge its revision
 once the UI has adopted it. Apply any frame returned by that acknowledgement
 too. While a frame is pending, input updates the model synchronously. This
@@ -133,6 +133,39 @@ Also check the following on a device.
 3. With VoiceOver or TalkBack, visit the panel and field in order, adjust to
    each angle, and check that the decoration adds no stop. With reduced motion
    enabled, check that a tap changes the pose immediately.
+
+### Try two movable editors
+
+Use the Xcode argument `-fields` or the following intent extra.
+
+```sh
+adb shell am start -S -n dev.whit.catalog/.MainActivity --ez fields true
+```
+
+Both fields use the same native control. Enter different values in A and B.
+While A has focus, tap **Swap** and keep typing without tapping A again.
+The draft should follow A to its new position. Hide A and show it again.
+Only A should be empty. Drag the divider and keep your finger still.
+The knob should stay at the new position. Reset starts a new scope.
+
+The UI tests check these interactions on both platforms. For Japanese input,
+schedule the swap, start conversion and verify the marked range after the
+fields move. Verify reading order A, divider, B with VoiceOver and TalkBack.
+The IDE previews have a fixed 360 by 240 point or dp stage at 2x. The
+host checks compare both fixtures to complete Rust frames. The previews
+do not construct a live screen, though building the project still generates
+and links the native bindings.
+
+### Compare slot layouts
+
+Run `python3 android/check-timing.py` on the dedicated debug emulator.
+The timing screen alternates two preloaded frames at 720 by 480 pixels.
+Each contains 256 rectangles. Compare 0, 1, 16, 64 and 256 native boxes
+after the draw list and interleaved with it. The script collects 100 Compose
+clock intervals per layout after 12 warmup intervals. Logs report the
+median, p95 and p99 in microseconds. These include emulator scheduling
+and exclude Rust and FFI calls in the measured loop. They cannot establish
+frame deadlines or GPU performance on a physical device.
 
 ## Try Android restoration
 

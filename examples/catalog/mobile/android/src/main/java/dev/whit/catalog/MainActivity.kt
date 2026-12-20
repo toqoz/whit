@@ -27,6 +27,14 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             MaterialTheme {
+                if (intent.getBooleanExtra("canvasTiming", false)) {
+                    CanvasTiming()
+                    return@MaterialTheme
+                }
+                if (intent.getBooleanExtra("fields", false)) {
+                    FieldsDemo()
+                    return@MaterialTheme
+                }
                 if (intent.getBooleanExtra("canvas", false)) {
                     CanvasDemo()
                     return@MaterialTheme

@@ -1,7 +1,9 @@
+import uniffi.whit_canvas.*
 import uniffi.whit_catalog.*
 
 fun main() {
     checkCanvasLayers()
+    checkFields()
     if (System.getenv("WHIT_BENCH") == "1") benchmarkCanvas()
     checkLoading()
     checkRows()
@@ -62,33 +64,68 @@ fun main() {
     println("Kotlin bridge passed")
 }
 
-private fun checkCanvasLayers() {
-    val screen = CanvasScreen()
-    val front = screen.resize(720.0, 480.0, 1.0)!!
+private fun checkCanvasLayers() = PrismScreen().use { screen ->
+    val initial = screen.resize(720.0, 480.0, 1.0)!!
+    val front = initial.canvas
     check(screen.adopt(front.revision) == null)
-    val back = screen.toggle()!!
-    check(front.readingOrder == listOf(CanvasSlot.PANEL, CanvasSlot.ANSWER))
-    check(front.readingOrder == back.readingOrder)
+    val toggled = screen.toggle()!!
+    val back = toggled.canvas
+    check(front.readingOrder == listOf("panel", "answer") && front.readingOrder == back.readingOrder)
     check(front.layers.size == 4 && back.layers.size == 3)
     val background = front.layers[0] as CanvasLayer.Draw
     val stripe = front.layers[2] as CanvasLayer.Draw
     check(back.layers[0] == CanvasLayer.Draw(background.commands + stripe.commands))
     check(front.layers[1] == back.layers[1] && front.layers[3] == back.layers[2])
-    check(front.triangles.isNotEmpty() && front.triangles == back.triangles)
+    check(initial.triangles.isNotEmpty() && initial.triangles == toggled.triangles)
     // The host is still showing front. Finish before it applies back.
     val press = screen.begin(front.revision, 360.0, 168.0)
     check(press != 0L && screen.endDrag(press, 450.0) == null)
     val final = screen.adopt(back.revision)!!
-    check(final.angle == 2 && !final.front && final.triangles != back.triangles)
-    check(screen.adopt(final.revision) == null)
-    val next = screen.reset()!!
-    check(next.scope != final.scope && screen.adjust(final.scope, 1) == null)
+    check(final.angle == 2 && !final.front && final.triangles != toggled.triangles)
+    check(screen.adopt(final.canvas.revision) == null)
+    val next = screen.reset()!!.canvas
+    check(next.scope != final.canvas.scope && screen.adjust(final.canvas.scope, 1) == null)
     check(screen.adopt(next.revision) == null)
-    screen.close()
+
+    // Reverse 18 pixels (9 points at 2x) into a turn. Taking control must not finish the turn.
+    val turn = screen.activate(next.scope, 0L, false)!!
+    check(screen.adopt(turn.canvas.revision) == null)
+    val partial = screen.tick(40L, false)!!
+    check(screen.adopt(partial.canvas.revision) == null)
+    val drag = screen.begin(partial.canvas.revision, 360.0, 168.0)
+    val reversed = screen.drag(drag, 342.0)!!
+    check(!reversed.animating)
+    check(screen.adopt(reversed.canvas.revision) == null)
+    val target = screen.cancel(drag)!!
+    check(target.angle == 1 && target.triangles != reversed.triangles)
 }
 
-private fun benchmarkCanvas() = CanvasScreen().use { screen ->
-    val frame = screen.resize(720.0, 480.0, 1.0)!!
+private fun checkFields() = FieldsScreen().use { screen ->
+    fun CanvasFrame.top(field: String) = layers.filterIsInstance<CanvasLayer.Slot>().single { it.id == field }.rect.top
+
+    val initial = screen.resize(720.0, 480.0, 1.0)!!.canvas
+    check(initial == dev.whit.catalog.fieldsPreviewFrame)
+    check(initial.readingOrder == listOf("a", "divider", "b") && initial.top("a") < initial.top("b"))
+    check(screen.adopt(initial.revision) == null)
+    val lost = screen.swap()!!.canvas
+    val retry = screen.discard(lost.revision)!!.canvas
+    check(retry.revision > lost.revision && retry.readingOrder == initial.readingOrder)
+    check(retry.top("a") > retry.top("b"))
+    check(screen.adopt(lost.revision) == null)
+    check(screen.adopt(retry.revision) == null)
+
+    val hidden = screen.toggleFirst()!!.canvas
+    val fresh = screen.reconnect()!!.canvas
+    check(fresh.revision > hidden.revision && fresh.readingOrder == listOf("divider", "b"))
+    check(screen.adopt(hidden.revision) == null)
+    check(screen.toggleFirst() == null) // The fresh frame is still pending.
+    val restored = screen.adopt(fresh.revision)!!.canvas
+    check(restored.readingOrder == initial.readingOrder)
+    check(screen.adopt(restored.revision) == null)
+}
+
+private fun benchmarkCanvas() = PrismScreen().use { screen ->
+    val frame = screen.resize(720.0, 480.0, 1.0)!!.canvas
     check(screen.adopt(frame.revision) == null)
     val op = screen.begin(frame.revision, 360.0, 168.0)
     val changed = LongArray(4000)
@@ -97,7 +134,7 @@ private fun benchmarkCanvas() = CanvasScreen().use { screen ->
         val x = if (i % 2 == 0) 450.0 else 360.0
         val start = System.nanoTime()
         val next = screen.drag(op, x)!!
-        check(screen.adopt(next.revision) == null)
+        check(screen.adopt(next.canvas.revision) == null)
         changed[i] = System.nanoTime() - start
         check(next.triangles.isNotEmpty())
         val repeatStart = System.nanoTime()

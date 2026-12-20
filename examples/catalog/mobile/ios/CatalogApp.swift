@@ -7,7 +7,9 @@ import WhitRestore
 struct CatalogApp: App {
     var body: some Scene {
         WindowGroup {
-            if ProcessInfo.processInfo.arguments.contains("-canvas") {
+            if ProcessInfo.processInfo.arguments.contains("-fields") {
+                FieldsDemo()
+            } else if ProcessInfo.processInfo.arguments.contains("-canvas") {
                 CanvasDemo()
             } else {
                 RestorationHost(initial: CatalogNavigation()) { session in

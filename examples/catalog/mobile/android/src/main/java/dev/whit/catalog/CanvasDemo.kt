@@ -5,7 +5,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.os.SystemClock.uptimeMillis
 import androidx.compose.foundation.AndroidEmbeddedExternalSurface
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
@@ -14,14 +13,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -30,26 +25,25 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import uniffi.whit_canvas.CanvasFrame
+import uniffi.whit_canvas.CanvasRect
 import uniffi.whit_catalog.*
+import whit.canvas.WhitCanvas
 
 // All calls, including disposal and pointer cancellation, run on the UI thread.
-private class CanvasHost {
-    private var screen: CanvasScreen? = CanvasScreen()
-    var frame by mutableStateOf<CanvasFrame?>(null)
+internal class CanvasHost<S : AutoCloseable, F : Any>(private var screen: S?) {
+    var frame by mutableStateOf<F?>(null)
         private set
 
-    fun update(request: CanvasScreen.() -> CanvasFrame?) {
+    fun update(request: S.() -> F?) {
         screen?.request()?.let { frame = it }
     }
 
-    fun begin(revision: Long, p: Offset) =
-        screen?.begin(revision, p.x.toDouble(), p.y.toDouble()) ?: 0L
+    fun begin(request: S.() -> Long) = screen?.request() ?: 0L
 
     fun close() {
         screen?.close()
@@ -58,9 +52,35 @@ private class CanvasHost {
 }
 
 @Composable
-internal fun CanvasDemo() {
-    val host = remember { CanvasHost() }
+internal fun <S : AutoCloseable, F : Any> rememberCanvasHost(
+    create: () -> S, frameOf: (F) -> CanvasFrame,
+    adopt: S.(Long) -> F?, reconnect: S.() -> F?,
+): CanvasHost<S, F> {
+    val host = remember { CanvasHost<S, F>(create()) }
     DisposableEffect(host) { onDispose { host.close() } }
+    val revision = host.frame?.let(frameOf)?.revision
+    val active = LocalWindowInfo.current.isWindowFocused
+    var disconnected by remember { mutableStateOf(false) }
+    // Acknowledge only committed revisions. A lost candidate must not block
+    // delivery on reattachment. The replacement keeps the same slot scope.
+    LaunchedEffect(active, revision) {
+        if (!active) {
+            disconnected = true
+        } else if (disconnected) {
+            disconnected = false
+            host.update(reconnect)
+        } else if (revision != null && revision == host.frame?.let(frameOf)?.revision) {
+            host.update { adopt(revision) }
+        }
+    }
+    return host
+}
+
+@Composable
+internal fun CanvasDemo() {
+    val host = rememberCanvasHost(
+        ::PrismScreen, PrismFrame::canvas, PrismScreen::adopt, PrismScreen::reconnect,
+    )
     val frame = host.frame
     val active = LocalWindowInfo.current.isWindowFocused
     val focus = LocalFocusManager.current
@@ -68,11 +88,6 @@ internal fun CanvasDemo() {
     var scheduled by remember { mutableStateOf(false) }
     var surfaces by remember { mutableIntStateOf(0) }
 
-    // Acknowledge only after composition commits. An update while waiting may
-    // already have produced the next frame, including a drag's final position.
-    LaunchedEffect(frame?.revision) {
-        if (frame != null) host.update { adopt(frame.revision) }
-    }
     LaunchedEffect(active, frame?.animating) {
         if (!active) {
             scheduled = false
@@ -103,25 +118,24 @@ internal fun CanvasDemo() {
             Text("Angle: ${(frame?.angle ?: 0) * 30}°", style = MaterialTheme.typography.titleMedium)
         }
         Text("Panel taps: ${frame?.taps ?: 0}   Surfaces created: $surfaces", line)
-        Box(
-            line.aspectRatio(1.5f).clip(RoundedCornerShape(16.dp)).semantics { isTraversalGroup = true }
+        WhitCanvas(
+            frame?.canvas,
+            line.aspectRatio(1.5f).clip(RoundedCornerShape(16.dp))
                 .onSizeChanged { host.update { resize(it.width.toDouble(), it.height.toDouble(), 1.0) } },
-            contentAlignment = AbsoluteAlignment.TopLeft,
-        ) {
-            if (frame != null) Layers(frame) { layer, bounds, order ->
-                when (layer.id) {
-                    CanvasSlot.PANEL -> Box(bounds) {
-                        PrismSurface(frame.triangles) { surfaces++ }
-                        PrismInput(host, frame, layer.rect, order, active)
-                    }
-                    CanvasSlot.ANSWER -> {
-                        var answer by remember { mutableStateOf(TextFieldValue()) }
-                        TextField(
-                            value = answer, onValueChange = { answer = it },
-                            modifier = bounds.semantics { traversalIndex = order },
-                            singleLine = true, label = { Text("Answer") },
-                        )
-                    }
+        ) { layer, bounds, order ->
+            when (layer.id) {
+                "panel" -> Box(bounds) {
+                    checkNotNull(frame)
+                    PrismSurface(frame.triangles) { surfaces++ }
+                    PrismInput(host, frame, layer.rect, order)
+                }
+                "answer" -> {
+                    var answer by remember { mutableStateOf(TextFieldValue()) }
+                    TextField(
+                        value = answer, onValueChange = { answer = it },
+                        modifier = bounds.semantics { traversalIndex = order },
+                        singleLine = true, label = { Text("Answer") },
+                    )
                 }
             }
         }
@@ -145,48 +159,13 @@ internal fun CanvasDemo() {
     }
 }
 
-// Every slot stays at one keyed call site. Only stateless canvas runs use their rank.
-@Composable
-private fun BoxScope.Layers(
-    frame: CanvasFrame,
-    slot: @Composable (CanvasLayer.Slot, Modifier, Float) -> Unit,
-) {
-    frame.layers.forEachIndexed { index, layer ->
-        key(frame.scope, (layer as? CanvasLayer.Slot)?.id ?: index) {
-            when (layer) {
-                is CanvasLayer.Draw -> Canvas(Modifier.matchParentSize()) {
-                    for (paint in layer.commands) {
-                        val r = paint.rect
-                        drawRect(
-                            Color(paint.argb.toInt()),
-                            Offset(r.left.toFloat(), r.top.toFloat()),
-                            Size(r.width.toFloat(), r.height.toFloat()),
-                        )
-                    }
-                }
-                is CanvasLayer.Slot -> {
-                    val r = layer.rect
-                    val bounds = with(LocalDensity.current) {
-                        Modifier.absoluteOffset { IntOffset(r.left.roundToInt(), r.top.roundToInt()) }
-                            .size(r.width.toFloat().toDp(), r.height.toFloat().toDp())
-                            .clipToBounds()
-                    }
-                    slot(layer, bounds, frame.readingOrder.indexOf(layer.id).toFloat())
-                }
-            }
-        }
-    }
-}
-
 @Composable
 private fun BoxScope.PrismInput(
-    host: CanvasHost, frame: CanvasFrame, rect: CanvasRect, order: Float, active: Boolean,
+    host: CanvasHost<PrismScreen, PrismFrame>, frame: PrismFrame, rect: CanvasRect, order: Float,
 ) {
-    val shown by rememberUpdatedState(frame.revision)
-    val scope = frame.scope
-    var windowOrigin by remember { mutableStateOf(Offset.Unspecified) }
+    val scope = frame.canvas.scope
     Box(
-        Modifier.matchParentSize().onGloballyPositioned { windowOrigin = it.positionInWindow() }.semantics {
+        Modifier.matchParentSize().semantics {
             contentDescription = "Prism panel"
             stateDescription = "${frame.angle * 30} degrees"
             role = Role.Button
@@ -205,14 +184,43 @@ private fun BoxScope.PrismInput(
                     true
                 },
             )
-        }.pointerInput(rect, windowOrigin, active) {
+        }.horizontalInput(
+            frame.canvas, Offset(rect.left.toFloat(), rect.top.toFloat()),
+            begin = { rev, p -> host.begin { begin(rev, p.x.toDouble(), p.y.toDouble()) } },
+            move = { op, x -> host.update { drag(op, x) } },
+            end = { op, x -> host.update { endDrag(op, x) } },
+            cancel = { op -> host.update { cancel(op) } },
+            tap = { op, rev, p ->
+                host.update {
+                    finishTap(op, rev, p.x.toDouble(), p.y.toDouble(),
+                        uptimeMillis(), !ValueAnimator.areAnimatorsEnabled())
+                }
+            },
+        ),
+    )
+}
+
+// Attach to a stable input region. For a moving thumb the region is the entire
+// stage, so a new thumb position never changes the pointer's coordinate basis.
+@Composable
+internal fun Modifier.horizontalInput(
+    frame: CanvasFrame,
+    origin: Offset = Offset.Zero,
+    begin: (Long, Offset) -> Long,
+    move: (Long, Double) -> Unit,
+    end: (Long, Double) -> Unit,
+    cancel: (Long) -> Unit,
+    tap: ((Long, Long, Offset) -> Unit)? = null,
+): Modifier {
+    val shown by rememberUpdatedState(frame.revision)
+    val active = LocalWindowInfo.current.isWindowFocused
+    var windowOrigin by remember { mutableStateOf(Offset.Unspecified) }
+    return onGloballyPositioned { windowOrigin = it.positionInWindow() }
+        .pointerInput(frame.scope, origin, windowOrigin, active) {
             if (!active) return@pointerInput
-            // Track one pointer in stage coordinates. A new rect cancels the
-            // operation, a newer pose on the same panel does not.
-            val origin = Offset(rect.left.toFloat(), rect.top.toFloat())
             awaitEachGesture {
                 val down = awaitFirstDown()
-                val op = host.begin(shown, origin + down.position)
+                val op = begin(shown, origin + down.position)
                 if (op == 0L) return@awaitEachGesture
                 var dragging = false
                 var finished = false
@@ -228,25 +236,22 @@ private fun BoxScope.PrismInput(
                         val p = origin + change.position
                         if (!change.pressed) {
                             change.consume()
-                            host.update {
-                                if (dragging) endDrag(op, p.x.toDouble())
-                                else finishTap(op, shown, p.x.toDouble(), p.y.toDouble(),
-                                    uptimeMillis(), !ValueAnimator.areAnimatorsEnabled())
-                            }
+                            if (dragging) end(op, p.x.toDouble())
+                            else if (tap != null) tap(op, shown, p)
+                            else cancel(op)
                             finished = true
                             break
                         }
                         if (dragging) {
                             change.consume()
-                            host.update { drag(op, p.x.toDouble()) }
+                            move(op, p.x.toDouble())
                         } else if (awaitPointerEvent(PointerEventPass.Final).changes.any { it.isConsumed }) break
                     }
                 } finally {
-                    if (!finished) host.update { cancel(op) }
+                    if (!finished) cancel(op)
                 }
             }
-        },
-    )
+        }
 }
 
 @Composable
