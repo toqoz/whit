@@ -46,7 +46,8 @@ class StoryActivity : ComponentActivity() {
     private val writer = HandlerThread("whit-crop").apply { start() }
     private val worker = Handler(writer.looper)
     private val encoder = Encoder()
-    private val image = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+    private var image = Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+    private var previous: Bitmap? = null
     private val generation = mutableIntStateOf(0)
     @Volatile private var connection: LocalSocket? = null
     @Volatile private var client: LocalSocket? = null
@@ -196,7 +197,17 @@ class StoryActivity : ComponentActivity() {
         PixelCopy.request(window, rect, image, { status ->
             if (closed) return@request
             try {
-                if (status == PixelCopy.SUCCESS) encoder.write(image, client!!, id, start, ms())
+                if (status == PixelCopy.SUCCESS) {
+                    val sampled = ms()
+                    // A lift often changes just the dot at the bottom of the
+                    // image. Avoid scanning a long IntArray prefix on ART.
+                    val last = previous
+                    if (last == null || !image.sameAs(last)) {
+                        encoder.write(image, client!!, id, start, sampled)
+                        previous = image
+                        image = last ?: Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
+                    }
+                }
             } catch (e: Exception) {
                 if (!closed) Log.e("WhitStory", "Frame stream failed", e)
                 main.post { finish() }
@@ -233,18 +244,13 @@ class StoryActivity : ComponentActivity() {
 // inexpensive to encode as runs. Fall back to deflate for detailed images.
 private class Encoder {
     private val pixels = IntBuffer.allocate(W*H)
-    private val prior = IntArray(W*H)
     private val packet = ByteBuffer.allocate(40+W*H*4+4096).order(ByteOrder.LITTLE_ENDIAN)
     private val raw by lazy { ByteBuffer.allocate(W*H*4).order(ByteOrder.nativeOrder()) }
-    private var first = true
 
     fun write(bitmap: Bitmap, socket: LocalSocket, id: Int, start: Double, sampled: Double) {
         pixels.clear()
         bitmap.copyPixelsToBuffer(pixels)
         val data = pixels.array()
-        if (!first && data.contentEquals(prior)) return
-        data.copyInto(prior)
-        first = false
         packet.clear()
         packet.position(40)
         packet.putInt(0x31454c52)

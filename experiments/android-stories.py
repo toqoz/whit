@@ -30,6 +30,11 @@ def report(root):
     for key in ('canvasMs','nextMs'):
         print(' ', key, percentiles(e[key] for e in paced))
     print('  event to canvas',percentiles(e['drawn']-e['sourceAt'] for e in paced))
+    lifts = [e for e in events if e['phase']==2]
+    if len(lifts) != 7 or any(frames[e['seq']]['color'] != 2 for e in lifts):
+        raise ValueError("Missing orange markers")
+    print('  lift to canvas', percentiles(e['canvasMs'] for e in lifts))
+    print('  lift sample to encode', percentiles(frames[e['seq']]['encoded']-frames[e['seq']]['sampled'] for e in lifts))
     for mode in ('continuous','burst'):
         drag = [e for e in events if e['mode']==mode]
         down, *moves, up = drag
