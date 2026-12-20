@@ -540,9 +540,8 @@ const SWIFT_RUNTIME: [&str; 5] = [
     include_str!("../../../swift/SwiftUI.swift"),
 ];
 
-/// Each Swift template and runtime file lists, in a comment on its first
-/// line, the names it reaches without a module name: the modules it
-/// qualifies names with, the runtime's types and names a macro expands to.
+/// Swift files list names they reach without a module name. Keep conditional
+/// references in the same template block as the code that uses them.
 const PLAIN: &str = "// Reached without a module name: ";
 
 fn plain_names(source: &str) -> impl Iterator<Item = &str> {
@@ -582,7 +581,7 @@ fn clashes_in(
         }
     }
     if language == Language::Swift {
-        let mut plain: Vec<_> = files
+        let mut plain: BTreeSet<_> = files
             .iter()
             .flat_map(|(_, file, contents)| plain_names(contents).map(move |n| (*file, n)))
             .collect();
@@ -596,6 +595,13 @@ fn clashes_in(
             );
         }
         for (file, name) in plain {
+            // A generated alias can hide its own target, as in
+            // `typealias QueryPosition = QueryPosition` for a pager named Query.
+            if declared.iter().any(|(_, n)| n == name) {
+                found.push(format!(
+                    "{file} refers to {name} without a module name, but Whit also declares {name}. Rename the query or action that generates {name}"
+                ));
+            }
             if let Some(orig) = types.get(name) {
                 found.push(format!(
                     "{file} refers to {name} without a module name, but {orig} takes that name. {}",
@@ -898,8 +904,7 @@ fn kotlin_file(header: &str, package: &str, body: &str) -> String {
 mod tests {
     use super::*;
 
-    /// The first-line lists must name every module a file qualifies names
-    /// with and every runtime type a template uses, and nothing else.
+    /// Check the names each rendered variant uses, including optional blocks.
     #[test]
     fn swift_files_list_what_they_reach_without_a_module() {
         let runtime: BTreeSet<String> = SWIFT_RUNTIME.iter().flat_map(|s| top_level(s)).collect();
@@ -911,9 +916,11 @@ mod tests {
             "SwiftUI",
             "os",
         ];
+        let pages = include_str!("pages.swift");
         let templates = [
             include_str!("query.swift"),
-            include_str!("pages.swift"),
+            &position_blocks(pages, false),
+            &position_blocks(pages, true),
             include_str!("action.swift"),
             include_str!("trace.swift"),
         ];
@@ -950,6 +957,38 @@ mod tests {
             let listed: BTreeSet<&str> = plain_names(source).collect();
             assert_eq!(listed, used, "{}", source.lines().next().unwrap());
         }
+    }
+
+    #[test]
+    fn swift_pagers_only_reserve_query_position_when_saving_positions() {
+        let types = BTreeMap::from([("QueryPosition".into(), "QueryPosition in app".into())]);
+        assert!(swift_pager_clashes("Feed", false, &types).is_empty());
+        let clashes = swift_pager_clashes("Feed", true, &types);
+        assert!(clashes.iter().any(|s| s.contains("QueryPosition in app")));
+    }
+
+    #[test]
+    fn swift_pagers_reject_a_self_referential_position_alias() {
+        let types = BTreeMap::new();
+        assert!(swift_pager_clashes("Query", false, &types).is_empty());
+        let clashes = swift_pager_clashes("Query", true, &types);
+        assert!(clashes.iter().any(|s| s.contains("QueryPosition")));
+    }
+
+    fn swift_pager_clashes(
+        name: &str,
+        position: bool,
+        types: &BTreeMap<String, String>,
+    ) -> Vec<String> {
+        let pager = Model {
+            name,
+            list: false,
+            paged: true,
+            position,
+        };
+        let swift = Language::Swift;
+        let files = sources("app", &[View::plain(swift)], &[pager], &[], false).unwrap();
+        clashes_in(swift, &files, types, &BTreeSet::new(), true)
     }
 
     #[test]

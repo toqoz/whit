@@ -1,4 +1,4 @@
-// Reached without a module name: Swift _Concurrency QueryDriver ObservedQuery Subscription QueryFrame QuerySession QueryWindow QueryPosition
+// Reached without a module name: Swift _Concurrency QueryDriver ObservedQuery Subscription QueryFrame QuerySession QueryWindow
 
 private final class @NAME@DriverWake: @NAME@Wake, @unchecked Swift.Sendable {
     private weak var driver: QueryDriver?
@@ -7,6 +7,7 @@ private final class @NAME@DriverWake: @NAME@Wake, @unchecked Swift.Sendable {
 }
 
 @IF_POSITION@
+// Reached without a module name: QueryPosition
 public typealias @NAME@Position = QueryPosition
 @ELSE_POSITION@
 @END_POSITION@

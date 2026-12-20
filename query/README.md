@@ -204,10 +204,13 @@ types.
 Swift still reaches a few names without a module name: the modules it
 qualifies with, the runtime types a query uses (`QueryDriver`,
 `ObservedQuery` and the like), and `TaskLocal`, which the `@TaskLocal` macro
-expands to. Each Swift template and runtime file lists them on its first
-line, and only the lists of the files a component uses count, so an app with
-only commands may name a type `Subscription`. The Swift runtime follows the
-same rules as the generated files, so the result is the same whether you
+expands to. Whit checks the names listed in the generated files and the
+runtime sources they use. A pager refers to `QueryPosition` only when it
+saves positions. In that case, naming the pager `Query` would generate
+`typealias QueryPosition = QueryPosition`, so Whit rejects that name.
+An app with only commands may name a type `Subscription`.
+
+The Swift runtime follows the same rules as the generated files, whether you
 import the WhitQuery package or compile its sources into the module of the
 bindings. In the latter case the runtime's own top-level types also share
 that module, and the compiler reports a type of yours with the same name as
