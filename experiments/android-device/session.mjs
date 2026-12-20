@@ -87,6 +87,8 @@ try {
   }
   assert.equal(pid(),result.pid);
   assert(result.remountMs.every(v=>v>0));
+  await page.click('#reset');
+  await marker(480,288,0x659fff);
   const count = await page.evaluate(()=>window.framesSeen);
   await sleep(3000);
   result.idleFrames = await page.evaluate(()=>window.framesSeen)-count;

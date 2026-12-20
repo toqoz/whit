@@ -233,7 +233,10 @@ impl Session {
                         .replace("iOS Simulator", "Android Emulator")
                         .replace("UIKit", "Jetpack Compose")
                         .replace("iOS preview", "Android preview")
-                        .replace(r#"<button type="button" id="size""#, r#"<button id="reset">Reset</button><button type="button" id="size""#)
+                        .replace(
+                            "<!-- story controls -->",
+                            r#"<button type="button" id="reset">Reset</button>"#,
+                        )
                 } else {
                     include_str!("../index.html").to_owned()
                 },
@@ -348,10 +351,9 @@ async fn run() -> io::Result<()> {
     let mut helper = None;
     let (mut pixels, mut controls): (Box<dyn Read + Send>, Box<dyn Write + Send>);
     if android {
-        let port: u16 = args.next().unwrap().to_str().unwrap().parse().unwrap();
+        let path = args.next().expect("ADB socket");
         let token = env::var("WHIT_SOCKET_TOKEN").expect("ADB session");
-        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
-        stream.set_nodelay(true)?;
+        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
         writeln!(stream, "{token}")?;
         pixels = Box::new(stream.try_clone()?);
         controls = Box::new(stream);
@@ -415,7 +417,7 @@ async fn run() -> io::Result<()> {
         input,
         history,
         android,
-        baseline: env::var("WHIT_BASELINE").as_deref() == Ok("1"),
+        baseline: !android && env::var("WHIT_BASELINE").as_deref() == Ok("1"),
     });
     loop {
         let (socket, _) = server.accept().await?;

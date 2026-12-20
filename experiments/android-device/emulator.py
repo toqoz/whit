@@ -87,7 +87,7 @@ def wait_for_boot(emulator, serial, name):
         raise TimeoutError('Emulator failed to boot. See emulator.log')
     for command in ('input keyevent KEYCODE_WAKEUP', 'wm dismiss-keyguard',
                     'settings put system screen_off_timeout 1800000',
-                    'wm user-rotation lock 0', 'wm size 1080x2400', 'wm density 480'):
+                    'wm user-rotation lock 0', 'wm size 1008x1104', 'wm density 480'):
         adb(*target, *command.split(), timeout=30)
 
 
@@ -119,11 +119,18 @@ def main(out, command):
         avd = avds/(name+'.avd')
         manager_env = dict(os.environ, ANDROID_USER_HOME=str(home), ANDROID_SDK_HOME=tmp,
                            ANDROID_AVD_HOME=str(avds), ANDROID_EMULATOR_HOME=str(home))
-        sp.run([manager, 'create', 'avd', '-n', name, '-k', f'system-images;android-35;google_apis;{abi}',
+        sp.run([manager, 'create', 'avd', '-n', name, '-k', f'system-images;android-35;default;{abi}',
                 '-d', 'pixel_6', '-p', avd], input='no\n', text=True, check=True,
                env=manager_env, timeout=120)
         if not (avd/'config.ini').is_file():
             raise RuntimeError('Missing AVD configuration')
+        # Shrink the virtual display itself, keeping the pad at 960 x 576.
+        config = avd/'config.ini'
+        geometry = {'hw.lcd.width':'1008', 'hw.lcd.height':'1104', 'hw.lcd.density':'480',
+                    'skin.name':'1008x1104', 'skin.path':'1008x1104'}
+        lines = [line for line in config.read_text().splitlines() if line.partition('=')[0].strip() not in geometry]
+        lines.extend(f'{key}={value}' for key,value in geometry.items())
+        config.write_text('\n'.join(lines)+'\n')
         (avds/(name+'.ini')).write_text(f'path={avd}\ntarget=android-35\n')
         if stopping:
             raise SystemExit(128+stopping)

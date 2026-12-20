@@ -22,21 +22,21 @@ def guest(name):
     return adb('exec-out', 'run-as', PKG, 'cat', 'files/' + name).decode().strip()
 
 
-def verify():
-    trace = json.loads((OUT/'browser.json').read_text())
-    data = guest('contacts.csv')
+def verify(out, offset, generation):
+    trace = json.loads((out/'browser.json').read_text())
+    data = '\n'.join(guest('contacts.csv').splitlines()[offset:])
     contacts = list(csv.reader(data.splitlines()))
-    (OUT/'browser-contacts.csv').write_text(data+'\n')
+    (out/'browser-contacts.csv').write_text(data+'\n')
     events = trace['inputs']
     assert len(contacts) == len(events), (len(contacts), len(events))
-    for (serial, phase, x, y, _, generation), event in zip(contacts, events):
+    for (serial, phase, x, y, _, index), event in zip(contacts, events):
         assert int(serial) == event['id'] and phase == 'BME'[event['phase']], (serial, phase, event)
-        assert generation == '0'
+        assert int(index) == generation
         assert abs(float(x)-event['x']) * 960 < 1.1 and abs(float(y)-event['y']) * 576 < 1.1, (x, y, event)
     print('Matched', len(events), 'browser contacts with Compose', flush=True)
 
 
-def idle():
+def idle(out):
     def sample():
         # Linux CI. Sum the owned emulator process group only.
         ticks = pages = 0
@@ -55,13 +55,13 @@ def idle():
     assert rss > 0 and used >= cpu
     report = dict(seconds=end-start, cpuPct=100*(used-cpu)/(end-start), rssMiB=rss)
     print('Idle', report, flush=True)
-    (OUT/'idle.json').write_text(json.dumps(report, indent=2)+'\n')
+    (out/'idle.json').write_text(json.dumps(report, indent=2)+'\n')
 
 
 def main(tmp):
     token = secrets.token_hex(16)
     adb('install', '-t', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
-    port = bridge = None
+    forward = bridge = None
     try:
         adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token, timeout=60)
         for _ in range(80):
@@ -73,8 +73,10 @@ def main(tmp):
             raise RuntimeError('No 960x576 Compose view: ' + bounds)
         print('Compose bounds', bounds, flush=True)
         (OUT/'bounds').write_text(bounds+'\n')
-        port = int(adb('forward', 'tcp:0', 'localabstract:whit_'+token))
-        bridge = sp.Popen([tmp/'target/release/whit-ios-probe', '--android', str(port)],
+        socket = tmp/'pad.sock'
+        adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:whit_'+token)
+        forward = 'localfilesystem:'+str(socket)
+        bridge = sp.Popen([tmp/'target/release/whit-ios-probe', '--android', socket],
                           env=dict(os.environ, WHIT_SOCKET_TOKEN=token), stdout=sp.PIPE, text=True)
         url = bridge.stdout.readline().strip()
         if not url.startswith('http://127.0.0.1:'):
@@ -82,14 +84,22 @@ def main(tmp):
         (tmp/'url').write_text(url)
         if os.environ.get('TEST_BROWSER') == '1':
             sp.run(['node', '../ios-device/browser-test.mjs', tmp, OUT], timeout=180, check=True)
-            verify()
+            verify(OUT, 0, 0)
             sp.run(['node', 'session.mjs', tmp, OUT], timeout=120, check=True)
             rows = list(csv.reader(guest('contacts.csv').splitlines()))
             assert [row[1] + row[5] for row in rows[-30:]] == [
                 phase+str(i) for i in range(1, 11) for phase in 'BME']
             if sys.platform == 'linux':
-                idle()
+                idle(OUT)
             (OUT/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))
+            warm = OUT/'warm'
+            warm.mkdir()
+            time.sleep(30)
+            if sys.platform == 'linux':
+                idle(warm)
+            (warm/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))
+            sp.run(['node', '../ios-device/browser-test.mjs', tmp, warm], timeout=180, check=True)
+            verify(warm, len(rows), 11)
         else:
             print(url, flush=True)
             sys.exit(bridge.wait())
@@ -101,8 +111,8 @@ def main(tmp):
         if bridge is not None:
             bridge.terminate()
             bridge.wait(timeout=4)
-        if port is not None:
-            adb('forward', '--remove', 'tcp:'+str(port))
+        if forward is not None:
+            adb('forward', '--remove', forward)
         (OUT/'contacts.csv').write_text(guest('contacts.csv')+'\n')
 
 

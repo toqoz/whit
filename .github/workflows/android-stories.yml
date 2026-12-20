@@ -28,7 +28,7 @@ jobs:
       - name: Install Android 15 and grant the runner access to KVM
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          "$sdk/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;google_apis;x86_64" > /dev/null
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;default;x86_64" > /dev/null
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
       - name: Drive the Compose pad from Chrome
