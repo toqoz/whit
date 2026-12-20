@@ -9,11 +9,16 @@ input coordinates and frame counter are local.
 
 Use an Apple silicon Mac with Xcode selected, an iOS 26 or 27 iPhone 17 runtime,
 Python 3 and stable Rust. Close Simulator and Device Hub before running the
-command from the repository root. The interactive path uses no npm packages.
+command from the repository root. The interactive path uses no npm packages. Use a recent Chromium browser.
 
 ```sh
 BACKEND=browser bash experiments/ios-device/run.sh
 ```
+
+The default `WHIT_MODE=fast` uses the composited display, with screen
+notifications and a WebSocket. For the component-only experiment, run
+`WHIT_MODE=view BACKEND=browser bash experiments/ios-device/run.sh`.
+The [latency comparison](ios-latency.md) covers the limitations of this path.
 
 Open the printed loopback URL in one browser tab. First launch on a new
 simulator can take several minutes. The toolbar button switches the
@@ -30,20 +35,25 @@ interfaces, isolated from the fixture and the normal app build.
 
 1. [LivePad.h](ios-device/LivePad.h) reports its 320 × 192 pt bounds in screen
    pixels after layout. The surrounding view is magenta to expose crop leaks.
-2. [Live.h](ios-device/Live.h) reads only the indicated rows and columns from
-   the display surface, converts BGRA to RGBA and sends changed crops to a
-   worker for lossless deflate compression. One frame at a time may be in
-   flight. Input continues to arrive while the frame is written.
-3. The [Rust bridge](ios-device/bridge/main.rs) serves the latest 960 × 576
-   crop over loopback HTTP. It rejects unexpected dimensions. The browser
-   waits for a newer sequence number and decompresses the payload through
-   HTTP content decoding.
-4. [app.js](ios-device/app.js) captures a single pointer and normalizes its
-   coordinates against the displayed rectangle. The native host maps those
-   fractions into the full screen, clamps to the last pixel of the pad, then
-   sends a continuous contact through the [iOS host](ios-device/Host.m).
-   Browser cancellation or lost capture sends a release. There is no synthetic
-   UIKit cancellation. A later press clears a stale contact after a lost tab.
+2. The [host](ios-device/Live.h) samples the indicated display rows and
+   columns on frame notifications with a short polling fallback. In view
+   mode it instead reads the pad's shared RGBA bitmap. A generation counter
+   rejects partial copies. A worker encodes each changed crop independently
+   while the host continues to process input.
+3. The [Rust bridge](ios-device/bridge/main.rs) checks the crop dimensions,
+   origin and session URL. It retains only the latest 960 × 576 crop. One
+   binary WebSocket frame can be outstanding. When the browser acknowledges
+   the canvas write, the bridge sends the newest available frame. A slow
+   browser can skip intermediate frames without waiting for a keyframe.
+4. [app.js](ios-device/app.js) reconstructs repeated pixels directly into a
+   reusable image. More complex frames use deflate. The page writes to canvas
+   on receipt, without scheduling an extra animation frame.
+5. The page captures a single pointer and normalizes its coordinates against
+   the displayed rectangle. The native host maps those fractions into the
+   screen, clamps to the last pixel of the pad and sends a continuous contact
+   through the [iOS host](ios-device/Host.m). Browser cancellation or lost
+   capture sends a release. A closed WebSocket also releases a held contact.
+   These are ordinary lifts, not synthetic UIKit cancellations.
 
 ## Reproduce the measurements
 
@@ -58,17 +68,18 @@ BACKEND=browser TEST_BROWSER=1 bash experiments/ios-device/run.sh /tmp/whit-stor
 For each of 16 individual moves at each scale, it waits for the green marker
 at the expected coordinates. It records the first matching canvas write and
 the next animation frame callback on the same browser clock. The primary
-duration ends when `putImageData` returns. It includes the HTTP round trip,
+duration ends when `putImageData` returns. It includes the loopback round trip,
 simulator, capture and browser work. It does not measure physical display
 latency. The extra callback duration includes pixel verification.
 
-A separate 30-move drag proceeds without waiting for visual feedback. The
+There are also two open-loop drags. One waits 35 ms after each of 30
+Playwright replies. The other schedules 60 moves across one second. The
 test also covers dragging beyond two edges and losing pointer capture.
 [The verifier](ios-device/check-browser.py) checks actual UIKit phases and
 coordinates independently. See `browser.json`, `touches.csv`, `geometry.txt`
-and the screenshots in the output directory.
+`guest.csv`, `summary.json` and the screenshots in the output directory.
 
-## Results on 20 December 2026
+## Original HTTP measurements on 20 December 2026
 
 [Chrome 159 on GitHub-hosted Apple silicon](https://github.com/toqoz/whit/actions/runs/50629916146)
 passed both configurations at [cc243bf](https://github.com/toqoz/whit/commit/cc243bfca6ba9e0d8769e4411d44e5e13b8cae39).
@@ -89,8 +100,7 @@ used 2,211,840 bytes per crop and measured 136.6 ms and 135.2 ms to canvas at
 the median. Compression removed about 99% of the payload for this flat-color
 component. The measurements come from separate machines and include the cost
 of competing with the simulator and test driver. They do not establish a
-latency improvement. A new run on a developer Mac should time each stage,
-especially app presentation, surface availability, transfer and browser scheduling.
+latency improvement. See the [follow-up](ios-latency.md) for the instrumented comparison.
 Only the automated test reads pixels back from the canvas.
 
 ## Boundaries
