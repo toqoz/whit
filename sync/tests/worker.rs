@@ -332,3 +332,53 @@ fn commits_start_pushes_from_the_first_write() {
         .unwrap();
     assert_eq!(left, 0);
 }
+
+#[test]
+fn explicit_refresh_probes_the_outage_without_retrying_an_unrelated_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("test.db"), Config::default(), &[SCHEMA]).unwrap();
+    db.write(|tx| NOTES.schedule(tx, "delayed".into(), "user"))
+        .unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = Sink(sent.clone());
+    let now = Instant::now();
+    let engine = Engine::new(Options {
+        clock: Arc::new(move || now),
+        ..Options::default()
+    });
+    let (give, take) = mpsc::channel::<Arc<Worker>>();
+    let (pulled, result) = mpsc::channel();
+    let mut first = true;
+    let worker = Arc::new(
+        engine
+            .spawn(handler(move |step| {
+                let Step::Push(batch) = step else {
+                    pulled.send(()).unwrap();
+                    return Ok(());
+                };
+                if std::mem::take(&mut first) {
+                    // Both the manual request and a new edit arrive before the
+                    // current push reports its delivery and outage failures.
+                    let mut pending = NOTES.deliveries(&db, &sink, batch);
+                    let delivery = pending.next().unwrap().unwrap();
+                    assert_eq!(
+                        take.recv_timeout(LONG).unwrap().refresh_and_wait(),
+                        whit_sync::RefreshOutcome::Deferred
+                    );
+                    db.write(|tx| NOTES.schedule(tx, "fresh".into(), "user"))
+                        .unwrap();
+                    delivery.settle(false).unwrap();
+                    return Err(Failure::Outage);
+                }
+                let mut pending = NOTES.deliveries(&db, &sink, batch);
+                while let Some(delivery) = pending.next().unwrap() {
+                    delivery.settle(true).unwrap();
+                }
+                Ok(())
+            }))
+            .unwrap(),
+    );
+    give.send(worker.clone()).unwrap();
+    result.recv_timeout(LONG).unwrap();
+    assert_eq!(*sent.lock().unwrap(), ["fresh"]);
+}
