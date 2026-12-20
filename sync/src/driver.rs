@@ -500,10 +500,10 @@ impl Driver {
         if !pending {
             return Next::Idle;
         }
-        if !self.refresh {
-            if let Some(until) = self.outage.until.and_then(|u| u.until(now)) {
-                return Next::WaitUntil(until);
-            }
+        if !self.refresh
+            && let Some(until) = self.outage.until.and_then(|u| u.until(now))
+        {
+            return Next::WaitUntil(until);
         }
         let kind = if self.refresh || self.sync || self.sync_retry.alarm.is_due(now) {
             JobKind::Sync
