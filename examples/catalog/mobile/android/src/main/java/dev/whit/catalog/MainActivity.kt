@@ -25,6 +25,7 @@ import uniffi.whit_catalog.*
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        installLogBox(intent, fresh = savedInstanceState == null)
         setContent {
             MaterialTheme {
                 var catalog by remember { mutableStateOf<Catalog?>(null) }
@@ -41,8 +42,11 @@ class MainActivity : ComponentActivity() {
                 }
                 val file = remember { AtomicFile(File(cacheDir, "demo-directory-v1")) }
                 val resume = intent.getBooleanExtra("restore", false)
-                RestorationHost(if (resume) "catalog-demo" else "catalog-transient") {
-                    DirectoryScreen(catalog, file, resume)
+                Box(Modifier.fillMaxSize()) {
+                    RestorationHost(if (resume) "catalog-demo" else "catalog-transient") {
+                        DirectoryScreen(catalog, file, resume)
+                    }
+                    CatalogLogBox()
                 }
             }
         }

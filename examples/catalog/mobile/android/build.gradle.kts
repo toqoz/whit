@@ -18,6 +18,7 @@ android {
         versionName = "1.0"
     }
     buildFeatures { compose = true }
+    sourceSets.getByName("debug").java.srcDir("../../../../tracing/android/src")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -29,6 +30,7 @@ kotlin {
     sourceSets.named("main") { kotlin.srcDir("../../../../restore/kotlin/src/main/kotlin") }
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":core"))
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))
     implementation("androidx.activity:activity-compose:1.10.1")

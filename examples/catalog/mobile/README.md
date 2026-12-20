@@ -4,6 +4,21 @@ The two app targets use the same Rust session with 10,000 in-memory records. The
 
 On a subsequent launch the apps can display up to 40 cached IDs from the initial public fixture while the session opens. Labels are reconstructed from the IDs. Search strings and edited names stay out of this cache. The sample uses a single demo account. Applications with multiple accounts must scope the cache and the model to their session.
 
+## Debug LogBox
+
+The Debug apps install a [local panic reporter](../../../tracing/native.md#local-panic-details).
+Use a fresh launch to trigger a caught Rust panic. Tap the banner, expand
+the backtrace, copy the report or clear it and keep using Catalog.
+
+| Platform | Trigger the demo | Keep only the system log |
+| --- | --- | --- |
+| [Android](../../../tracing/android/) | `adb shell am start -S -n dev.whit.catalog/.MainActivity --ez logbox true` | Append `--ez logboxOff true` |
+| [iOS](../../../tracing/swift/) | Add the Xcode launch argument `-whit-logbox-demo` | Add `-whit-logbox-off` |
+
+The Release sample skips the hook and compiles out the UI and history.
+Apps that use the reporter in Release can [decode saved logs](../../../cli/README.md#symbolize-a-panic)
+on another machine.
+
 ## Build
 
 Run these commands in this directory. Both IDEs run [Whit Build](../../../cli)

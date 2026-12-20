@@ -3,7 +3,8 @@
 Follow an action from Swift or Kotlin into Rust. See when a read was
 scheduled, how long the database took and whether the result was applied.
 
-[Native setup](native.md) · [Panic reports](native.md#local-panic-details) · [HTTP and local previews](inspection.md) ·
+[Native setup](native.md) · [Panic reports](native.md#local-panic-details) ·
+[Debug LogBox](native.md#debug-logbox) · [HTTP and local previews](inspection.md) ·
 [OpenTelemetry](../examples/otlp) · [Design](design.md)
 
 Enable instrumentation on the Rust components you use.

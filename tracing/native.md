@@ -219,10 +219,31 @@ unwinding. A separate bounded worker resolves symbols and emits a
 quality depends on the platform and build. A full queue or immediate
 process exit can lose reports.
 
+On Android, Linux and Apple platforms the worker looks up each loaded
+image. When available it includes the ELF Build ID or Mach-O UUID, CPU
+architecture and unslid call-site address in a `[whit:v1 …]` marker. This
+lets [`whit symbolize`](../cli/README.md#symbolize-a-panic) recover locations
+even after Android strips the shipped library. Keep the markers intact
+and archive symbols on the build machine. The log carries no symbol files.
+Swift's `WhitSystemLog` marks the whole line private. If OSLog shows
+`<private>`, obtain the original frames from your developer sink or copy
+them from the Debug LogBox. A dSYM cannot restore a redacted address.
+
 A previous hook and UniFFI can each expose the original message independently.
 When opting out, check the previous hook before chaining it. To suppress
 unexpected messages in foreign exceptions too, see the
 [optional UniFFI adapter](../uniffi/redacted).
+
+## Debug LogBox
+
+Forward the same reporter lines to the [SwiftUI](swift/) or [Compose](android/)
+overlay to inspect a caught panic without leaving the app. The newest report
+appears in a banner. Tap to inspect its location and stack, copy a report,
+or clear the in-memory history. A box accepts explicit app warnings and errors
+and ignores ordinary trace lines. Keep one box per reporter and forward the
+lines in order. The [Catalog demo](../examples/catalog/mobile/#debug-logbox)
+shows how to turn off the overlay independently of the system log. Release
+clients omit the overlay. A terminating process can exit before the UI updates.
 
 ## Keep the same diagnostics in development
 

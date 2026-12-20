@@ -63,7 +63,9 @@ Whit requests line tables when the release profile disables debug info.
 Keep symbols private. They can reveal internal functions and paths.
 On another machine, copy the matching files and the log from the
 [panic reporter](../tracing/native.md#local-panic-details). No source checkout,
-network service or platform SDK is needed to decode them.
+network service or platform SDK is needed to decode them. Use a log with
+readable `[whit:v1 …]` markers. Apple's private OSLog output may replace
+entire lines with `<private>`.
 
 ```sh
 whit symbolize --symbols ./symbols < crash.log
