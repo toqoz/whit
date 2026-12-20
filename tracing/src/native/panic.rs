@@ -13,7 +13,8 @@ pub struct PanicOptions {
     pub location: bool,
     /// String payloads may contain application data.
     pub message: bool,
-    /// Capture even with RUST_BACKTRACE=0. Frames can include image IDs,
+    /// Capture even with RUST_BACKTRACE=0. Frames include image IDs and
+    /// call-site addresses when available. Debug builds may also resolve
     /// function names and source basenames independently of location.
     pub backtrace: bool,
 }
@@ -86,7 +87,7 @@ impl PanicReporter {
         queue.try_send(Report {
             location,
             message,
-            backtrace: self.options.backtrace.then(stack::capture),
+            backtrace: self.options.backtrace.then(whit_stack_capture::capture),
         });
     }
 }

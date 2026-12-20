@@ -9,6 +9,7 @@ publish = false
 
 [dependencies]
 backtrace = "0.3.77"
+whit-stack-capture = { path = "stack-capture" }
 whit-uniffi = { path = "../uniffi" }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.22", default-features = false, features = ["fmt"] }

@@ -150,7 +150,7 @@ impl Project {
             if keep_symbols {
                 cargo.arg("-Cstrip=none");
             }
-            if args.release && slice.elf() {
+            if slice.elf() && (args.release || args.platform == Platform::Android) {
                 cargo.arg("-Clink-arg=-Wl,--build-id=sha1");
             }
             if args.platform == Platform::Android {

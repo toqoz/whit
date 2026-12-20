@@ -1196,6 +1196,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-stack-capture"
+version = "0.1.0"
+dependencies = [
+ "backtrace",
+]
+
+[[package]]
 name = "whit-sync"
 version = "0.1.0"
 dependencies = [
@@ -1221,6 +1228,7 @@ dependencies = [
  "whit-query",
  "whit-query-uniffi",
  "whit-sqlite",
+ "whit-stack-capture",
  "whit-uniffi",
 ]
 

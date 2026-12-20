@@ -7,7 +7,7 @@ use std::io::{self, BufRead, Write};
 use std::path::PathBuf;
 
 #[derive(clap::Args)]
-#[group(required = true, multiple = false)]
+#[command(group(clap::ArgGroup::new("source").required(true).args(["symbols", "auto"])))]
 pub(crate) struct Options {
     /// Search a file, dSYM, or directory tree. Repeat for additional locations.
     #[arg(long, value_name = "PATH")]
@@ -15,6 +15,9 @@ pub(crate) struct Options {
     /// Search ./symbols, local Whit release outputs and ~/.whit/symbols.
     #[arg(long)]
     auto: bool,
+    /// Require all frames, including external libraries, and no scan warnings.
+    #[arg(long)]
+    strict: bool,
 }
 
 fn automatic() -> Result<Vec<PathBuf>> {
@@ -63,18 +66,40 @@ pub(crate) fn run(opts: Options) -> Result<()> {
     if let Err(reason) = images.check() {
         eprintln!("whit: {reason}");
     }
-    translate(&mut images, io::stdin().lock(), io::stdout().lock())?;
+    translate(
+        &mut images,
+        io::stdin().lock(),
+        io::stdout().lock(),
+        opts.strict,
+    )?;
+    ensure!(
+        !opts.strict || images.warnings() == 0,
+        "symbol scan warnings: {}",
+        images.warnings()
+    );
     ensure!(!failed, "one or more symbol sources could not be read");
     Ok(())
 }
 
-fn parse(frame: &str) -> Result<(String, u64)> {
-    let token = frame
-        .strip_prefix("[whit:v1 ")
-        .context("missing image ID or unsupported frame version")?
-        .split_once(']')
-        .context("truncated frame")?
-        .0;
+#[derive(Debug, PartialEq)]
+enum Role {
+    Component,
+    External,
+    Legacy,
+}
+
+fn parse(frame: &str) -> Result<(Role, String, u64)> {
+    let (role, token) = if let Some(token) = frame.strip_prefix("[whit:v2 component ") {
+        (Role::Component, token)
+    } else if let Some(token) = frame.strip_prefix("[whit:v2 external ") {
+        (Role::External, token)
+    } else if let Some(token) = frame.strip_prefix("[whit:v1 ") {
+        // Old reports do not identify which image owns the reporter.
+        (Role::Legacy, token)
+    } else {
+        anyhow::bail!("missing image ID or unsupported frame version")
+    };
+    let token = token.split_once(']').context("truncated frame")?.0;
     let mut fields = token.split_ascii_whitespace();
     let (Some(format), Some(id), Some(arch), Some(pc), None) = (
         fields.next(),
@@ -105,6 +130,7 @@ fn parse(frame: &str) -> Result<(String, u64)> {
     );
     let address = u64::from_str_radix(value, 16).context("invalid PC")?;
     Ok((
+        role,
         format!("{format} {} {arch}", id.to_ascii_lowercase()),
         address,
     ))
@@ -125,8 +151,15 @@ fn frame(line: &str) -> Option<Result<&str>> {
     )
 }
 
-fn translate(images: &mut Images, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
+fn translate(
+    images: &mut Images,
+    mut input: impl BufRead,
+    mut output: impl Write,
+    strict: bool,
+) -> Result<()> {
     let (mut total, mut missed) = (0_u64, 0_u64);
+    let (mut components, mut recovered) = (0_u64, 0_u64);
+    let (mut external, mut missing_external) = (0_u64, 0_u64);
     let mut bytes = Vec::new();
     loop {
         bytes.clear();
@@ -140,10 +173,36 @@ fn translate(images: &mut Images, mut input: impl BufRead, mut output: impl Writ
         };
         total += 1;
         let line = line.trim_end_matches(['\r', '\n']);
-        match text
-            .and_then(parse)
-            .and_then(|(id, pc)| images.resolve(&id, pc))
-        {
+        let result = text.and_then(|text| {
+            // Only a positively identified external image may lack symbols.
+            // Malformed records, conflicting candidates and stale component
+            // IDs are errors even if some other frames could be resolved.
+            if text.starts_with("[whit:v2 external <unavailable>]") {
+                external += 1;
+                missing_external += 1;
+                anyhow::bail!("external image ID unavailable");
+            }
+            let (role, id, pc) = parse(text)?;
+            match role {
+                Role::Component => components += 1,
+                Role::External => {
+                    external += 1;
+                    if !images.contains(&id) {
+                        missing_external += 1;
+                    }
+                }
+                Role::Legacy => {}
+            }
+            let source = images.resolve(&id, pc)?;
+            if role == Role::Component && source.is_some() {
+                recovered += 1;
+            }
+            if role == Role::External && source.is_none() {
+                missing_external += 1;
+            }
+            source.with_context(|| format!("no source for {id} at {pc:#x}"))
+        });
+        match result {
             Ok(source) => writeln!(output, "{line} => {source}")?,
             Err(reason) => {
                 missed += 1;
@@ -153,7 +212,20 @@ fn translate(images: &mut Images, mut input: impl BufRead, mut output: impl Writ
         }
     }
     ensure!(total > 0, "no Whit backtrace frames on stdin");
-    ensure!(missed == 0, "{missed} of {total} frames unresolved");
+    eprintln!("whit: {} of {total} frames resolved", total - missed);
+    if components + external > 0 {
+        eprintln!(
+            "whit: component {recovered}/{components} resolved, {missing_external} external frames without symbols"
+        );
+    }
+    ensure!(
+        missed == 0 || (!strict && missed == missing_external && components > 0),
+        "{missed} of {total} frames unresolved"
+    );
+    ensure!(
+        external == 0 || components > 0,
+        "no component frames in input"
+    );
     Ok(())
 }
 
@@ -169,6 +241,8 @@ mod tests {
         };
         assert!(parse(&[]).is_err());
         assert!(parse(&["--auto", "--symbols", "dir"]).is_err());
+        assert!(parse(&["--strict"]).is_err());
+        assert!(parse(&["--auto", "--strict"]).is_ok());
         assert!(parse(&["--auto"]).is_ok());
         assert!(parse(&["--symbols", "dir", "--symbols", "other"]).is_ok());
     }
@@ -179,11 +253,21 @@ mod tests {
             "10-31 13:17 E Whit: rust.backtrace 7: [whit:v1 elf AB12 x86_64 0x30f39] <unknown>";
         assert_eq!(
             parse(frame(line).unwrap().unwrap()).unwrap(),
-            ("elf ab12 x86_64".into(), 0x30f39)
+            (Role::Legacy, "elf ab12 x86_64".into(), 0x30f39)
         );
         assert!(frame(&format!("rust.panic message={line}")).is_none());
         assert!(frame("E Whit: rust.backtrace 8:").unwrap().is_err());
         assert!(frame("rust.backtrace bad: …").unwrap().is_err());
+        assert_eq!(
+            parse("[whit:v2 component macho 0123456789abcdef0123456789abcdef aarch64 0x10] foo")
+                .unwrap()
+                .0,
+            Role::Component
+        );
+        assert_eq!(
+            parse("[whit:v2 external elf aa x86_64 0x30f39]").unwrap().0,
+            Role::External
+        );
         for bad in [
             "<unknown>",
             "[whit:v2 elf ab x86_64 0x1]",
@@ -202,7 +286,7 @@ mod tests {
     fn missing_metadata_is_visible_and_not_guessed() {
         let source = b"raw \xff\nrust.backtrace 0: <unknown>\nrust.backtrace 1: [whit:v1 elf ab arm 0x12] foo\n";
         let mut out = Vec::new();
-        let err = translate(&mut Images::default(), &source[..], &mut out).unwrap_err();
+        let err = translate(&mut Images::default(), &source[..], &mut out, false).unwrap_err();
         assert!(err.to_string().contains("2 of 2 frames unresolved"));
         assert!(out.starts_with(b"raw \xff\n"));
         let text = String::from_utf8_lossy(&out);

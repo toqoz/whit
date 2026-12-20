@@ -970,6 +970,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-stack-capture"
+version = "0.1.0"
+dependencies = [
+ "backtrace",
+]
+
+[[package]]
 name = "whit-tracing"
 version = "0.1.0"
 dependencies = [
@@ -977,6 +984,7 @@ dependencies = [
  "findshlibs",
  "tracing",
  "tracing-subscriber",
+ "whit-stack-capture",
  "whit-uniffi",
 ]
 

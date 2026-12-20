@@ -1,7 +1,7 @@
 //! Identify the actual object slice. A filename, app version or Git ref
 //! never establishes that a file came from the build in the log.
 use addr2line::Context;
-use anyhow::{Context as _, Result, bail, ensure};
+use anyhow::{Context as _, Result, ensure};
 use gimli::{Dwarf, EndianRcSlice, RunTimeEndian};
 use object::read::macho::{FatArch, MachOFatFile32, MachOFatFile64};
 use object::{Architecture, FileKind, Object, ObjectSection, ObjectSymbol, SymbolKind};
@@ -62,90 +62,145 @@ fn slices(bytes: &[u8]) -> Result<Vec<&[u8]>> {
     }
 }
 
-fn load(path: &Path, wanted: &str) -> Result<Lines> {
-    let bytes = fs::read(path)?;
-    for data in slices(&bytes)? {
+// Validate the whole file before indexing any of its slices. A bad fat
+// binary must not leave entries behind when the scanner skips it.
+fn candidates(bytes: &[u8]) -> Result<Vec<(String, &[u8])>> {
+    let mut candidates = Vec::new();
+    let images = slices(bytes)?;
+    ensure!(!images.is_empty(), "empty universal binary");
+    for data in images {
         let obj = object::File::parse(data)?;
-        // Verify again against the bytes from which we read DWARF. A build
-        // might have replaced the output since the directory was indexed.
-        if key(&obj)?.as_deref() != Some(wanted) {
-            continue;
+        if let Some(id) = key(&obj)?
+            && let Some(lines) = obj.section_by_name(".debug_line")
+        {
+            ensure!(!lines.data()?.is_empty(), "empty DWARF line table");
+            candidates.push((id, data));
         }
-        let endian = if obj.is_little_endian() {
-            RunTimeEndian::Little
-        } else {
-            RunTimeEndian::Big
-        };
-        let dwarf = Dwarf::load(|id| -> Result<_> {
-            let bytes = obj
-                .section_by_name(id.name())
-                .map(|s| s.uncompressed_data())
-                .transpose()?
-                .unwrap_or_default();
-            Ok(EndianRcSlice::new(bytes.into(), endian))
-        })?;
-        let functions = obj
-            .symbols()
-            .filter(|s| s.kind() == SymbolKind::Text && s.is_definition() && s.size() != 0)
-            .filter_map(|s| {
-                let name = s.name().ok().filter(|s| !s.is_empty())?;
-                Some((s.address(), (s.size(), name.to_owned())))
-            })
-            .collect();
-        return Ok(Lines {
-            dwarf: Context::from_dwarf(dwarf)?,
-            functions,
-        });
     }
-    bail!("symbol file changed after indexing: {}", path.display())
+    Ok(candidates)
+}
+
+// Recheck the ID and architecture on the bytes used to read DWARF. A build
+// may have replaced an indexed file, or packed it into a universal binary.
+fn selected<'a>(bytes: &'a [u8], wanted: &str) -> Result<&'a [u8]> {
+    let mut matches = candidates(bytes)?
+        .into_iter()
+        .filter_map(|(id, data)| (id == wanted).then_some(data));
+    let first = matches
+        .next()
+        .context("symbol file changed after indexing")?;
+    ensure!(
+        matches.all(|data| data == first),
+        "ambiguous symbols for {wanted}"
+    );
+    Ok(first)
+}
+
+fn load(data: &[u8]) -> Result<Lines> {
+    let obj = object::File::parse(data)?;
+    let endian = if obj.is_little_endian() {
+        RunTimeEndian::Little
+    } else {
+        RunTimeEndian::Big
+    };
+    let dwarf = Dwarf::load(|id| -> Result<_> {
+        let bytes = obj
+            .section_by_name(id.name())
+            .map(|s| s.uncompressed_data())
+            .transpose()?
+            .unwrap_or_default();
+        Ok(EndianRcSlice::new(bytes.into(), endian))
+    })?;
+    let functions = obj
+        .symbols()
+        .filter(|s| s.kind() == SymbolKind::Text && s.is_definition() && s.size() != 0)
+        .filter_map(|s| {
+            let name = s.name().ok().filter(|s| !s.is_empty())?;
+            Some((s.address(), (s.size(), name.to_owned())))
+        })
+        .collect();
+    Ok(Lines {
+        dwarf: Context::from_dwarf(dwarf)?,
+        functions,
+    })
 }
 
 #[derive(Default)]
 pub(super) struct Images {
     paths: BTreeMap<String, BTreeSet<PathBuf>>,
     loaded: BTreeMap<String, Lines>,
+    warnings: usize,
 }
 
 impl Images {
+    pub(super) fn warnings(&self) -> usize {
+        self.warnings
+    }
+
+    pub(super) fn contains(&self, id: &str) -> bool {
+        self.paths.contains_key(id)
+    }
+
+    fn warn(&mut self, path: &Path, err: impl std::fmt::Display) {
+        self.warnings += 1;
+        eprintln!("whit: warning: skipping {}: {err:#}", path.display());
+    }
+
     pub(super) fn scan(&mut self, root: &Path) -> Result<()> {
         let root = root.canonicalize()?;
-        let mut pending = vec![root];
+        let mut pending = Vec::new();
+        self.visit(&root, true, &mut pending)?;
         while let Some(path) = pending.pop() {
-            let meta = path.symlink_metadata()?;
-            if meta.is_dir() {
-                for child in fs::read_dir(path)? {
-                    pending.push(child?.path());
+            if let Err(err) = self.visit(&path, false, &mut pending) {
+                self.warn(&path, err);
+            }
+        }
+        Ok(())
+    }
+
+    fn visit(&mut self, path: &Path, root: bool, pending: &mut Vec<PathBuf>) -> Result<()> {
+        let meta = path.symlink_metadata()?;
+        if meta.is_dir() {
+            for child in fs::read_dir(path)? {
+                match child {
+                    Ok(child) => pending.push(child.path()),
+                    Err(err) => self.warn(path, err),
                 }
-                continue;
             }
-            if !meta.is_file() || meta.len() < 16 {
-                continue;
-            }
-            let mut header = [0; 16];
-            let mut file = File::open(&path)?;
-            file.read_exact(&mut header)?;
-            if !matches!(
+            return Ok(());
+        }
+        if !meta.is_file() {
+            ensure!(!root, "expected a regular file or directory");
+            return Ok(());
+        }
+
+        // Ignore unrelated files (e.g. Info.plist), but surface truncated
+        // binaries even if they are too short for object::FileKind.
+        let mut file = File::open(path)?;
+        let mut header = [0; 16];
+        let len = meta.len().min(16) as usize;
+        file.read_exact(&mut header[..len])?;
+        let binary = header.starts_with(b"\x7fELF")
+            || matches!(
                 FileKind::parse(&header[..]),
-                Ok(FileKind::Elf32
-                    | FileKind::Elf64
-                    | FileKind::MachO32
+                Ok(FileKind::MachO32
                     | FileKind::MachO64
                     | FileKind::MachOFat32
                     | FileKind::MachOFat64)
-            ) {
-                continue;
-            }
-            let mut bytes = header.to_vec();
-            file.read_to_end(&mut bytes)?;
-            for slice in slices(&bytes).with_context(|| format!("reading {}", path.display()))? {
-                let obj = object::File::parse(slice)
-                    .with_context(|| format!("reading {}", path.display()))?;
-                if let Some(id) = key(&obj)?
-                    && obj.section_by_name(".debug_line").is_some()
-                {
-                    self.paths.entry(id).or_default().insert(path.clone());
-                }
-            }
+            );
+        if !binary {
+            let expected = root
+                || path.extension().is_some_and(|ext| ext == "so")
+                || path.parent().is_some_and(|dir| dir.ends_with("DWARF"));
+            ensure!(!expected, "expected ELF or Mach-O symbols");
+            return Ok(());
+        }
+        let mut bytes = header[..len].to_vec();
+        file.read_to_end(&mut bytes)?;
+        let entries = candidates(&bytes)?;
+        ensure!(!root || !entries.is_empty(), "no usable symbols in file");
+        for (id, _) in entries {
+            self.paths.entry(id).or_default().insert(path.to_owned());
         }
         Ok(())
     }
@@ -159,21 +214,40 @@ impl Images {
     }
 
     fn context(&mut self, id: &str) -> Result<&Lines> {
+        fn read(path: &Path) -> Result<Vec<u8>> {
+            ensure!(
+                path.symlink_metadata()?.is_file(),
+                "symbol file changed after indexing"
+            );
+            Ok(fs::read(path)?)
+        }
+
         if !self.loaded.contains_key(id) {
             let paths = self
                 .paths
                 .get(id)
                 .with_context(|| format!("no matching symbols for {id}"))?;
-            ensure!(paths.len() == 1, "ambiguous symbols for {id}: {paths:?}");
-            let path = paths.first().unwrap();
-            let lines = load(path, id).with_context(|| format!("loading {}", path.display()))?;
+            let mut copies = paths.iter();
+            let path = copies.next().unwrap();
+            let bytes = read(path).with_context(|| format!("reading {}", path.display()))?;
+            let data =
+                selected(&bytes, id).with_context(|| format!("loading {}", path.display()))?;
+            // Compare just this image. The same bytes may appear both as a
+            // standalone dSYM and as a slice of a universal dSYM.
+            for copy in copies {
+                let other = read(copy).with_context(|| format!("reading {}", copy.display()))?;
+                let candidate =
+                    selected(&other, id).with_context(|| format!("loading {}", copy.display()))?;
+                ensure!(data == candidate, "ambiguous symbols for {id}: {paths:?}");
+            }
+            let lines = load(data).with_context(|| format!("loading {}", path.display()))?;
             eprintln!("whit: {id} -> {}", path.display());
             self.loaded.insert(id.to_owned(), lines);
         }
         Ok(&self.loaded[id])
     }
 
-    pub(super) fn resolve(&mut self, id: &str, pc: u64) -> Result<String> {
+    pub(super) fn resolve(&mut self, id: &str, pc: u64) -> Result<Option<String>> {
         let image = self.context(id)?;
         let mut frames = image.dwarf.find_frames(pc).skip_all_loads()?;
         let mut lines = Vec::new();
@@ -207,7 +281,48 @@ impl Images {
                 lines.push(function);
             }
         }
-        ensure!(!lines.is_empty(), "no source for {id} at {pc:#x}");
-        Ok(lines.join(" <- "))
+        Ok((!lines.is_empty()).then(|| lines.join(" <- ")))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn malformed_children_warn_but_explicit_input_fails() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let child = dir.path().join("App.dSYM/Contents/Resources/DWARF");
+        fs::create_dir_all(&child)?;
+        fs::write(dir.path().join("Info.plist"), b"metadata")?;
+        fs::write(dir.path().join("empty.so"), b"")?;
+        fs::write(child.join("App"), b"\xcf\xfa\xed\xfe")?;
+        let truncated = dir.path().join("renamed");
+        fs::write(&truncated, b"\x7fELF")?;
+        let mut images = Images::default();
+        images.scan(dir.path())?;
+        assert_eq!(images.warnings(), 3);
+        assert!(images.scan(&truncated).is_err());
+        assert!(images.scan(&dir.path().join("missing")).is_err());
+        assert_eq!(images.warnings(), 3);
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_follow_symlinks_selected_as_roots() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let child = dir.path().join("symbols");
+        let other = dir.path().join("other");
+        fs::create_dir(&child)?;
+        fs::create_dir(&other)?;
+        fs::write(child.join("first.so"), b"")?;
+        fs::write(other.join("second.so"), b"")?;
+        std::os::unix::fs::symlink(other, child.join("nested"))?;
+        std::os::unix::fs::symlink(&child, dir.path().join("latest"))?;
+        let mut images = Images::default();
+        images.scan(&dir.path().join("latest"))?;
+        assert_eq!(images.warnings(), 1);
+        Ok(())
     }
 }

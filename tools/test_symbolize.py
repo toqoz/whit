@@ -66,24 +66,35 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     subprocess.run(["strip", "--strip-unneeded", "-o", shipped, directory / "build/lib/libprobe.so"],
                    check=True)
 
-    def capture(mode):
-        return subprocess.check_output([sys.executable, "-c", CLIENT, shipped, mode],
+    def capture(mode, path=shipped):
+        return subprocess.check_output([sys.executable, "-c", CLIENT, path, mode],
                                        text=True, timeout=30)
 
     log = capture("on")
     assert "rust.panic " in log and "message=archive test" in log, log
     assert capture("off").splitlines() == log.splitlines()[:1], log
 
-    # Independently locate the private function so system frames need no symbols.
+    # Cross-check the runtime's component tag and PC against the shipped ELF
+    # and the unstripped symbol table. Release markers must end at the bracket.
     notes = subprocess.check_output(["readelf", "-n", shipped], text=True)
     build_id = re.search(r"Build ID: ([0-9a-f]+)", notes)[1]
     names = subprocess.check_output(["nm", "-S", "--defined-only", library], text=True)
     symbol = next(line for line in names.splitlines() if "private_panic_site" in line)
     start, size = (int(field, 16) for field in symbol.split()[:2])
-    pattern = rf"rust\.backtrace \d+: \[whit:v1 elf {build_id} \w+ (0x[0-9a-f]+)\]"
-    frames = [line for line in log.splitlines() if (match := re.match(pattern, line))
-              and start <= int(match[1], 16) < start + size]
-    assert len(frames) == 1 and "<unknown>" in frames[0], log
+    pattern = r"rust\.backtrace \d+: \[whit:v2 (component|external) elf ([0-9a-f]+) \w+ (0x[0-9a-f]+)\]"
+    frames, external = [], []
+    for line in log.splitlines():
+        if "[whit:" not in line or line.endswith("[whit:v2 external <unavailable>]"):
+            continue
+        match = re.fullmatch(pattern, line)
+        assert match and (match[1] == "component") == (match[2] == build_id), line
+        if match[1] == "external":
+            external.append(line)
+        elif start <= int(match[3], 16) < start + size:
+            frames.append(line)
+    assert len(frames) == 1 and external, log
+    frame = f"E Whit: {frames[0]}\n"
+    outside = external[0] + "\n"
 
     # Move the exact archive to another working directory. Replace the original
     # with a different build of the same project under the same library name.
@@ -93,25 +104,59 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     archive = symbols / "renamed.so"
     shutil.copyfile(library, archive)
     stale = build(directory, SOURCE.replace("archive test", "another build"))
+    other = next(line for line in capture("on", stale).splitlines() if "[whit:v2 component " in line)
+    assert re.fullmatch(pattern, other) and build_id not in other, other
     whit = Path(os.environ["CARGO_TARGET_DIR"]) / "debug/whit"
 
-    def symbolize(*args):
-        return subprocess.run([whit, "symbolize", *args], cwd=analysis, timeout=30,
-                              input=f"E Whit: {frames[0]}\n", text=True, capture_output=True,
-                              env=dict(os.environ, HOME=str(analysis), CARGO_TARGET_DIR=str(analysis / "target")))
+    def symbolize(*args, text=frame, ok=True):
+        result = subprocess.run([whit, "symbolize", *args], cwd=analysis, timeout=30,
+                                input=text, text=True, capture_output=True,
+                                env=dict(os.environ, HOME=str(analysis), CARGO_TARGET_DIR=str(analysis / "target")))
+        assert (result.returncode == 0) == ok, result
+        return result
 
-    result = symbolize()
-    assert result.returncode != 0 and "--symbols" in result.stderr and "--auto" in result.stderr, result
+    result = symbolize(ok=False)
+    assert "--symbols" in result.stderr and "--auto" in result.stderr, result
     line = SOURCE[:SOURCE.index("panic!(")].count("\n") + 1
-    for result in (symbolize("--symbols", symbols), symbolize("--auto")):
-        assert result.returncode == 0, result
+    legacy = frame.replace("v2 component", "v1").rstrip() + " <unknown>\n"
+    for result in (symbolize("--symbols", symbols, "--strict"), symbolize("--auto", text=legacy)):
         assert "private_panic_site" in result.stdout and f"src/lib.rs:{line}" in result.stdout, result
 
+    # The complete log includes libffi and system frames. Only missing external
+    # symbols are optional, and only after recovering the component.
+    result = symbolize("--symbols", symbols, text=log)
+    assert "private_panic_site" in result.stdout and "unresolved" in result.stdout, result
+    assert result.stdout.count(" => ") == log.count("[whit:v2 component "), result
+    symbolize("--symbols", symbols, "--strict", text=log, ok=False)
+    symbolize("--auto", text=frame.replace("v2 component", "v2 external") + outside, ok=False)
+    symbolize("--auto", text=legacy + outside.replace("v2 external", "v1"), ok=False)
+    mixed = symbolize("--auto", text=frame + other + "\n", ok=False)
+    assert "private_panic_site" in mixed.stdout and "unresolved" in mixed.stdout, mixed
+
+    # An archived copy and a local build can both appear in automatic search.
+    copy = analysis / ".whit/symbols/copy.so"
+    copy.parent.mkdir(parents=True)
+    shutil.copyfile(archive, copy)
+    assert "private_panic_site" in symbolize("--auto", "--strict").stdout
+
+    # Keep the ELF ID but change a symbol, as a post-link edit could do.
+    copy.write_bytes(archive.read_bytes().replace(b"private_panic_site", b"altered_panic_site"))
+    conflict = symbolize("--auto", ok=False)
+    assert "ambiguous" in conflict.stdout + conflict.stderr and " => " not in conflict.stdout, conflict
+    copy.unlink()
+
+    broken = symbols / "broken.so"
+    broken.write_bytes(archive.read_bytes()[:32])
+    result = symbolize("--auto")
+    assert broken.name in result.stderr and "private_panic_site" in result.stdout, result
+    symbolize("--auto", "--strict", ok=False)
+    broken.unlink()
+
     # Explicit sources must never fall back to matching files in the current directory.
-    explicit = symbolize("--symbols", stale.parent)
+    explicit = symbolize("--symbols", stale.parent, ok=False)
     shutil.copyfile(stale, archive)
-    for result in (explicit, symbolize("--auto")):
-        assert result.returncode != 0 and build_id in result.stderr, result
+    for result in (explicit, symbolize("--auto", ok=False)):
+        assert build_id in result.stderr, result
         assert "unresolved" in result.stdout and "private_panic_site" not in result.stdout, result
     print("Restored a stripped release frame and rejected a stale archive")
 

@@ -64,8 +64,9 @@ Keep symbols private. They can reveal internal functions and paths.
 On another machine, copy the matching files and the log from the
 [panic reporter](../tracing/native.md#local-panic-details). No source checkout,
 network service or platform SDK is needed to decode them. Use a log with
-readable `[whit:v1 …]` markers. Apple's private OSLog output may replace
-entire lines with `<private>`.
+readable `[whit:v2 …]` markers. On Apple platforms, use the dedicated
+[panic logging method](../tracing/native.md#apple-system-logs) to keep the markers
+readable when OSLog redacts private text.
 
 ```sh
 whit symbolize --symbols ./symbols < crash.log
@@ -83,10 +84,21 @@ directory or CI artifact, pass the path directly.
 The CLI prints search paths and matched files on stderr. It verifies the
 ELF Build ID or Mach-O UUID **and architecture** from the object itself.
 It appends names and available file locations to the original frames on
-stdout. A missing ID, ambiguous match, unavailable symbol or invalid frame
-stays visible as `[unresolved: …]`. Any unresolved frame, unreadable source
-or input without Whit frames gives a nonzero exit status. System frames
-can remain unresolved even when all app frames were decoded.
+stdout. It accepts identical copies of the matching CPU slice. If their
+contents differ, the CLI lists the conflicting files and refuses to choose.
+
+- `component` identifies the binary containing the panic reporter. For
+  example, this is often the Rust shared library on Android and the app
+  executable on iOS. Every component frame must resolve, across all builds
+  in the input.
+- `external` covers other images, including the OS and other app libraries.
+  Missing external symbols remain visible as `[unresolved: …]` and do not
+  fail the command when all component frames resolved. Bad files encountered
+  during directory searches produce warnings and the scan continues.
+- Add `--strict` to fail on any unresolved frame or scan warning. An invalid
+  frame, unreadable explicit input, conflicting symbols, no frames or only
+  external frames always gives a nonzero exit status. Older `[whit:v1 …]`
+  frames carry no role, so every such frame must resolve in either mode.
 
 ## Android
 

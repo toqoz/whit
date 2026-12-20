@@ -1,68 +1,76 @@
-use super::bounded;
-use std::fmt::Write;
-
-const FRAMES: usize = 128;
-
-/// Only walk the stack here. Keep the unwind callback allocation-free and
-/// independent of the loader, symbol reader and application sink.
-pub(super) fn capture() -> Vec<usize> {
-    let mut ips = Vec::with_capacity(FRAMES);
-    backtrace::trace(|frame| {
-        let ip = frame.ip() as usize;
-        if ip != 0 {
-            ips.push(ip);
-        }
-        ips.len() < FRAMES
-    });
-    ips
-}
-
 pub(super) fn deliver(ips: &[usize], sink: &mut impl FnMut(String) -> bool) -> bool {
     if ips.is_empty() {
         return sink("rust.backtrace 0: <unavailable>".into());
     }
-    let mut lines: Vec<_> = (0..ips.len())
-        .map(|n| format!("rust.backtrace {n}: "))
-        .collect();
+    let mut markers = vec![String::new(); ips.len()];
     #[cfg(any(
         target_os = "linux",
         target_os = "android",
         target_os = "macos",
         target_os = "ios"
     ))]
-    images::annotate(ips, &mut lines);
+    images::annotate(ips, &mut markers);
 
-    for (&ip, mut line) in ips.iter().zip(lines) {
-        let prefix = line.len();
-        // resolve adjusts the return address internally. Keep inlined
-        // functions together so every physical frame takes one log line.
-        backtrace::resolve(ip as *mut _, |symbol| {
-            if line.len() >= 1024 {
-                return;
-            }
-            if line.len() > prefix {
-                line.push_str(" <- ");
-            }
-            if let Some(name) = symbol.name() {
-                let _ = write!(line, "{name:#}");
-            } else {
-                line.push_str("<unknown>");
-            }
-            if let Some(file) = symbol.filename().and_then(|path| path.file_name()) {
-                let _ = write!(line, " at {}", file.to_string_lossy());
-                if let Some(n) = symbol.lineno() {
-                    let _ = write!(line, ":{n}");
-                }
-            }
-        });
-        if line.len() == prefix {
-            line.push_str("<unknown>");
+    for (n, marker) in markers.iter_mut().enumerate() {
+        if marker.is_empty() {
+            marker.push_str("<unavailable>");
         }
-        if !sink(bounded(&line, 1024).replace(char::is_control, " ")) {
+        let mut line = format!("rust.backtrace {n}: ");
+        line.push_str(marker);
+        #[cfg(debug_assertions)]
+        debug_names(ips[n], &mut line);
+        if !sink(line) {
             return false;
         }
     }
     true
+}
+
+// A resolver failure must not stop this worker or lose the other reports.
+// In particular, re-entering a poisoned backtrace lock can panic repeatedly.
+#[cfg(debug_assertions)]
+fn debug_names(ip: usize, line: &mut String) {
+    use std::cell::Cell;
+    use std::fmt::Write;
+
+    thread_local! {
+        static FAILED: Cell<bool> = const { Cell::new(false) };
+    }
+    if FAILED.get() {
+        return;
+    }
+    let names = std::panic::catch_unwind(|| {
+        let mut text = String::new();
+        backtrace::resolve(ip as *mut _, |symbol| {
+            if text.len() >= 1024 {
+                return;
+            }
+            if !text.is_empty() {
+                text.push_str(" <- ");
+            }
+            if let Some(name) = symbol.name() {
+                let _ = write!(text, "{name:#}");
+            } else {
+                text.push_str("<unknown>");
+            }
+            if let Some(file) = symbol.filename().and_then(|path| path.file_name()) {
+                let _ = write!(text, " at {}", file.to_string_lossy());
+                if let Some(n) = symbol.lineno() {
+                    let _ = write!(text, ":{n}");
+                }
+            }
+        });
+        text
+    });
+    match names {
+        Ok(text) if !text.is_empty() => {
+            line.push(' ');
+            let text = super::bounded(&text, 1024 - line.len());
+            line.push_str(&text.replace(char::is_control, " "));
+        }
+        Ok(_) => {}
+        Err(_) => FAILED.set(true),
+    }
 }
 
 #[cfg(any(
@@ -109,13 +117,23 @@ mod images {
         TargetSharedLibrary::each(|image| {
             let id = LazyCell::new(|| image.id().and_then(identity));
             let slide = image.virtual_memory_bias().0;
+            // This function is in the image containing the reporter. It
+            // is an entry point, not a return address, so do not subtract 1.
+            let anchor = (annotate as *const () as usize).wrapping_sub(slide);
+            let component = image
+                .segments()
+                .filter(Segment::is_code)
+                .any(|s| anchor.wrapping_sub(s.stated_virtual_memory_address().0) < s.len());
+            let role = if component { "component" } else { "external" };
             for segment in image.segments().filter(Segment::is_code) {
                 let start = segment.stated_virtual_memory_address().0;
                 for (&ip, line) in ips.iter().zip(&mut *lines) {
-                    if let Some(pc) = call_site(ip, slide, start, segment.len())
-                        && let Some(id) = id.as_ref()
-                    {
-                        let _ = write!(line, "[whit:v1 {id} {pc:#x}] ");
+                    if let Some(pc) = call_site(ip, slide, start, segment.len()) {
+                        if let Some(id) = id.as_ref() {
+                            let _ = write!(line, "[whit:v2 {role} {id} {pc:#x}]");
+                        } else {
+                            let _ = write!(line, "[whit:v2 {role} <unavailable>]");
+                        }
                     }
                 }
             }
