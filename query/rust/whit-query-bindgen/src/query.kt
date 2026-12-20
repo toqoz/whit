@@ -1,6 +1,29 @@
+import @PACKAGE@.@NAME@ as @HANDLE@
+import java.lang.ref.WeakReference
+import kotlin.Any
+import kotlin.Boolean
+import kotlin.Int
+import kotlin.UInt
+import kotlin.Unit
+import kotlin.checkNotNull
+import kotlin.collections.List
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import whit.query.QueryDriver
+import whit.query.QueryResult
+import whit.query.reuseRows
 
 private class @NAME@DriverWake(driver: QueryDriver) : @NAME@Wake {
-    private val target = java.lang.ref.WeakReference(driver)
+    private val target = WeakReference(driver)
     override fun wake() { target.get()?.wake() }
 }
 

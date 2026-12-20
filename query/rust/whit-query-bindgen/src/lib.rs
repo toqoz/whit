@@ -8,7 +8,6 @@ use std::fs;
 
 mod config;
 mod manifest;
-mod names;
 use uniffi_meta::{Metadata, MetadataGroup, Type};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -125,12 +124,9 @@ fn position_blocks(mut template: &str, enabled: bool) -> String {
 impl Model<'_> {
     fn render(&self, view: &View, ns: &str, template: &str) -> Result<String> {
         let name = self.name.to_upper_camel_case();
-        // Kotlin names the handle with its package: a type parameter such as
-        // K would otherwise hide a query named K.
-        let handle = match view.language {
-            Language::Swift => name.clone(),
-            Language::Kotlin => format!("{}.{name}", view.package(ns)),
-        };
+        // Kotlin imports the handle under another name: a type parameter
+        // such as K, or an import such as Flow, would otherwise hide it.
+        let handle = format!("{name}Handle");
         let swift = view.language == Language::Swift;
         // Swift reads the types from associated types of the Whit protocols,
         // Kotlin from type parameters inferred by the factory function.
@@ -174,6 +170,7 @@ impl Model<'_> {
             .replace("@VALUE@", value)
             .replace("@ERROR@", error)
             .replace("@HANDLE@", &handle)
+            .replace("@PACKAGE@", &view.package(ns))
             .replace("@NAME@", &name))
     }
 }
@@ -246,7 +243,7 @@ impl Action<'_> {
             let output = if self.output {
                 "@NAME@Outcome.WhitOutput"
             } else {
-                "Void"
+                "Swift.Void"
             };
             (
                 "",
@@ -357,10 +354,11 @@ pub fn render(
         );
     }
     let settings = config::Settings::read(config(&group.namespace.crate_name).as_deref())?;
+    let others = others(&groups, group, config);
     let mut files = Vec::new();
     for &language in languages {
         let view = settings.view(language)?;
-        let checked = checked(group, &view, &found, &writes, trace)?;
+        let checked = checked(group, &others, &view, &found, &writes, trace)?;
         if !checked.settings.is_empty() {
             bail!(
                 "uniffi.toml does not fit the generated Whit files:\n  {}",
@@ -408,11 +406,12 @@ pub fn render_tracing(
             return Ok(Vec::new());
         }
     };
+    let others = others(&groups, group, config);
     let mut files = Vec::new();
     for &language in languages {
         let checked = settings
             .view(language)
-            .and_then(|view| checked(group, &view, &[], &[], true));
+            .and_then(|view| checked(group, &others, &view, &[], &[], true));
         match checked {
             Ok(checked) if !checked.settings.is_empty() => eprintln!(
                 "warning: skipping the {language:?} tracing helpers because uniffi.toml does not fit them:\n  {}",
@@ -438,6 +437,24 @@ fn file_name(language: Language) -> &'static str {
     }
 }
 
+/// The other crates in the library, with their settings. A crate whose
+/// uniffi.toml cannot be read counts as having none: UniFFI reports it.
+fn others<'a>(
+    groups: &'a std::collections::HashMap<String, MetadataGroup>,
+    group: &MetadataGroup,
+    config: &dyn Fn(&str) -> Option<Utf8PathBuf>,
+) -> Vec<(&'a MetadataGroup, config::Settings)> {
+    groups
+        .values()
+        .filter(|other| other.namespace != group.namespace)
+        .map(|other| {
+            let path = config(&other.namespace.crate_name);
+            let settings = config::Settings::read(path.as_deref()).unwrap_or_default();
+            (other, settings)
+        })
+        .collect()
+}
+
 type Files = Vec<(Language, &'static str, String)>;
 
 /// One language's files, with what would break them.
@@ -452,6 +469,7 @@ struct Checked {
 
 fn checked(
     group: &MetadataGroup,
+    others: &[(&MetadataGroup, config::Settings)],
     view: &View,
     models: &[Model<'_>],
     actions: &[Action<'_>],
@@ -462,11 +480,28 @@ fn checked(
     let settings = view.problems(&reserved, file_name(view.language));
     let ns = &group.namespace.name;
     let files = sources(ns, std::slice::from_ref(view), models, actions, trace)?;
-    let clashes = if settings.is_empty() {
-        clashes(group, view, &reserved.spelled, models, actions, &files)?
-    } else {
-        Vec::new()
-    };
+    let mut clashes = Vec::new();
+    if settings.is_empty() {
+        // Swift puts every crate of the library in one module; Kotlin gives
+        // each crate its own package.
+        let mut types = type_names(group, view);
+        if view.language == Language::Swift {
+            for (other, settings) in others {
+                let view = settings
+                    .view(view.language)
+                    .unwrap_or_else(|_| View::plain(view.language));
+                types.extend(type_names(other, &view));
+            }
+        }
+        let handles: BTreeSet<_> = models.iter().map(|m| m.name).collect();
+        let spelled: BTreeSet<_> = reserved
+            .spelled
+            .iter()
+            .filter(|n| !handles.contains(n.as_str()))
+            .collect();
+        let query = !models.is_empty() || !actions.is_empty();
+        clashes = clashes_in(view.language, &files, &types, &spelled, query);
+    }
     Ok(Checked {
         files,
         settings,
@@ -474,25 +509,10 @@ fn checked(
     })
 }
 
-/// Stands in for a query or action name to tell the names a template
-/// writes itself from the ones it derives from the component.
-const PROBE: &str = "WhitProbe";
-
-/// Compare the names the generated files declare and use, read from the
-/// files themselves, with the names UniFFI gives the component's types.
-fn clashes(
-    group: &MetadataGroup,
-    view: &View,
-    spelled: &BTreeSet<String>,
-    models: &[Model<'_>],
-    actions: &[Action<'_>],
-    files: &Files,
-) -> Result<Vec<String>> {
-    let swift = view.language == Language::Swift;
-    let fix = |orig: &str| {
-        format!("Rename {orig} in Rust, or give it another name with rename in uniffi.toml")
-    };
-    let mut labels = BTreeMap::new();
+/// The names UniFFI gives a crate's types in one language, each with the
+/// name in Rust.
+fn type_names(group: &MetadataGroup, view: &View) -> BTreeMap<String, String> {
+    let mut names = BTreeMap::new();
     for item in &group.items {
         let name = match item {
             Metadata::Object(o) => &o.name,
@@ -503,73 +523,171 @@ fn clashes(
             _ => continue,
         };
         if !view.excludes(name) {
-            labels.insert(view.type_label(name), name.as_str());
+            let crate_name = &group.namespace.crate_name;
+            names.insert(view.type_label(name), format!("{name} in {crate_name}"));
         }
     }
-    let spelled: BTreeSet<String> = spelled.iter().map(|n| view.type_label(n)).collect();
+    names
+}
+
+/// The Swift runtime, which may be compiled into the bindings' module.
+const SWIFT_RUNTIME: [(&str, &str); 5] = [
+    (
+        "ObservedQuery.swift",
+        include_str!("../../../swift/ObservedQuery.swift"),
+    ),
+    (
+        "QueryDriver.swift",
+        include_str!("../../../swift/QueryDriver.swift"),
+    ),
+    (
+        "QueryModel.swift",
+        include_str!("../../../swift/QueryModel.swift"),
+    ),
+    (
+        "QueryPosition.swift",
+        include_str!("../../../swift/QueryPosition.swift"),
+    ),
+    (
+        "SwiftUI.swift",
+        include_str!("../../../swift/SwiftUI.swift"),
+    ),
+];
+
+/// The generated files name everything from outside their package or
+/// module unambiguously: Swift qualifies it with its module, and Kotlin
+/// imports it by name. What remains are the top-level names the files and
+/// the Swift runtime declare, which share a namespace with the component's
+/// types, and in Kotlin the names the files import.
+fn clashes_in(
+    language: Language,
+    files: &Files,
+    types: &BTreeMap<String, String>,
+    spelled: &BTreeSet<&String>,
+    query: bool,
+) -> Vec<String> {
+    let fix = |orig: &str| {
+        let name = orig.split(' ').next().unwrap_or(orig);
+        format!("Rename {name} in Rust, or give it another name with rename in uniffi.toml")
+    };
     let mut found = Vec::new();
+    let mut declared = Vec::new();
     for (_, file, contents) in files {
-        let names = names::scan(contents, swift);
-        for name in &names.top {
-            if let Some(orig) = labels.get(name) {
-                found.push(format!(
-                    "{file} declares {name}, and so does the component's {orig}. {}",
-                    fix(orig)
-                ));
-            }
-        }
-        for name in &names.refs {
-            if names.top.contains(name) || names.nested.contains(name) || spelled.contains(name) {
-                continue;
-            }
-            if let Some(orig) = labels.get(name) {
-                found.push(format!(
-                    "{file} uses {name} from outside the component, but the component's {orig} takes that name. {}",
-                    fix(orig)
-                ));
-            }
+        declared.extend(top_level(contents).into_iter().map(|n| (*file, n)));
+    }
+    if language == Language::Swift && query {
+        for (file, contents) in SWIFT_RUNTIME {
+            declared.extend(top_level(contents).into_iter().map(|n| (file, n)));
         }
     }
-    // Inside a generated class, a name the template declares hides a
-    // component type of the same name that the class refers to.
-    let mut probes = Vec::new();
-    for model in models {
-        let probe = Model {
-            name: PROBE,
-            ..*model
-        };
-        for template in model_templates(view.language, model.paged) {
-            probes.push((
-                model.name,
-                probe.render(view, &group.namespace.name, template)?,
+    let place = |file: &str| match SWIFT_RUNTIME.iter().any(|(f, _)| *f == file) {
+        // The generated file reaches the runtime without a module name.
+        true => format!("Whit's Swift runtime ({file})"),
+        false => file.to_owned(),
+    };
+    for (file, name) in &declared {
+        if let Some(orig) = types.get(name) {
+            found.push(format!(
+                "{} declares {name}, and so does {orig}. {}",
+                place(file),
+                fix(orig)
             ));
         }
     }
-    for action in actions {
-        let probe = Action {
-            name: PROBE,
-            ..*action
-        };
-        for template in action_templates(view.language) {
-            probes.push((action.name, probe.render(view, template)?));
-        }
-    }
-    for (name, probe) in probes {
-        let name = name.to_upper_camel_case();
-        let names = names::scan(&probe, swift);
-        for reference in names.refs.iter().filter(|r| r.contains(PROBE)) {
-            let real = reference.replace(PROBE, &name);
-            if names.nested.contains(&real) {
-                found.push(format!(
-                    "{} declares {real} in the code for {name}, which hides the component's {real} that the same code uses. Rename {real} in Rust",
-                    file_name(view.language)
-                ));
+    if language == Language::Kotlin {
+        for (_, file, contents) in files {
+            let mut imported = BTreeMap::new();
+            for (path, name) in imports(contents) {
+                if let Some(other) = imported.insert(name, path)
+                    && other != path
+                {
+                    found.push(format!(
+                        "{file} imports both {other} and {path} as {name}. Rename the query or action that leads to one of them"
+                    ));
+                }
+            }
+            for (name, path) in &imported {
+                if spelled.contains(&name.to_string()) {
+                    found.push(format!(
+                        "{file} imports {path}, which hides the component's {name} that the file uses. Rename {name} in Rust"
+                    ));
+                }
+                if declared.iter().any(|(_, n)| n == name) {
+                    found.push(format!(
+                        "{file} imports {path}, which hides {name} that Whit generates. Rename the query or action that leads to {name}"
+                    ));
+                }
             }
         }
     }
     found.sort();
     found.dedup();
-    Ok(found)
+    found
+}
+
+/// Names declared at the top level: lines that start at the first column
+/// with modifiers and a declaration keyword.
+fn top_level(source: &str) -> Vec<String> {
+    const MODIFIERS: &[&str] = &[
+        "public",
+        "private",
+        "internal",
+        "fileprivate",
+        "open",
+        "final",
+        "data",
+        "sealed",
+        "abstract",
+        "fun",
+        "value",
+        "@unchecked",
+    ];
+    const KEYWORDS: &[&str] = &[
+        "class",
+        "struct",
+        "enum",
+        "protocol",
+        "typealias",
+        "actor",
+        "interface",
+        "object",
+    ];
+    let mut names = Vec::new();
+    for line in source.lines() {
+        if line.starts_with(char::is_whitespace) {
+            continue;
+        }
+        let mut words = line.split_whitespace();
+        while let Some(word) = words.next() {
+            if word.starts_with('@') || MODIFIERS.contains(&word) {
+                continue;
+            }
+            if KEYWORDS.contains(&word)
+                && let Some(name) = words.next()
+            {
+                let end = name
+                    .find(|c: char| !(c.is_alphanumeric() || c == '_'))
+                    .unwrap_or(name.len());
+                if end > 0 {
+                    names.push(name[..end].to_owned());
+                }
+            }
+            break;
+        }
+    }
+    names
+}
+
+/// A Kotlin file's imports, each with the name it binds.
+fn imports(source: &str) -> Vec<(&str, &str)> {
+    source
+        .lines()
+        .filter_map(|line| line.strip_prefix("import "))
+        .map(|rest| match rest.split_once(" as ") {
+            Some((path, alias)) => (path.trim(), alias.trim()),
+            None => (rest.trim(), rest.trim().rsplit('.').next().unwrap_or(rest)),
+        })
+        .collect()
 }
 
 fn model_templates(language: Language, paged: bool) -> &'static [&'static str] {
@@ -719,13 +837,8 @@ fn sources(
             }
             Language::Kotlin => {
                 let package = view.package(ns);
-                let mut kotlin = format!(
-                    "{header}package {package}\n\n{}import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n",
-                    if query { "import whit.query.*\n" } else { "" }
-                );
-                let mut compose = format!(
-                    "{header}package {package}\n\nimport whit.query.*\nimport androidx.compose.runtime.*\nimport androidx.compose.foundation.lazy.LazyListState\nimport kotlinx.coroutines.flow.MutableStateFlow\n"
-                );
+                let mut kotlin = String::new();
+                let mut compose = String::new();
                 if trace {
                     kotlin += include_str!("trace.kt");
                 }
@@ -745,9 +858,10 @@ fn sources(
                     kotlin += &action.render(view, flow)?;
                     compose += &action.render(view, state)?;
                 }
-                files.push((language, file_name(language), kotlin));
+                let file = |body: &str| kotlin_file(header, &package, body);
+                files.push((language, file_name(language), file(&kotlin)));
                 if query {
-                    files.push((language, "WhitCompose.kt", compose));
+                    files.push((language, "WhitCompose.kt", file(&compose)));
                 }
             }
         }
@@ -755,9 +869,68 @@ fn sources(
     Ok(files)
 }
 
+/// Each Kotlin template imports every name it uses from outside its
+/// package by its own name. Explicit imports win over the package's own
+/// declarations, so the component's types cannot hide them.
+fn kotlin_file(header: &str, package: &str, body: &str) -> String {
+    let (imports, rest): (Vec<_>, Vec<_>) = body
+        .split_inclusive('\n')
+        .partition(|line| line.starts_with("import "));
+    let imports: BTreeSet<_> = imports.into_iter().collect();
+    format!(
+        "{header}package {package}\n\n{}{}",
+        imports.into_iter().collect::<String>(),
+        rest.concat()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn generated_declarations_and_imports_are_read() {
+        let model = Model {
+            name: "Search",
+            list: false,
+            paged: true,
+            position: true,
+        };
+        let render = |language| {
+            sources("demo", &[View::plain(language)], &[model], &[], true)
+                .unwrap()
+                .into_iter()
+                .map(|(_, name, contents)| (name, contents))
+                .collect::<Vec<_>>()
+        };
+        let swift = render(Language::Swift);
+        assert_eq!(
+            top_level(&swift[0].1),
+            [
+                "WhitTracing",
+                "WhitSystemLog",
+                "SearchDriverWake",
+                "SearchPosition",
+                "SearchModel",
+                "SearchQueries",
+            ]
+        );
+        let kotlin = render(Language::Kotlin);
+        assert_eq!(
+            top_level(&kotlin[0].1),
+            [
+                "WhitTraceElement",
+                "SearchDriverWake",
+                "SearchPosition",
+                "SearchQueries",
+            ]
+        );
+        let imports = imports(&kotlin[0].1);
+        assert!(imports.contains(&("uniffi.demo.Search", "SearchHandle")));
+        assert!(imports.contains(&("kotlinx.coroutines.flow.Flow", "Flow")));
+        // Nothing reaches the file through a star import.
+        assert!(kotlin.iter().all(|(_, c)| !c.contains(".*\n")));
+    }
     #[test]
     fn single_language_output_matches_the_combined_build() {
         let model = Model {
@@ -1016,7 +1189,7 @@ mod tests {
                     include_str!("state.kt"),
                 )
                 .unwrap();
-            assert_eq!(flow.contains("reuseRows"), list);
+            assert_eq!(flow.contains(".reuseRows("), list);
             assert_eq!(compose.contains("itemKey"), list);
             assert!(!flow.contains('@'));
             assert!(!compose.contains("@ITEM_KEY@"));

@@ -1,6 +1,30 @@
+import @PACKAGE@.@NAME@ as @HANDLE@
+import java.lang.ref.WeakReference
+import kotlin.Any
+import kotlin.Boolean
+import kotlin.Int
+import kotlin.String
+import kotlin.UInt
+import kotlin.Unit
+import kotlin.collections.List
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.map
+import whit.query.PageSlice
+import whit.query.PositionAccess
+import whit.query.QueryDriver
+import whit.query.QueryPosition
+import whit.query.QueryResult
+import whit.query.Viewport
+import whit.query.WindowInfo
+import whit.query.pages
+import whit.query.reuseRows
 
 private class @NAME@DriverWake(driver: QueryDriver) : @NAME@Wake {
-    private val target = java.lang.ref.WeakReference(driver)
+    private val target = WeakReference(driver)
     override fun wake() { target.get()?.wake() }
 }
 @IF_POSITION@

@@ -1,5 +1,5 @@
 
-private final class @NAME@DriverWake: @NAME@Wake, @unchecked Sendable {
+private final class @NAME@DriverWake: @NAME@Wake, @unchecked Swift.Sendable {
     private weak var driver: QueryDriver?
     init(_ driver: QueryDriver) { self.driver = driver }
     func wake() { driver?.wake() }
@@ -11,7 +11,7 @@ public typealias @NAME@Position = QueryPosition
 @END_POSITION@
 public typealias @NAME@Model = ObservedQuery<@KEY@, [@VALUE@], @ERROR@>
 
-@MainActor
+@Swift.MainActor
 public final class @NAME@Queries {
     /// Name the application's types through UniFFI's own declarations, so the
     /// file never spells them and follows any uniffi.toml rename.
@@ -32,11 +32,11 @@ public final class @NAME@Queries {
 
     private let store: @NAME@Store
     private let driver: QueryDriver
-    private let defaultDebounce: UInt32
-    private let defaultKeep: Bool
-    private let defaultDelay: Duration
+    private let defaultDebounce: Swift.UInt32
+    private let defaultKeep: Swift.Bool
+    private let defaultDelay: Swift.Duration
 
-    public init(_ store: @NAME@Store, parallelism: Int = 2) {
+    public init(_ store: @NAME@Store, parallelism: Swift.Int = 2) {
         self.store = store
         defaultDebounce = store.defaultDebounceMs()
         defaultKeep = store.defaultKeepPrevious()
@@ -49,11 +49,11 @@ public final class @NAME@Queries {
     public func discard() { store.discard(); driver.wake() }
     public func refresh() { store.refresh(); driver.wake() }
     public func wake() { driver.wake() }
-    public func setPaused(_ paused: Bool) { store.setPaused(⟨paused: ⟩paused); driver.wake() }
+    public func setPaused(_ paused: Swift.Bool) { store.setPaused(⟨paused: ⟩paused); driver.wake() }
 
     public func observed(_ key: @KEY@, anchor: @ANCHOR@ = nil,
-                         debounceMs: UInt32? = nil, keepPrevious: Bool? = nil,
-                         placeholder: [@VALUE@]? = nil, loadingDelay: Duration? = nil) -> @NAME@Model {
+                         debounceMs: Swift.UInt32? = nil, keepPrevious: Swift.Bool? = nil,
+                         placeholder: [@VALUE@]? = nil, loadingDelay: Swift.Duration? = nil) -> @NAME@Model {
         let debounceMs = debounceMs ?? defaultDebounce
         let keepPrevious = keepPrevious ?? defaultKeep
         let loadingDelay = loadingDelay ?? defaultDelay
@@ -73,7 +73,7 @@ public final class @NAME@Queries {
                 guard let next = handle.snapshot(⟨applied: ⟩old?.revision) else { return nil }
                 let cached = old?.revision == next.revision ? old : nil
                 let window = next.updated.map {
-                    QueryWindow(anchorIndex: $0.anchorIndex.map(Int.init), hasBefore: $0.hasBefore,
+                    QueryWindow(anchorIndex: $0.anchorIndex.map(Swift.Int.init), hasBefore: $0.hasBefore,
 @IF_POSITION@
                                 hasAfter: $0.hasAfter, anchorExact: $0.anchorExact,
                                 initialPosition: initialPosition, session: session)
@@ -89,10 +89,10 @@ public final class @NAME@Queries {
                 handle.switchFilter(⟨filter: ⟩filter, ⟨keepPrevious: ⟩keepPrevious, ⟨debounceMs: ⟩debounceMs)
                 driver.wake()
             }, visible: driver.viewport { revision, range in
-                handle.visible(⟨revision: ⟩revision, ⟨start: ⟩UInt32(range.lowerBound), ⟨end: ⟩UInt32(range.upperBound))
+                handle.visible(⟨revision: ⟩revision, ⟨start: ⟩Swift.UInt32(range.lowerBound), ⟨end: ⟩Swift.UInt32(range.upperBound))
 @IF_POSITION@
             }, positionAt: { revision, index in
-                handle.positionAt(⟨revision: ⟩revision, ⟨index: ⟩UInt32(index))
+                handle.positionAt(⟨revision: ⟩revision, ⟨index: ⟩Swift.UInt32(index))
 @ELSE_POSITION@
 @END_POSITION@
             })

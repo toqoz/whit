@@ -1,3 +1,14 @@
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlin.Boolean
+import kotlin.Long
+import kotlin.UInt
+import kotlinx.coroutines.flow.MutableStateFlow
+import whit.query.QueryState
+import whit.query.rememberQueryState
 
 @Composable
 fun <@TYPES@> @NAME@Queries<@TYPES@>.rememberQuery(
@@ -7,7 +18,7 @@ fun <@TYPES@> @NAME@Queries<@TYPES@>.rememberQuery(
     @ITEM_KEY@
     placeholder: @PLACEHOLDER@ = null,
     loadingDelayMillis: Long = defaultLoadingDelayMillis,
-    lifecycle: androidx.lifecycle.Lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle,
+    lifecycle: Lifecycle = LocalLifecycleOwner.current.lifecycle,
 ): QueryState<@VALUE@, @ERROR@> {
     val keys = remember(this, placeholder) { MutableStateFlow(key) }
     SideEffect { keys.value = key }

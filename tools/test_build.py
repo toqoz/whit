@@ -114,14 +114,23 @@ def compile_kotlin(out):
 
 
 def compile_swift(out):
-    """Type-check the generated Swift when a compiler is available."""
+    """Type-check the generated Swift when a compiler is available, against
+    the runtime built as its own WhitQuery module as apps use it."""
     if not shutil.which("swiftc"):
         return "skipped"
     swift = out / "swift"
+    runtime = out / "runtime"
+    runtime.mkdir(exist_ok=True)
+    subprocess.run(
+        ["swiftc", "-swift-version", "6", "-suppress-warnings", "-parse-as-library",
+         "-emit-module", "-module-name", "WhitQuery", "-emit-module-path", str(runtime / "WhitQuery.swiftmodule"),
+         *map(str, (ROOT / "query/swift").glob("*.swift"))],
+        check=True,
+    )
     maps = list(swift.glob("*.modulemap"))
     subprocess.run(
-        ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck",
-         *map(str, swift.glob("*.swift")), *map(str, (ROOT / "query/swift").glob("*.swift")),
+        ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck", "-I", str(runtime),
+         *map(str, swift.glob("*.swift")),
          *[a for m in maps for a in ("-Xcc", f"-fmodule-map-file={m}")]],
         check=True,
     )
@@ -220,6 +229,17 @@ NESTED_NAME = """
 #[whit_query_uniffi::query(Store)]
 fn store(key: String) -> Result<String, Failure> { Ok(key) }
 """
+# Generated code imports or qualifies these, so the component may use them.
+IMPORTED_NAMES = """
+#[derive(uniffi::Record)]
+pub struct Flow { pub id: u32 }
+#[derive(uniffi::Record)]
+pub struct SideEffect { pub id: u32 }
+"""
+FLOW_QUERY = """
+#[whit_query_uniffi::query(Flow)]
+fn flow(key: String) -> Result<String, Failure> { Ok(key) }
+"""
 SHARED_RENAME = '[bindings.kotlin.rename]\nItem = "OtherItem"\n[bindings.swift.rename]\nItem = "OtherItem"\n'
 
 
@@ -243,13 +263,21 @@ CONFIG_CASES = [
          '[bindings.swift]\nomit_argument_labels = true\n[bindings.swift.rename]\n"SearchStore.observe.key" = "query"\n'),
     case("type renamed to a generated name",
          '[bindings.kotlin.rename]\nFailure = "SearchQueries"\n',
-         failure="WhitModels.kt declares SearchQueries, and so does the component's Failure"),
+         failure="WhitModels.kt declares SearchQueries, and so does Failure in config_test"),
     case("type named like a generated one",
          code="#[derive(uniffi::Record)]\npub struct SearchQueries { pub id: u32 }\n",
-         failure="WhitModels.swift declares SearchQueries, and so does the component's SearchQueries"),
+         failure="WhitModels.swift declares SearchQueries, and so does SearchQueries in config_test"),
     case("type named like a runtime one",
          code="#[derive(uniffi::Record)]\npub struct QueryDriver { pub id: u32 }\n",
-         failure="WhitModels.swift uses QueryDriver from outside the component"),
+         failure="Whit's Swift runtime (QueryDriver.swift) declares QueryDriver, and so does QueryDriver in config_test"),
+    case("type in another crate renamed to a generated name",
+         shared='[bindings.swift.rename]\nItem = "SearchQueries"\n',
+         failure="WhitModels.swift declares SearchQueries, and so does Item in shared"),
+    case("types named like imported ones", code=IMPORTED_NAMES),
+    case("type renamed like an imported one",
+         '[bindings.kotlin.rename]\nFailure = "MutableStateFlow"\n[bindings.swift.rename]\nFailure = "Duration"\n'),
+    case("query named like an imported type", code=FLOW_QUERY),
+    case("package named like a parameter", '[bindings.kotlin]\npackage_name = "store.catalog"\n'),
     case("query named with a Whit prefix", code=WHIT_PREFIX),
     case("query named like a type parameter", code=SINGLE_LETTER),
     case("query named like a nested protocol", code=NESTED_NAME),

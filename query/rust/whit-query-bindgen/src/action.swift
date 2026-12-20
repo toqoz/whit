@@ -1,13 +1,13 @@
 
-public enum @NAME@ActionError: Error {
+public enum @NAME@ActionError: Swift.Error {
     case busy
     case failed(@ERROR@)
 }
 
 #if canImport(SwiftUI) || WHIT_OBSERVATION
-@Observable
+@Observation.Observable
 #endif
-@MainActor
+@Swift.MainActor
 public final class @NAME@Action {
     /// Name the application's types through UniFFI's own declarations, so the
     /// file never spells them and follows any uniffi.toml rename.
@@ -21,10 +21,10 @@ public final class @NAME@Action {
 @OUTPUT_REQUIREMENT@    }
 
     private let command: @NAME@Command
-    private let rejectsOverlap: Bool
+    private let rejectsOverlap: Swift.Bool
     private var pending = 0
-    private var generation: UInt64 = 0
-    public var isRunning: Bool { pending > 0 }
+    private var generation: Swift.UInt64 = 0
+    public var isRunning: Swift.Bool { pending > 0 }
     public private(set) var error: @ERROR@?
 
     public init(_ command: @NAME@Command) {
@@ -40,7 +40,7 @@ public final class @NAME@Action {
         let ticket = generation
         error = nil
         @CAPTURE@let outcome: @NAME@Outcome = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async { [command] in
+            Dispatch.DispatchQueue.global(qos: .userInitiated).async { [command] in
                 continuation.resume(returning: @CALL@)
             }
         }

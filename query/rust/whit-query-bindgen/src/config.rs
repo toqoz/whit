@@ -177,7 +177,7 @@ impl Settings {
 }
 
 impl View {
-    #[cfg(test)]
+    /// A section with no settings.
     pub(crate) fn plain(language: Language) -> Self {
         Self {
             language,

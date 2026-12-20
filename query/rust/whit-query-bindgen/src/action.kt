@@ -1,3 +1,13 @@
+import kotlin.Any
+import kotlin.Boolean
+import kotlin.Long
+import kotlin.synchronized
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.withContext
 
 /**
  * Wrap [command]. The type arguments come from UniFFI's own declarations,
