@@ -19,6 +19,8 @@ The default `WHIT_MODE=fast` uses the composited display, with screen
 notifications and a WebSocket. For the component-only experiment, run
 `WHIT_MODE=view BACKEND=browser bash experiments/ios-device/run.sh`.
 The [latency comparison](ios-latency.md) covers the limitations of this path.
+See [input responsiveness](ios-input.md) for the later input changes,
+off-main-thread trials and the `WHIT_MODE=push` variant.
 
 Open the printed loopback URL in one browser tab. First launch on a new
 simulator can take several minutes. The toolbar button switches the
@@ -49,7 +51,8 @@ interfaces, isolated from the fixture and the normal app build.
    reusable image. More complex frames use deflate. The page writes to canvas
    on receipt, without scheduling an extra animation frame.
 5. The page captures a single pointer and normalizes its coordinates against
-   the displayed rectangle. The native host maps those fractions into the
+   the displayed rectangle. It uses raw pointer updates where supported,
+   with ordinary pointer movement as the fallback. The native host maps those fractions into the
    screen, clamps to the last pixel of the pad and sends a continuous contact
    through the [iOS host](ios-device/Host.m). Browser cancellation or lost
    capture sends a release. A closed WebSocket also releases a held contact.
@@ -76,7 +79,7 @@ There are also two open-loop drags. One waits 35 ms after each of 30
 Playwright replies. The other schedules 60 moves across one second. The
 test also covers dragging beyond two edges and losing pointer capture.
 [The verifier](ios-device/check-browser.py) checks actual UIKit phases and
-coordinates independently. See `browser.json`, `touches.csv`, `geometry.txt`
+coordinates independently. See `browser.json`, `touches.csv`, `geometry.txt`,
 `guest.csv`, `summary.json` and the screenshots in the output directory.
 
 ## Original HTTP measurements on 20 December 2026
