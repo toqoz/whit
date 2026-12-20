@@ -3,6 +3,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
+// An application may have a one-parameter Result alias in scope.
+#[allow(unused_imports)]
+use whit_sqlite::Result;
+
 uniffi::setup_scaffolding!();
 whit_tracing::export!();
 

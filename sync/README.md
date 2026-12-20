@@ -247,7 +247,13 @@ Refreshes received before a job starts share that sync. Refreshes during
 it request one follow-up sync. For a pull-to-refresh control, call
 `worker.refresh_and_wait()` off the UI thread. It waits through the
 applicable `finished` hook, including a failed attempt. It returns
-without waiting for a pause, outage or credential block to clear.
+`RefreshOutcome::Completed` after publication (including an ordinary sync
+failure), `Deferred` without waiting for a pause or credential block to clear,
+or `Stopped` / `Failed` if the worker cannot service the request. A terminal
+worker releases pending and future waiters; `Handler::worker_failed` lets the
+application clear its progress state. Recreate the worker to recover. An explicit refresh
+bypasses an outage deadline for one attempt; if that attempt fails again,
+automatic retries still honor the exponential backoff.
 Subsequent retries have their own start and finish.
 
 Return a `Failure` from a step to end the job early. The engine records
@@ -294,7 +300,7 @@ progress can be tested with a simulated clock, as in
 | `Scheduled` | Push now. A push already running is followed by another. |
 | `Wake` | Same as `Scheduled`, for writes from another process. Call it from the platform's own notification. Whit does not poll. |
 | `Resumed` | Launch, foreground or regained connectivity. Push now and clear job and outage backoffs. Also call `Runner::retry_now`. |
-| `Refresh` | Push, pull once, then push anything scheduled meanwhile. |
+| `Refresh` | Push, pull once, then push anything scheduled meanwhile. Bypass an outage deadline for this explicit attempt without resetting the failure count. |
 | `Completed(job, report)` | Ends that job. Reports for any other job are ignored. |
 | `Authorized` | New credentials. Resumes after `Failure::Unauthorized`. |
 
