@@ -13,3 +13,6 @@ if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
     npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0 pngjs@7.0.0
 fi
 python3 emulator.py "$out" -- python3 launch.py "$tmp"
+if [[ "${WHIT_INTERRUPT_TEST:-0}" == 1 ]]; then
+    python3 interrupt.py "$out/interrupt" "$tmp"
+fi

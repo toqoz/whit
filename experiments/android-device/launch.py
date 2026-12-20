@@ -67,7 +67,8 @@ def main(tmp):
         testing = os.environ.get('TEST_BROWSER') == '1'
         adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token,
             '--ez', 'recreate', 'true' if testing else 'false', timeout=60)
-        for _ in range(80):
+        adb('shell', 'wm', 'dismiss-keyguard')
+        for _ in range(120):
             bounds, _, endpoint = guest('bounds').rpartition(' ')
             if bounds.split()[2:] == ['960', '576'] and re.fullmatch(r'whit_[0-9a-f-]{36}', endpoint):
                 break
@@ -76,7 +77,7 @@ def main(tmp):
             raise RuntimeError('No 960x576 Compose view: ' + bounds)
         print('Compose bounds', bounds, flush=True)
         (OUT/'bounds').write_text(bounds+'\n')
-        socket = tmp/'pad.sock'
+        socket = tmp/('pad-'+secrets.token_hex(4)+'.sock')
         adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:'+endpoint)
         forward = 'localfilesystem:'+str(socket)
         bridge = sp.Popen([tmp/'target/release/whit-ios-probe', '--android', socket],
@@ -107,7 +108,11 @@ def main(tmp):
             print(url, flush=True)
             sys.exit(bridge.wait())
     except Exception:
-        log = adb('logcat', '-d', '-s', 'AndroidRuntime:E', 'WhitStory:E').decode(errors='replace')
+        window = adb('shell', 'dumpsys', 'window', 'windows').decode(errors='replace')
+        for row in window.splitlines():
+            if 'mCurrentFocus=' in row or 'mFocusedApp=' in row:
+                print(row.replace(token, '<session>'), file=sys.stderr)
+        log = adb('logcat', '-d', '-s', 'AndroidRuntime:E', 'WhitStory:I').decode(errors='replace')
         print(log.replace(token, '<session>')[-3000:], file=sys.stderr)
         raise
     finally:

@@ -408,6 +408,15 @@ async fn run() -> io::Result<()> {
             }
         }
     });
+    if android {
+        // A bound ADB socket does not imply a visible app. Advertise the
+        // catalog only after its first complete frame has arrived.
+        let mut ready = frames.clone();
+        timeout(Duration::from_secs(20), ready.wait_for(|f| f.seq != 0))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "no Android frame"))?
+            .map_err(|_| io::Error::other("Android frame source closed"))?;
+    }
     println!("http://{host}{prefix}");
     io::stdout().flush()?;
     let session = Arc::new(Session {

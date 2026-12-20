@@ -39,7 +39,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/observations"
           out="$RUNNER_TEMP/observations"
-          TEST_BROWSER=1 bash experiments/android-device/run.sh "$out" 2>&1 | tee "$out/run.log"
+          TEST_BROWSER=1 WHIT_INTERRUPT_TEST=1 bash experiments/android-device/run.sh "$out" 2>&1 | tee "$out/run.log"
           python3 experiments/android-stories.py "$out" "$out/warm"
       - uses: actions/upload-artifact@v4
         if: always()

@@ -67,6 +67,8 @@ class StoryActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        setShowWhenLocked(true)
+        setTurnScreenOn(true)
         val token = requireNotNull(intent.getStringExtra("session"))
         require(token.matches(Regex("[0-9a-f]{32}")))
         // Android can recreate the Activity while the previous accept() is
@@ -88,20 +90,23 @@ class StoryActivity : ComponentActivity() {
         surround.addView(pad, FrameLayout.LayoutParams(W, H, Gravity.CENTER))
         setContentView(surround)
         pad.viewTreeObserver.addOnPreDrawListener(draw)
-        pad.post {
-            if (closed) return@post
-            if (savedInstanceState == null && intent.getBooleanExtra("recreate", false)) {
-                recreate()
-                return@post
+        // A posted runnable can run while boot-time insets and keyguard
+        // still obscure the Activity. Wait for a real foreground frame.
+        val exerciseRecreate = savedInstanceState == null && intent.getBooleanExtra("recreate", false)
+        if (exerciseRecreate) {
+            pad.post { if (!closed) recreate() }
+        } else {
+            val ready = object : ViewTreeObserver.OnPreDrawListener {
+                override fun onPreDraw(): Boolean {
+                    if (!pad.hasWindowFocus() || pad.width != W || pad.height != H) return true
+                    pad.viewTreeObserver.removeOnPreDrawListener(this)
+                    pad.viewTreeObserver.registerFrameCommitCallback {
+                        if (!closed) publishBounds(endpoint)
+                    }
+                    return true
+                }
             }
-            check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == 3f)
-            val p = IntArray(2)
-            pad.getLocationOnScreen(p)
-            val bounds = "${p[0]} ${p[1]} ${pad.width} ${pad.height}"
-            File(filesDir, "pending").apply {
-                writeText("$bounds $endpoint")
-                check(renameTo(File(filesDir, "bounds")))
-            }
+            pad.viewTreeObserver.addOnPreDrawListener(ready)
         }
         thread(name = "whit-contacts") {
             try {
@@ -116,6 +121,7 @@ class StoryActivity : ComponentActivity() {
                     socket.close()
                     return@thread
                 }
+                Log.i("WhitStory", "Bridge connected")
                 client = socket
                 main.post {
                     pad.invalidate()
@@ -148,6 +154,23 @@ class StoryActivity : ComponentActivity() {
                 main.post { if (!closed) finish() }
             }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && ::pad.isInitialized) pad.invalidate()
+    }
+
+    private fun publishBounds(endpoint: String) {
+        check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == 3f)
+        val p = IntArray(2)
+        pad.getLocationOnScreen(p)
+        val bounds = "${p[0]} ${p[1]} ${pad.width} ${pad.height}"
+        File(filesDir, "pending").apply {
+            writeText("$bounds $endpoint")
+            check(renameTo(File(filesDir, "bounds")))
+        }
+        Log.i("WhitStory", "Committed $bounds")
     }
 
     private fun deliver(phase: Int, x: Float, y: Float, id: Int) {
@@ -204,9 +227,12 @@ class StoryActivity : ComponentActivity() {
                     val last = previous
                     if (last == null || !image.sameAs(last)) {
                         encoder.write(image, client!!, id, start, sampled)
+                        if (last == null) Log.i("WhitStory", "Sent initial crop")
                         previous = image
                         image = last ?: Bitmap.createBitmap(W, H, Bitmap.Config.ARGB_8888)
                     }
+                } else {
+                    Log.w("WhitStory", "PixelCopy failed with $status")
                 }
             } catch (e: Exception) {
                 if (!closed) Log.e("WhitStory", "Frame stream failed", e)
