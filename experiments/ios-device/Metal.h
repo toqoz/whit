@@ -1,7 +1,7 @@
 // macOS only. The source is the Simulator's live, composited BGRA display.
 // No image encoder, network, Core Image, CPU conversion or staging texture.
 #import <Metal/Metal.h>
-#import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/QuartzCore.h>
 
 @interface MetalPad : NSView
 @property(nonatomic, copy) Contact contact;
@@ -176,6 +176,7 @@ static int runMetal(Contact send, LiveCrop g) {
             styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable
               backing:NSBackingStoreBuffered defer:NO];
     win.releasedWhenClosed = NO;
+    win.ignoresMouseEvents = test;
     win.title = @"Whit Metal";
     MetalPad *pad = [[MetalPad alloc] initWithFrame:rect];
     pad.layer = layer;
@@ -197,6 +198,7 @@ static int runMetal(Contact send, LiveCrop g) {
                 (g.top + MIN(v * g.h, g.h - 1)) / g.screenH);
     };
     FILE *script = NULL;
+    BOOL finished = NO;
     if (test) {
         script = fopen(getenv("WHIT_GESTURE"), "r");
         metalTrace = fopen("metal.csv", "w");
@@ -230,11 +232,12 @@ static int runMetal(Contact send, LiveCrop g) {
                     int p, px, py;
                     if (fscanf(script, "%d,%d,%d", &p, &px, &py) != 3) {
                         CHECK(feof(script), @"Invalid gesture");
+                        finished = YES;
                         pump(.35);
                         break;
                     }
                     NSEventType types[] = {NSEventTypeLeftMouseDown, NSEventTypeLeftMouseDragged, NSEventTypeLeftMouseUp};
-                    CHECK(p >= 0 && p <= 2, @"Invalid phase");
+                    CHECK(p >= 0 && p <= 2 && px >= 0 && px < 320 && py >= 0 && py < 192, @"Invalid event");
                     NSEvent *e = [NSEvent mouseEventWithType:types[p] location:NSMakePoint(px,192-py)
                         modifierFlags:0 timestamp:now() windowNumber:win.windowNumber context:nil
                         eventNumber:metalSerial+1 clickCount:1 pressure:p == 2 ? 0 : 1];
@@ -257,7 +260,7 @@ static int runMetal(Contact send, LiveCrop g) {
         CHECK(IOSurfaceGetPixelFormat(s) == 'BGRA', @"Expected BGRA");
         uint32_t index = IOSurfaceGetID(s), seed = IOSurfaceGetSeed(s);
         if (!surfaceChanged && index == lastID && seed == lastSeed && t < verify) continue;
-        if (t >= verify) verify = test && metalSerial != metalMatched ? t + 100 : INFINITY;
+        if (t >= verify) verify = (test && metalSerial != metalMatched) || t < metalHID + 100 ? t + 100 : INFINITY;
         surfaceChanged = NO;
         lastID = index; lastSeed = seed;
         MetalFrame *frame = nil;
@@ -275,14 +278,16 @@ static int runMetal(Contact send, LiveCrop g) {
             @autoreleasepool { metalDraw(layer, queue, surface, g, frame, seed); }
         });
     }
-    if (pad.held) [pad mouseUp:nil];
+    if (pad.held) [pad forward:nil phase:2];
     if (watch) {
         [control.fileHandleForWriting closeFile];
-        [watch waitUntilExit];
+        double until = liveMs() + 5000;
+        while (watch.running && liveMs() < until) pump(.02);
+        if (watch.running) [watch terminate];
     }
     if (test) {
         fclose(script); fclose(metalTrace);
-        CHECK(metalMatched > 0 && metalMatched == metalSerial, @"Unmatched gesture");
+        CHECK(finished && metalMatched > 0 && metalMatched == metalSerial, @"Unmatched gesture");
         NSLog(@"Verified %d Metal presentations", metalMatched);
     }
     return 0;
