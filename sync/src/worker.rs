@@ -223,6 +223,8 @@ impl Engine {
                     release(&mut state.waiters, RefreshOutcome::Failed);
                 }
                 inner.changed.notify_all();
+                #[cfg(feature = "tracing")]
+                crate::diagnostics::report!(WORKER_FAILED);
                 let _ = catch_unwind(AssertUnwindSafe(|| handler.worker_failed()));
             })?;
         Ok(Worker {

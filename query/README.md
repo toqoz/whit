@@ -106,6 +106,15 @@ unsubscribes on deinitialization. See the executable
 [Swift](../examples/catalog/swift/Snapshots.swift) and
 [Kotlin](../examples/catalog/kotlin/Snapshots.kt) examples.
 
+## Recovery events
+
+With the `tracing` feature enabled, `whit_query::events` exposes exact
+`(target, name)` pairs for [Whit Tracing](../tracing/native.md#release-diagnostics).
+`COMMAND_INDETERMINATE` fires once when a generated command catches an
+unwind during admission or execution. `CALLBACK_FAILED` records a failed
+native wake. `LISTENER_DETACHED` follows only if the failed wake was still
+registered and was removed.
+
 ## Generated Compose lists
 
 Pass the same stable key to the query and the list. Keep this key function stable for the lifetime of the query. Reconciliation runs on the driver's background dispatcher. A new row reuses an old object only when both its key and Kotlin equality match. Use immutable rows with equality covering everything rendered. Ordinary list queries can omit itemKey to skip reconciliation. Paging requires it. Supply a dedicated LazyListState and do not interleave headers with data rows.

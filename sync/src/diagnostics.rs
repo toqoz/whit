@@ -3,6 +3,17 @@
 use super::{Batch, Decision, Run};
 use tracing::{Span, field::Empty};
 
+// A subscriber failure must not interrupt a scan or skip worker_failed.
+macro_rules! report {
+    ($event:ident) => {
+        let _ = std::panic::catch_unwind(|| {
+            const EVENT: (&str, &str) = $crate::events::$event;
+            tracing::warn!(name: EVENT.1, target: EVENT.0, "{}", EVENT.1);
+        });
+    };
+}
+pub(crate) use report;
+
 pub(crate) fn start(acquired: bool) -> Option<Span> {
     if !acquired {
         tracing::info!(target: "whit_sync", "sync.coalesced");

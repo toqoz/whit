@@ -142,3 +142,43 @@ category `checkpoint`. Compose logs the visit-ID saver's save and restore
 time and visit count through `java.util.logging` at FINE on `WhitRestore`.
 These are local diagnostics. They exclude IDs, field values and paths.
 Compose's timing covers the visit list only, excluding OS persistence.
+
+## Release diagnostics
+
+An application can keep a small set of named events without formatting
+messages, fields or spans. Select exact target and name pairs. Levels and
+target prefixes alone would also include unrelated and future events.
+Use the constants exported by each component. They require that component's
+`tracing` feature, so omitting the feature fails at compile time.
+
+```rust
+use whit_tracing::native::LogQueue;
+
+let queue = LogQueue::start(|name: &'static str| {
+    // Forward a fixed event name to the platform log here.
+    true
+})?;
+let events = queue.clone();
+let subscriber = whit_tracing::event_names(&[
+    whit_query::events::COMMAND_INDETERMINATE,
+    whit_query::events::CALLBACK_FAILED,
+    whit_query::events::LISTENER_DETACHED,
+    whit_sync::events::UNSUPPORTED,
+    whit_sync::events::QUARANTINED,
+    whit_sync::events::WORKER_FAILED,
+], move |name| events.try_send(name));
+tracing::subscriber::set_global_default(subscriber)?;
+```
+
+An admission or execution unwind emits one `command.indeterminate` event.
+A failed wake emits `query.callback_failed`. A second event,
+`query.listener_detached`, means the failed callback was still registered
+and was removed. A callback can replace itself before returning an error.
+
+The application owns its panic hook. A hook runs before unwinding and can
+interrupt a subscriber holding a lock. Use the queue directly with a plain
+record, for example `queue.try_send("rust.panic")`. Never call tracing,
+format the payload or call a foreign sink inside the hook. A queue holds
+256 records. Full, disconnected or reentrant sends drop the report.
+A sink returning false ends the log thread. There is no flush guarantee on
+process termination.

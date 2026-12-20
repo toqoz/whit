@@ -436,7 +436,15 @@ tracing = ["whit-sync/tracing", "dep:tracing"]
 | `sync.delivery` | Time from reservation to settlement or abandonment, including transport wait. |
 | `sync.pull` | Time between yielding the pull step and advancing the driver. |
 | `sync.pull.commit` | Cursor validation, application import and cursor update in one transaction. |
-| `sync.unsupported`, `sync.quarantined` | A newer format remains queued or an unreadable request moved to quarantine. |
+| `sync.unsupported` | Once per batch that finds a newer format. The row stays queued, so another batch can report it again. |
+| `sync.quarantined` | Once per unreadable request after the move to quarantine commits. |
+| `sync.worker_failed` | Once per abnormal worker termination, after releasing waiters and before calling `Handler::worker_failed`. |
+
+For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED` and
+`WORKER_FAILED` from `whit_sync::events`. Each constant is an exact
+`(target, name)` pair available with the `tracing` feature. For counts,
+read `batch.unsupported` and `batch.quarantined` in `Handler::finished`.
+Ordinary job errors and deliberate shutdown never emit `WORKER_FAILED`.
 
 A run ends with `drained`, `scan_limit`, `interrupted` or `failed`.
 `scan_limit` matches `Batch::exhausted()` on normal completion.
