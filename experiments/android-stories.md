@@ -6,6 +6,11 @@ debug fixture. The 320 × 192 dp component has the same logical bounds as
 the UIKit control. No product app, Expo package or device streaming service
 is required. This branch does not add a production CLI command.
 
+For the latest measurements see the [paired PixelCopy and Compose layer
+comparison](android-capture.md). The [browser storage probe](story-web.md)
+tests how the viewer could remember comparisons between sessions. The
+timings below are from the earlier single-path experiments.
+
 ## The same gesture in both previews
 
 | [iOS 27.2 · UIKit](https://github.com/toqoz/whit/actions/runs/50639767940/job/156257103009) | [Android 15 · Jetpack Compose](https://github.com/toqoz/whit/actions/runs/50690747225/job/156417229583) |
