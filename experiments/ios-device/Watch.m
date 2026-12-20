@@ -147,6 +147,7 @@ int main(int argc, const char *argv[]) {
         char *end;
         long pid = strtol(argv[2], &end, 10);
         if (*end || pid <= 0 || pid > INT_MAX) return 2;
+        [NSApplication sharedApplication];
         if (!CGPreflightScreenCaptureAccess()) { NSLog(@"Skipping observer: no screen capture permission"); return 77; }
         mach_timebase_info_data_t clock;
         mach_timebase_info(&clock);
@@ -170,5 +171,5 @@ int main(int argc, const char *argv[]) {
             });
         });
     }
-    dispatch_main();
+    [NSApp run];
 }
