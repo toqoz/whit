@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'canvas/**'
       - 'cli/**'
       - 'query/**'
       - 'Cargo.toml'
@@ -14,11 +15,14 @@ on:
       - 'restore/swift/**'
       - 'Package.swift'
       - 'examples/catalog/swift/ManualDirectory.swift'
+      - 'examples/catalog/swift/FieldsFixture.swift'
       - 'examples/catalog/kotlin/ManualDirectory.kt'
+      - 'examples/catalog/kotlin/FieldsFixture.kt'
       - 'tools/test_build.py'
       - '.github/workflows/mobile.yml'
   pull_request:
     paths:
+      - 'canvas/**'
       - 'cli/**'
       - 'query/**'
       - 'Cargo.toml'
@@ -30,7 +34,9 @@ on:
       - 'restore/swift/**'
       - 'Package.swift'
       - 'examples/catalog/swift/ManualDirectory.swift'
+      - 'examples/catalog/swift/FieldsFixture.swift'
       - 'examples/catalog/kotlin/ManualDirectory.kt'
+      - 'examples/catalog/kotlin/FieldsFixture.kt'
       - 'tools/test_build.py'
       - '.github/workflows/mobile.yml'
 
@@ -86,6 +92,7 @@ jobs:
           done
           unzip -p "$archive" classes.jar > "$RUNNER_TEMP/catalog.jar"
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'uniffi/whit_catalog/SearchQueries.class'
+          jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'uniffi/whit_canvas/CanvasFrame.class'
           # A standalone AAR must still carry its Query runtime, not require an
           # unpublished adapter artifact from an included Gradle build.
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'whit/query/QueryDriver.class'
@@ -93,7 +100,7 @@ jobs:
       - name: Reject incompatible UniFFI exports across ABIs
         run: python3 tools/test_build.py --android
       - name: Check process restoration and Canvas composition on Android
-        timeout-minutes: 12
+        timeout-minutes: 16
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
           manager=$(find -L "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)
@@ -127,6 +134,7 @@ jobs:
           adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
           python3 examples/catalog/mobile/android/check-restore.py
           python3 examples/catalog/mobile/android/check-canvas.py
+          python3 examples/catalog/mobile/android/check-timing.py
   android-direct:
     runs-on: ubuntu-latest
     timeout-minutes: 25

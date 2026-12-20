@@ -65,6 +65,54 @@ final class CanvasUITests: XCTestCase {
         XCTAssertTrue(["", "Answer"].contains(answer.value as? String ?? ""))
     }
 
+    @MainActor
+    func testTwoEditorsKeepTheirOwnDraftAndFocusWhenSlotsMove() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchArguments = ["-fields"]
+        app.launch()
+
+        let a = app.textFields["field-a"]
+        let b = app.textFields["field-b"]
+        XCTAssertTrue(a.waitForExistence(timeout: 30))
+        XCTAssertLessThan(a.frame.midY, b.frame.midY)
+
+        let divider = app.descendants(matching: .any)["field-divider"].firstMatch
+        let x = divider.frame.midX
+        let start = divider.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        start.press(forDuration: 0.15, thenDragTo: start.withOffset(CGVector(dx: 60, dy: 0)))
+        XCTAssertGreaterThan(divider.frame.midX, x)
+
+        b.tap()
+        b.typeText("34\n")
+        a.tap()
+        a.typeText("12")
+        XCTAssertEqual(a.value as? String, "12")
+        XCTAssertEqual(b.value as? String, "34")
+        app.buttons["Swap"].tap()
+        XCTAssertGreaterThan(a.frame.midY, b.frame.midY)
+        // Send to the first responder without tapping or targeting either editor.
+        app.typeText("5\n")
+        XCTAssertEqual(a.value as? String, "125")
+        XCTAssertEqual(b.value as? String, "34")
+
+        let visibility = app.buttons["fields-visibility"]
+        visibility.tap()
+        XCTAssertTrue(a.waitForNonExistence(timeout: 10))
+        XCTAssertEqual(b.value as? String, "34")
+        visibility.tap()
+        XCTAssertTrue(a.waitForExistence(timeout: 10))
+        XCTAssertTrue(["", "Field A"].contains(a.value as? String ?? ""))
+        XCTAssertEqual(b.value as? String, "34")
+        a.tap()
+        a.typeText("6\n")
+        XCTAssertEqual(a.value as? String, "6")
+        app.buttons["Reset"].tap()
+        XCTAssertLessThan(a.frame.midY, b.frame.midY)
+        XCTAssertTrue(["", "Field A"].contains(a.value as? String ?? ""))
+        XCTAssertTrue(["", "Field B"].contains(b.value as? String ?? ""))
+    }
+
     // Sample the actual composition, including the Metal drawable. Its first
     // presentation can trail the accessibility tree on a cold simulator.
     @MainActor
