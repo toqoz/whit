@@ -278,7 +278,7 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             // outside tracing, notification and release, including failures
             // after the writer committed. Never expose a panic payload.
             fn guard(work: impl FnOnce() -> #outcome) -> #outcome {
-                ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(work))
+                ::whit_query::__private::guard_command(work)
                     .unwrap_or(#outcome::Indeterminate)
             }
             fn run(&self, input: #input) -> #outcome {
@@ -339,9 +339,8 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
 
             /// Synchronous admission. Execute on a worker or release the handle.
             pub fn begin(&self, input: #input) -> Option<::std::sync::Arc<#invocation>> {
-                let pending = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(
-                    || self.inner.begin(input)
-                )).map_err(|_| ()).transpose()?;
+                let pending = ::whit_query::__private::guard_command(|| self.inner.begin(input))
+                    .ok_or(()).transpose()?;
                 Some(::std::sync::Arc::new(#invocation {
                     pending: ::std::sync::Mutex::new(Some(pending)),
                 }))

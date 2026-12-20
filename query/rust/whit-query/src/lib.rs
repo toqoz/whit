@@ -16,9 +16,34 @@ pub mod window;
 pub mod __private {
     pub use whit_uniffi::callback_error;
 
-    pub fn callback_failed() {
+    // A subscriber can itself be the source of the unwind. Report only after
+    // catching it, and keep a failing diagnostic inside the same FFI boundary.
+    #[cfg(feature = "tracing")]
+    macro_rules! report {
+        ($name:literal) => {
+            let _ = std::panic::catch_unwind(|| {
+                tracing::warn!(name: $name, target: "whit_query", $name);
+            });
+        };
+    }
+
+    pub fn callback_failed(_detached: bool) {
         #[cfg(feature = "tracing")]
-        tracing::warn!(target: "whit_query", "foreign wake callback failed");
+        {
+            report!("query.callback_failed");
+            if _detached {
+                report!("query.listener_detached");
+            }
+        }
+    }
+
+    pub fn guard_command<T>(work: impl FnOnce() -> T) -> Option<T> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        #[cfg(feature = "tracing")]
+        if result.is_err() {
+            report!("command.indeterminate");
+        }
+        result.ok()
     }
 
     #[cfg(feature = "tracing")]

@@ -1,4 +1,5 @@
 //! A native task owns a span handle, never a thread-local enter guard.
+use std::cell::Cell;
 use std::io::{self, Write};
 use std::sync::mpsc::{SyncSender, sync_channel};
 use tracing::{Instrument, Level, Span, instrument::Instrumented};
@@ -59,8 +60,53 @@ fn app_target(target: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b':')
 }
 
+/// One bounded queue for ordinary events and direct reports from a panic
+/// hook. Only the log thread calls the sink. Returning false stops delivery.
+pub struct LogQueue<T>(SyncSender<T>);
+
+impl<T> Clone for LogQueue<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T: Send + 'static> LogQueue<T> {
+    pub fn start(sink: impl Fn(T) -> bool + Send + 'static) -> io::Result<Self> {
+        let (tx, rx) = sync_channel(256);
+        std::thread::Builder::new()
+            .name("whit-log".into())
+            .spawn(move || {
+                for record in rx {
+                    if !sink(record) {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self(tx))
+    }
+
+    /// Best effort. Drop a report on reentry, during TLS teardown, or if
+    /// the queue is full or disconnected. Does not enter tracing. In a
+    /// panic hook, pass plain data and defer formatting to the sink.
+    pub fn try_send(&self, record: T) {
+        thread_local! { static SENDING: Cell<bool> = const { Cell::new(false) }; }
+        struct Reset<'a>(&'a Cell<bool>);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.set(false);
+            }
+        }
+        let _ = SENDING.try_with(|busy| {
+            if !busy.replace(true) {
+                let _reset = Reset(busy);
+                let _ = self.0.try_send(record);
+            }
+        });
+    }
+}
+
 struct Line {
-    tx: SyncSender<String>,
+    tx: LogQueue<String>,
     bytes: Vec<u8>,
 }
 impl Write for Line {
@@ -76,8 +122,7 @@ impl Write for Line {
 impl Drop for Line {
     fn drop(&mut self) {
         if !self.bytes.is_empty() {
-            let _ = self
-                .tx
+            self.tx
                 .try_send(String::from_utf8_lossy(&self.bytes).trim_end().to_owned());
         }
     }
@@ -110,25 +155,14 @@ pub fn install_until_failure(
     }
     let level = if detailed { Level::DEBUG } else { Level::INFO };
     let extra = Targets::new().with_targets(targets.iter().map(|t| (*t, level)));
-    let (tx, rx) = sync_channel(256);
+    let Ok(tx) = LogQueue::start(sink) else {
+        return false;
+    };
     let writer = move || Line {
         tx: tx.clone(),
         bytes: Vec::new(),
     };
     let subscriber = super::local_with(writer, detailed, extra);
-    if std::thread::Builder::new()
-        .name("whit-log".into())
-        .spawn(move || {
-            for line in rx {
-                if !sink(line) {
-                    break;
-                }
-            }
-        })
-        .is_err()
-    {
-        return false;
-    }
     tracing::subscriber::set_global_default(subscriber).is_ok()
 }
 
@@ -193,4 +227,27 @@ macro_rules! export {
             $crate::native::install_until_failure(detailed, &targets, move |line| sink.write_line(line).is_ok())
         }
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::LogQueue;
+    use std::sync::mpsc::sync_channel;
+
+    #[test]
+    fn a_drop_reentering_a_full_queue_cannot_send_again() {
+        struct Reenter(LogQueue<usize>);
+        impl Drop for Reenter {
+            fn drop(&mut self) {
+                self.0.try_send(1);
+            }
+        }
+
+        let (tx, rx) = sync_channel(2);
+        let nested = LogQueue(tx);
+        let (full, _never_read) = sync_channel(0);
+        LogQueue(full).try_send(Reenter(nested.clone()));
+        nested.try_send(2);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [2]);
+    }
 }

@@ -127,8 +127,7 @@ pub fn registration(reads: &[Type], item: Option<&Path>) -> TokenStream {
                                 slot.take()
                             } else { None };
                             drop(slot);
-                            drop(old);
-                            ::whit_query::__private::callback_failed();
+                            ::whit_query::__private::callback_failed(old.is_some());
                         }
                     }
                 }

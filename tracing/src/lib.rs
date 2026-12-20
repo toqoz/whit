@@ -73,3 +73,40 @@ pub fn targets(detailed: bool) -> Targets {
         .with_target("whit_native", Level::INFO)
         .with_target("whit_http", Level::INFO)
 }
+
+/// Forward only the static names of explicitly selected (target, name) events.
+/// Never format fields, messages or parent spans, even on a matching event.
+/// The callback runs synchronously. Use [native::LogQueue] to reach a sink.
+pub fn event_names(
+    allow: &'static [(&'static str, &'static str)],
+    report: impl Fn(&'static str) + Send + Sync + 'static,
+) -> impl Subscriber + Send + Sync {
+    struct Names<F> {
+        allow: &'static [(&'static str, &'static str)],
+        report: F,
+    }
+    impl<S: Subscriber, F: Fn(&'static str) + Send + Sync + 'static> tracing_subscriber::Layer<S>
+        for Names<F>
+    {
+        fn enabled(
+            &self,
+            meta: &tracing::Metadata<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) -> bool {
+            meta.is_event() && self.allow.contains(&(meta.target(), meta.name()))
+        }
+
+        fn on_event(
+            &self,
+            event: &tracing::Event<'_>,
+            _: tracing_subscriber::layer::Context<'_, S>,
+        ) {
+            // Direct dispatch can bypass the callsite's enabled check.
+            let meta = event.metadata();
+            if self.allow.contains(&(meta.target(), meta.name())) {
+                (self.report)(meta.name());
+            }
+        }
+    }
+    tracing_subscriber::registry().with(Names { allow, report })
+}
