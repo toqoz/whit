@@ -10,6 +10,8 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.os.SystemClock
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import android.view.Gravity
 import android.view.InputDevice
@@ -26,6 +28,7 @@ import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
+import java.util.UUID
 import java.util.zip.Deflater
 import kotlin.concurrent.thread
 
@@ -65,7 +68,10 @@ class StoryActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val token = requireNotNull(intent.getStringExtra("session"))
         require(token.matches(Regex("[0-9a-f]{32}")))
-        server = LocalServerSocket("whit_$token")
+        // Android can recreate the Activity while the previous accept() is
+        // still unwinding. Give each instance its own rendezvous point.
+        val endpoint = "whit_" + UUID.randomUUID()
+        server = LocalServerSocket(endpoint)
         trace = File(filesDir, "contacts.csv").printWriter()
         val surround = FrameLayout(this).apply { setBackgroundColor(Color.MAGENTA) }
         pad = ComposeView(this).apply {
@@ -82,10 +88,19 @@ class StoryActivity : ComponentActivity() {
         setContentView(surround)
         pad.viewTreeObserver.addOnPreDrawListener(draw)
         pad.post {
+            if (closed) return@post
+            if (savedInstanceState == null && intent.getBooleanExtra("recreate", false)) {
+                recreate()
+                return@post
+            }
             check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == 3f)
             val p = IntArray(2)
             pad.getLocationOnScreen(p)
-            File(filesDir, "bounds").writeText("${p[0]} ${p[1]} ${pad.width} ${pad.height}")
+            val bounds = "${p[0]} ${p[1]} ${pad.width} ${pad.height}"
+            File(filesDir, "pending").apply {
+                writeText("$bounds $endpoint")
+                check(renameTo(File(filesDir, "bounds")))
+            }
         }
         thread(name = "whit-contacts") {
             try {
@@ -205,6 +220,8 @@ class StoryActivity : ComponentActivity() {
         main.removeCallbacksAndMessages(null)
         if (pad.viewTreeObserver.isAlive) pad.viewTreeObserver.removeOnPreDrawListener(draw)
         connection?.close()
+        // Closing a file descriptor alone can leave accept() blocked on Linux.
+        runCatching { Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR) }
         server.close()
         writer.quitSafely()
         trace.close()

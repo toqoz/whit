@@ -3,6 +3,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import subprocess as sp
@@ -63,10 +64,12 @@ def main(tmp):
     adb('install', '-t', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
     forward = bridge = None
     try:
-        adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token, timeout=60)
+        testing = os.environ.get('TEST_BROWSER') == '1'
+        adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token,
+            '--ez', 'recreate', 'true' if testing else 'false', timeout=60)
         for _ in range(80):
-            bounds = guest('bounds')
-            if bounds.split()[2:] == ['960', '576']:
+            bounds, _, endpoint = guest('bounds').rpartition(' ')
+            if bounds.split()[2:] == ['960', '576'] and re.fullmatch(r'whit_[0-9a-f-]{36}', endpoint):
                 break
             time.sleep(.25)
         else:
@@ -74,7 +77,7 @@ def main(tmp):
         print('Compose bounds', bounds, flush=True)
         (OUT/'bounds').write_text(bounds+'\n')
         socket = tmp/'pad.sock'
-        adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:whit_'+token)
+        adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:'+endpoint)
         forward = 'localfilesystem:'+str(socket)
         bridge = sp.Popen([tmp/'target/release/whit-ios-probe', '--android', socket],
                           env=dict(os.environ, WHIT_SOCKET_TOKEN=token), stdout=sp.PIPE, text=True)
@@ -82,7 +85,7 @@ def main(tmp):
         if not url.startswith('http://127.0.0.1:'):
             raise RuntimeError('No catalog endpoint')
         (tmp/'url').write_text(url)
-        if os.environ.get('TEST_BROWSER') == '1':
+        if testing:
             sp.run(['node', '../ios-device/browser-test.mjs', tmp, OUT], timeout=180, check=True)
             verify(OUT, 0, 0)
             sp.run(['node', 'session.mjs', tmp, OUT], timeout=120, check=True)

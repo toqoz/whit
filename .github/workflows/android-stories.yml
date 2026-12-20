@@ -6,6 +6,9 @@ on:
       - 'experiments/android-device/**'
       - 'experiments/ios-device/bridge/**'
       - 'experiments/ios-device/app.js'
+      - 'experiments/ios-device/index.html'
+      - 'experiments/ios-device/browser-test.mjs'
+      - 'experiments/android-stories.py'
       - '.github/workflows/android-stories.yml'
 permissions:
   contents: read
@@ -35,7 +38,9 @@ jobs:
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/observations"
-          TEST_BROWSER=1 bash experiments/android-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log"
+          out="$RUNNER_TEMP/observations"
+          TEST_BROWSER=1 bash experiments/android-device/run.sh "$out" 2>&1 | tee "$out/run.log"
+          python3 experiments/android-stories.py "$out" "$out/warm"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
