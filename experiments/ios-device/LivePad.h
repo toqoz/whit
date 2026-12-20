@@ -4,6 +4,7 @@
 #include <fcntl.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <math.h>
 #include <stdio.h>
@@ -22,7 +23,9 @@ static UIColor *padColor(unsigned rgb) {
 @implementation LivePad {
     CGPoint _point;
     UIColor *_color;
-    FILE *_trace, *_guest;
+    FILE *_trace, *_guest, *_drawLog;
+    BOOL _push;
+    int _notifyFD;
     double _msPerTick;
     CGContextRef _bitmap;
     _Atomic(uint64_t) *_generation;
@@ -31,6 +34,7 @@ static UIColor *padColor(unsigned rgb) {
 
 - (instancetype)initWithFrame:(CGRect)frame {
     if ((self = [super initWithFrame:frame])) {
+        _notifyFD = -1;
         _point = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
         _color = padColor(0x659FFF);
         self.backgroundColor = padColor(0x101725);
@@ -49,25 +53,50 @@ static UIColor *padColor(unsigned rgb) {
 - (void)dealloc {
     if (_trace) fclose(_trace);
     if (_guest) fclose(_guest);
+    if (_drawLog) fclose(_drawLog);
+    if (_notifyFD >= 0) close(_notifyFD);
     if (_bitmap) CGContextRelease(_bitmap);
     if (_generation) munmap(_generation, _mappedSize);
 }
 
 // Capture this real UIKit layer before the system compositor presents it.
 // Only the optional direct-view experiment creates a second render target.
-- (void)publishView {
+- (void)publishView:(char)phase received:(double)received {
     if (!_bitmap) return;
     [self.layer displayIfNeeded];
+    double displayed = mach_absolute_time() * _msPerTick;
     atomic_fetch_add_explicit(_generation, 1, memory_order_acq_rel);
     CGContextSaveGState(_bitmap);
     [self.layer renderInContext:_bitmap];
     CGContextRestoreGState(_bitmap);
     CGContextFlush(_bitmap);
     atomic_fetch_add_explicit(_generation, 1, memory_order_release);
+    if (!phase) return;
+    double published = mach_absolute_time() * _msPerTick, notified = 0;
+    // A byte wakes the host. The bitmap generation, not a queued byte,
+    // identifies the latest complete image. A full pipe never stalls UIKit.
+    if (_notifyFD >= 0 && write(_notifyFD, "!", 1) == 1)
+        notified = mach_absolute_time() * _msPerTick;
+    fprintf(_drawLog, "%c,%.6f,%.6f,%.6f,%.6f\n", phase, received, displayed, published, notified);
+    fflush(_drawLog);
 }
 
 - (void)startPublishingAt:(NSString *)path scale:(CGFloat)scale {
     if (_bitmap) return;
+    NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/draw.csv"];
+    _drawLog = fopen(log.fileSystemRepresentation, "w");
+    if (!_drawLog) abort();
+    _push = [NSProcessInfo.processInfo.arguments containsObject:@"-whitPush"];
+    if (_push) {
+        NSString *fifo = [path.stringByDeletingPathExtension stringByAppendingPathExtension:@"ready"];
+        // Keep a read end open across host startup and shutdown to avoid SIGPIPE.
+        int notify = open(fifo.fileSystemRepresentation, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
+        if (notify >= 0) {
+            struct stat st;
+            if (!fstat(notify, &st) && S_ISFIFO(st.st_mode)) _notifyFD = notify;
+            else close(notify);
+        }
+    }
     size_t w = lround(self.bounds.size.width * scale);
     size_t h = lround(self.bounds.size.height * scale);
     _mappedSize = sizeof(*_generation) + w*h*4;
@@ -87,7 +116,7 @@ static UIColor *padColor(unsigned rgb) {
     CGContextTranslateCTM(_bitmap, 0, h);
     CGContextScaleCTM(_bitmap, scale, -scale);
     [self setNeedsDisplay];
-    [self publishView];
+    [self publishView:0 received:0];
 }
 
 - (void)drawRect:(CGRect)rect {
@@ -125,20 +154,26 @@ static UIColor *padColor(unsigned rgb) {
     CGContextFillEllipseInRect(ctx, CGRectMake(_point.x - 9, _point.y - 9, 18, 18));
 }
 
-- (void)record:(UITouch *)touch phase:(char)phase {
-    double received = mach_absolute_time() * _msPerTick;
-    CGPoint p = [touch locationInView:self];
+- (void)updateMarker:(CGPoint)p phase:(char)phase received:(double)received {
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    // Log the contact itself. Only the drawn marker has a 10 pt inset.
-    fprintf(_trace, "%c,%.6f,%.6f,%.6f\n", phase, touch.timestamp,
-            p.x / w, p.y / h);
-    fflush(_trace);
-    fprintf(_guest, "%c,%.6f,%.6f,%.6f\n", phase, received, p.x / w, p.y / h);
-    fflush(_guest);
     _point = CGPointMake(MIN(w - 10, MAX(10, p.x)), MIN(h - 10, MAX(10, p.y)));
     _color = padColor((phase == 'E' || phase == 'C') ? 0xFF925C : 0x45F0AF);
     [self setNeedsDisplay];
-    [self publishView];
+    [self publishView:phase received:received];
+}
+
+- (void)record:(UITouch *)touch phase:(char)phase {
+    double received = mach_absolute_time() * _msPerTick;
+    CGPoint p = [touch locationInView:self];
+    // Only the push variant moves the trace writes out of the critical path.
+    if (_push) [self updateMarker:p phase:phase received:received];
+    CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
+    // Log the contact itself. Only the drawn marker has a 10 pt inset.
+    fprintf(_trace, "%c,%.6f,%.6f,%.6f\n", phase, touch.timestamp, p.x / w, p.y / h);
+    fflush(_trace);
+    fprintf(_guest, "%c,%.6f,%.6f,%.6f\n", phase, received, p.x / w, p.y / h);
+    fflush(_guest);
+    if (!_push) [self updateMarker:p phase:phase received:received];
 }
 
 - (void)touchesBegan:(NSSet *)s withEvent:(UIEvent *)e { [self record:s.anyObject phase:'B']; }

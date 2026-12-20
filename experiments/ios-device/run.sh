@@ -26,7 +26,7 @@ stop_bridge() {
 }
 collect_traces() {
     local name
-    for name in geometry.txt touches.csv guest.csv; do
+    for name in geometry.txt touches.csv guest.csv draw.csv; do
         if [[ -f "$docs/$name" ]]; then cp "$docs/$name" "$pass/"; fi
     done
 }
@@ -57,7 +57,7 @@ if [[ "$backend" == browser ]]; then
     fi
     for mode in "${modes[@]}"; do
         case "$mode" in
-            baseline|fast|view|fast-zlib|view-zlib) ;;
+            baseline|fast|view|push|fast-zlib|view-zlib) ;;
             *) echo "Unknown mode: $mode" >&2; exit 1 ;;
         esac
     done
@@ -163,17 +163,21 @@ elif [[ "$backend" == browser ]]; then
         echo "Pass $index: $mode"
         if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
             "${sim[@]}" terminate "$udid" dev.whit.probe.pad
-            rm -f "$docs"/{guest.csv,geometry.txt,geometry.txt.rgba,touches.csv}
+            rm -f "$docs"/{guest.csv,draw.csv,geometry.txt,geometry.txt.rgba,geometry.txt.ready,touches.csv}
         fi
         pass="$out"
         if (( ${#modes[@]} > 1 )); then
             pass="$out/$index-$mode"
             mkdir "$pass"
         fi
-        unset WHIT_BASELINE WHIT_VIEW WHIT_DEFLATE
+        unset WHIT_BASELINE WHIT_VIEW WHIT_DEFLATE WHIT_PUSH
         if [[ "$mode" == *-zlib ]]; then export WHIT_DEFLATE=1; fi
         if [[ "$mode" == baseline ]]; then export WHIT_BASELINE=1; fi
-        if [[ "$mode" == view || "$mode" == view-zlib ]]; then
+        if [[ "$mode" == push ]]; then
+            export WHIT_VIEW=1 WHIT_PUSH=1
+            mkfifo -m 600 "$docs/geometry.txt.ready"
+            "${sim[@]}" launch "$udid" dev.whit.probe.pad -whitView -whitPush
+        elif [[ "$mode" == view || "$mode" == view-zlib ]]; then
             export WHIT_VIEW=1
             "${sim[@]}" launch "$udid" dev.whit.probe.pad -whitView
         else
@@ -190,15 +194,19 @@ elif [[ "$backend" == browser ]]; then
         else
             status=1
         fi
+        collect_traces
+        if [[ "${WHIT_COMPARE:-0}" == 1 && -s "$pass/browser.json" ]]; then
+            node compare-input.mjs "$tmp" "$pass" 2>&1 | tee "$pass/input.log" || status=$?
+        fi
         stop_bridge
         cat "$pass/host.log"
         if [[ "${WHIT_TEST_STALE:-0}" == 1 && "$mode" == fast* ]]; then
             grep -q 'Recovered first press by forced readback' "$pass/host.log" || status=1
         fi
-        collect_traces
         check_ui
         python3 check-browser.py "$pass" || status=$?
         python3 latency.py "$pass" || status=$?
+        python3 responsiveness.py "$pass" || status=$?
         pass=
     done
     exit "$status"

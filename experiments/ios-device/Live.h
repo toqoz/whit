@@ -83,6 +83,27 @@ static BOOL viewPixels(const LiveGeneration *view, NSMutableData *next, LiveHead
     return YES;
 }
 
+// Drain hints on the same queue as input and display changes. Keep the
+// write end open so an absent guest writer cannot cause an EOF wake loop.
+static dispatch_source_t viewNotifications(const char *geometry, void (^received)(size_t)) {
+    NSString *name = [@(geometry) stringByAppendingString:@".ready"];
+    int fd = open(name.fileSystemRepresentation, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return nil;
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISFIFO(st.st_mode)) { close(fd); return nil; }
+    dispatch_source_t source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0,
+                                                     dispatch_get_main_queue());
+    if (!source) { close(fd); return nil; }
+    dispatch_source_set_event_handler(source, ^{
+        char bytes[256];
+        ssize_t n = read(fd, bytes, sizeof(bytes));
+        if (n > 0) received((size_t)n);
+    });
+    dispatch_source_set_cancel_handler(source, ^{ close(fd); });
+    dispatch_resume(source);
+    return source;
+}
+
 static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba, LiveHeader *header, BOOL force) {
     if (!object) return NO;
     IOSurfaceRef s = (__bridge IOSurfaceRef)object;
@@ -220,6 +241,14 @@ static int liveStream(Contact send, const char *path) {
     size_t bytes = (size_t)g.w * g.h * 4;
     BOOL component = [NSProcessInfo.processInfo.environment[@"WHIT_VIEW"] isEqualToString:@"1"];
     const LiveGeneration *view = component ? mapView(path, sizeof(LiveGeneration) + bytes) : NULL;
+    BOOL push = view && [NSProcessInfo.processInfo.environment[@"WHIT_PUSH"] isEqualToString:@"1"];
+    __block size_t notices = 0;
+    size_t seenNotices = 0, notifiedFrames = 0;
+    dispatch_source_t ready = nil;
+    if (push) {
+        ready = viewNotifications(path, ^(size_t n) { notices += n; });
+        if (!ready) fprintf(stderr, "No view notification pipe, polling the shared bitmap\n");
+    }
     NSMutableData *next = [NSMutableData dataWithLength:bytes], *last = nil;
     NSMutableData *encoded = baseline ? nil :
         [NSMutableData dataWithLength:sizeof(LiveHeader) + compressBound(bytes)];
@@ -239,7 +268,9 @@ static int liveStream(Contact send, const char *path) {
         }
         if (status) break;
         double t = liveMs();
-        if (!baseline && (seenInput != in.header.sent || observed != callbacks)) {
+        BOOL notified = seenNotices != notices;
+        seenNotices = notices;
+        if (!baseline && (notified || seenInput != in.header.sent || observed != callbacks)) {
             // A callback can slightly precede the updated seed. A short
             // fallback window also covers frames that never notify.
             activeUntil = MAX(activeUntil, t + (seenInput != in.header.sent ? 160 : 12));
@@ -266,6 +297,7 @@ static int liveStream(Contact send, const char *path) {
         BOOL changed = view ? viewPixels(view, next, &in.header)
                             : livePixels(g, surface, next.mutableBytes, &in.header, verify);
         if (!changed || (last && [next isEqualToData:last])) continue;
+        if (notified) notifiedFrames++;
         if (fault) fprintf(stderr, "Recovered first press by forced readback\n");
         verifyAt = INFINITY;
         NSMutableData *reuse = last;
@@ -277,6 +309,8 @@ static int liveStream(Contact send, const char *path) {
         });
     }
     if (reader) dispatch_source_cancel(reader);
+    if (ready) dispatch_source_cancel(ready);
+    if (push) fprintf(stderr, "View notifications: bytes=%zu changed=%zu\n", notices, notifiedFrames);
     if (view) munmap((void *)view, sizeof(LiveGeneration) + bytes);
     if (in.down) { send(2, in.x, in.y); pump(.05); }
     if (!dispatch_group_wait(flight, dispatch_time(DISPATCH_TIME_NOW, 250 * NSEC_PER_MSEC)) && writeError) {

@@ -13,7 +13,7 @@ page.on('pageerror', error => console.error(error.message));
 page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()); });
 
 await page.addInitScript(() => {
-  const p = window.probe = { inputs: [], pixels: [], captures: 0, lost: 0, magenta: 0, mode: 'ready' };
+  const p = window.probe = { idle: [], inputs: [], pixels: [], captures: 0, lost: 0, magenta: 0, mode: 'ready' };
   window.addEventListener('pointerdown', e => {p.pointer = e.pointerId;}, true);
   window.addEventListener('gotpointercapture', () => {p.captures++;}, true);
   window.addEventListener('lostpointercapture', () => {p.lost++;}, true);
@@ -96,6 +96,14 @@ try {
   await page.goto(url, {waitUntil:'domcontentloaded'});
   await page.waitForFunction(() => window.probe.pixels.some(p=>p.color===0 &&
     Math.hypot(p.x-.5,p.y-.5)<.01), null, {timeout:60000});
+  await page.evaluate(() => new Promise(resolve => {
+    function tick(t) {
+      window.probe.idle.push(t);
+      if (window.probe.idle.length < 13) requestAnimationFrame(tick);
+      else resolve();
+    }
+    requestAnimationFrame(tick);
+  }));
   await page.screenshot({path:out+'/ready.png'});
   for (const width of [320,480]) {
     if (width === 480) await page.click('#size');
