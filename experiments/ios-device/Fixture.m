@@ -27,7 +27,7 @@
 
 - (void)layoutSubviews {
     [super layoutSubviews];
-    if (_marker.backgroundColor == UIColor.blueColor)
+    if ([_marker.backgroundColor isEqual:UIColor.blueColor])
         _marker.center = CGPointMake(CGRectGetMidX(self.bounds), CGRectGetMidY(self.bounds));
 }
 
@@ -50,16 +50,21 @@
 @end
 
 @interface App : UIResponder <UIApplicationDelegate>
-@property(nonatomic, strong) UIWindow *window;
 @end
 @implementation App
-- (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-    self.window = [[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+@end
+
+@interface Scene : UIResponder <UIWindowSceneDelegate>
+@property(nonatomic, strong) UIWindow *window;
+@end
+@implementation Scene
+- (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
+      options:(UISceneConnectionOptions *)options {
+    self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
     UIViewController *controller = [UIViewController new];
     controller.view = [[Pad alloc] initWithFrame:self.window.bounds];
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
-    return YES;
 }
 @end
 

@@ -214,7 +214,13 @@ static void expect(char color, double x, double y, int step) {
 
 int main(int argc, char **argv) {
     @autoreleasepool {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 65*NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
+            fprintf(stderr, "Simulator host timed out\n");
+            _Exit(2);
+        });
         CHECK(argc == 2, @"Expected a simulator UDID");
+        NSLog(@"Host started");
         id phone = findPhone(@(argv[1]));
         CHECK(phone, @"Device not found");
         NSString *version = [NSBundle bundleForClass:NSClassFromString(@"SimDevice")].infoDictionary[@"CFBundleVersion"];
@@ -233,10 +239,12 @@ int main(int argc, char **argv) {
             break;
         }
         CHECK(panel, @"No built-in screen");
+        NSLog(@"Found main display");
         NSUUID *token = [NSUUID UUID];
         [panel registerScreenCallbacksWithUUID:token callbackQueue:dispatch_get_main_queue()
               frameCallback:^{ callbacks++; } surfacesChangedCallback:^(id a, id b) {}
               propertiesChangedCallback:^(id properties) {}];
+        NSLog(@"Registered screen callbacks");
         frames = fopen("frames.csv","w");
         CHECK(frames, @"Cannot write frames.csv");
         pixels = [CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}];

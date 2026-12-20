@@ -35,7 +35,14 @@ cat > "$app/Info.plist" <<'PLIST'
 <key>MinimumOSVersion</key><string>18.0</string>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
 <key>UILaunchScreen</key><dict/>
-<key>UIRequiresFullScreen</key><true/>
+<key>UIApplicationSceneManifest</key><dict>
+  <key>UISceneConfigurations</key><dict>
+    <key>UIWindowSceneSessionRoleApplication</key><array><dict>
+      <key>UISceneConfigurationName</key><string>Main</string>
+      <key>UISceneDelegateClassName</key><string>Scene</string>
+    </dict></array>
+  </dict>
+</dict>
 </dict></plist>
 PLIST
 codesign --force --sign - "$app"
@@ -49,12 +56,25 @@ versions = [(tuple(map(int, x["version"].split("."))), x["identifier"])
 print(max(versions)[1])')
 echo "Runtime: $runtime"
 udid=$(xcrun simctl create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
-xcrun simctl bootstatus "$udid" -b > "$tmp/boot.log" || { tail "$tmp/boot.log"; exit 1; }
+python3 - "$udid" <<'BOOT'
+import subprocess, sys
+subprocess.run(["xcrun", "simctl", "bootstatus", sys.argv[1], "-b"], check=True, timeout=200)
+BOOT
+echo "Booted iPhone $udid"
 xcrun simctl install "$udid" "$app"
 data=$(xcrun simctl get_app_container "$udid" dev.whit.probe.pad data)
 xcrun simctl launch "$udid" dev.whit.probe.pad
+check_ui() {
+    if pgrep -x Simulator >/dev/null || pgrep -x 'Device Hub' >/dev/null; then
+        echo "Simulator or Device Hub is running" >&2
+        return 1
+    fi
+    echo "Simulator and Device Hub absent"
+}
+check_ui
 status=0
 (cd "$out" && "$tmp/host" "$udid") || status=$?
+check_ui
 if [[ -f "$data/Documents/touches.csv" ]]; then
     cp "$data/Documents/touches.csv" "$out"
     head -3 "$out/touches.csv"
