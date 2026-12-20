@@ -18,6 +18,8 @@ const modules = new Map([
   ['storage.mjs', readFileSync(new URL('./storage.mjs',import.meta.url))],
   ['query.wasm', readFileSync(out+'/query.wasm')],
 ]);
+// Measuring gzip during a request would block the Wasm response.
+const requested = new Set();
 const servers = [];
 async function serve() {
   const server = createServer((req,res)=>{
@@ -31,9 +33,8 @@ async function serve() {
     }
     if(!modules.has(key)){res.writeHead(404);return res.end();}
     res.setHeader('Content-Type',key.endsWith('.wasm')?'application/wasm':'text/javascript');
-    const data=modules.get(key);
-    result.sizes[key]={raw:data.length,gzip:gzipSync(data,{level:9}).length};
-    res.end(data);
+    requested.add(key);
+    res.end(modules.get(key));
   });
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   servers.push(server);
@@ -50,8 +51,13 @@ const tab = await context.newPage();
 async function run(page, origin, action, label) {
   await page.goto(origin+'/'+randomUUID()+'/');
   const response = await page.evaluate(action=>new Promise((resolve,reject)=>{
+    const started = performance.now();
     const worker = window.probe = new Worker('storage.mjs',{type:'module'});
-    worker.onmessage = e=>resolve(e.data);
+    let firstResultMs;
+    worker.onmessage = ({data})=>{
+      if ('first' in data) firstResultMs = performance.now()-started;
+      else resolve({...data,firstResultMs});
+    };
     worker.onerror = e=>reject(new Error(e.message || 'Worker could not start'));
     worker.postMessage(action);
     setTimeout(()=>reject(new Error('Worker timeout')),15000);
@@ -62,15 +68,30 @@ async function run(page, origin, action, label) {
 }
 const saved = [{note:'Compare the numeric readout'}];
 try {
-  // This is a bare wasm32-unknown-unknown diagnostic, independent of SQLite.
-  const rust = await run(tab,a,'rust','Bare Rust');
-  assert(!rust.error);
-  result.clock=rust.clock;
-  result.subscribe=rust.subscribe;
-  const write = await run(tab,a,'pin','write');
-  assert.deepEqual(write.rows,saved);
-  assert.deepEqual(write.counts,[0,1]);
-  assert.deepEqual((await run(tab,a,'read','new session path')).rows,saved);
+  const first = await run(tab,a,'pin','open empty store');
+  assert.equal(first.count,0);
+  result.writes = await tab.evaluate(()=>new Promise((resolve,reject)=>{
+    const samples = [];
+    const worker = window.probe;
+    let start;
+    function toggle() {
+      start = performance.now();
+      worker.postMessage(1-samples.length%2);
+    }
+    worker.onmessage = ({data})=>{
+      samples.push({...data,roundTripMs:performance.now()-start});
+      if (samples.length === 51) resolve(samples);
+      else toggle();
+    };
+    worker.onerror = e=>reject(new Error(e.message || 'Update failed'));
+    setTimeout(()=>reject(new Error('Write timeout')),15000);
+    toggle();
+  }));
+  assert.deepEqual(result.writes.map(w=>w.updated),Array.from({length:51},(_,i)=>1-i%2));
+  await tab.evaluate(()=>window.probe.terminate());
+  const reopen = await run(tab,a,'read','new session path');
+  assert.equal(reopen.count,1);
+  assert.deepEqual(reopen.rows,saved);
   assert.deepEqual((await run(tab,b,'read','new port')).rows,[]);
   assert.deepEqual((await run(tab,a,'hold','return to original port')).rows,saved);
   const other = await context.newPage();
@@ -82,6 +103,15 @@ try {
   assert.deepEqual((await run(tab,a,'uncommitted','open transaction')).rows,[{note:'Uncommitted change'}]);
   await tab.evaluate(()=>window.probe.terminate());
   assert.deepEqual((await run(tab,a,'read','after interrupted edit')).rows,saved);
+  // Run the bare clock diagnostic last so it cannot warm the primary path.
+  const rust = await run(tab,a,'rust','Bare Rust');
+  assert(!rust.error);
+  result.clock=rust.clock;
+  result.subscribe=rust.subscribe;
+  for (const key of requested) {
+    const data=modules.get(key);
+    result.sizes[key]={raw:data.length,gzip:gzipSync(data,{level:9}).length};
+  }
   console.log('Module bytes',result.sizes);
 } finally {
   writeFileSync(out+'/web.json',JSON.stringify(result,null,2));
