@@ -2,8 +2,10 @@ import kotlin.Boolean
 import kotlin.Int
 import kotlin.Long
 import kotlin.Nothing
+import kotlin.OptIn
 import kotlin.collections.List
 import kotlin.collections.listOf
+import kotlinx.coroutines.ExperimentalForInheritanceCoroutinesApi
 import kotlinx.coroutines.flow.FlowCollector
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -33,6 +35,7 @@ private class WhitActionState<E> {
 
     // Both synchronous reads and collectors use the same snapshot. No
     // background collection or additional scope outlives the action.
+    @OptIn(ExperimentalForInheritanceCoroutinesApi::class)
     private fun <T> view(read: (Status<E>) -> T): StateFlow<T> = object : StateFlow<T> {
         override val value: T get() = read(status.value)
         override val replayCache: List<T> get() = listOf(value)
