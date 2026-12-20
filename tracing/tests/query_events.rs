@@ -1,7 +1,7 @@
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak, mpsc};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::{Layer, layer::Context, prelude::*};
-use whit_query::{changes::ChangeBus, command::Invocation};
+use whit_query::{changes::ChangeBus, command::Invocation, events};
 
 uniffi::setup_scaffolding!();
 
@@ -31,22 +31,23 @@ fn submit(phase: u32) -> Option<Invocation<(), String>> {
     }
 }
 
-#[derive(Default, Clone)]
-struct Events(Arc<Mutex<Vec<&'static str>>>);
-
-impl<S: Subscriber> Layer<S> for Events {
-    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
-        if event.metadata().target() == "whit_query" {
-            self.0.lock().unwrap().push(event.metadata().name());
-        }
-    }
+fn capture(work: impl FnOnce()) -> Vec<&'static str> {
+    let (tx, rx) = mpsc::channel();
+    let subscriber = whit_tracing::event_names(
+        &[
+            events::COMMAND_INDETERMINATE,
+            events::CALLBACK_FAILED,
+            events::LISTENER_DETACHED,
+        ],
+        move |name| tx.send(name).unwrap(),
+    );
+    tracing::subscriber::with_default(subscriber, work);
+    rx.try_iter().collect()
 }
 
 #[test]
 fn only_the_failure_of_the_current_waker_detaches_it() {
-    let events = Events::default();
-    let subscriber = tracing_subscriber::registry().with(events.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    let events = capture(|| {
         let bus = ChangeBus::default();
         let store = NotesStore::new(1);
         store.connect(&bus);
@@ -56,7 +57,7 @@ fn only_the_failure_of_the_current_waker_detaches_it() {
         bus.changed::<NotesStore>(); // detached
     });
     assert_eq!(
-        *events.0.lock().unwrap(),
+        events,
         [
             "query.callback_failed",
             "query.callback_failed",
@@ -67,9 +68,7 @@ fn only_the_failure_of_the_current_waker_detaches_it() {
 
 #[test]
 fn each_unwind_reports_once_even_if_the_handle_is_abandoned_or_reused() {
-    let events = Events::default();
-    let subscriber = tracing_subscriber::registry().with(events.clone());
-    tracing::subscriber::with_default(subscriber, || {
+    let events = capture(|| {
         let command = SubmitCommand::new();
         drop(command.begin(0).unwrap());
         for phase in [0, 1] {
@@ -83,7 +82,7 @@ fn each_unwind_reports_once_even_if_the_handle_is_abandoned_or_reused() {
         }
         assert!(command.begin(2).is_none());
     });
-    assert_eq!(*events.0.lock().unwrap(), ["command.indeterminate"; 5]);
+    assert_eq!(events, ["command.indeterminate"; 5]);
 }
 
 #[test]

@@ -17,6 +17,17 @@ pub use driver::{
 pub use pull::Pull;
 pub use worker::{Engine, Handle, Handler, Options, PullOutcome, RefreshOutcome, Worker};
 
+/// Stable `(target, name)` pairs for selecting recovery events with Whit Tracing.
+#[cfg(feature = "tracing")]
+pub mod events {
+    /// Once per batch that encounters one or more newer request formats.
+    pub const UNSUPPORTED: (&str, &str) = ("whit_sync", "sync.unsupported");
+    /// Once per committed move of an unreadable request into quarantine.
+    pub const QUARANTINED: (&str, &str) = ("whit_sync", "sync.quarantined");
+    /// Once when a worker fails, after releasing waiters and before the handler.
+    pub const WORKER_FAILED: (&str, &str) = ("whit_sync", "sync.worker_failed");
+}
+
 use serde::{Serialize, de::DeserializeOwned};
 use std::{
     collections::{HashMap, HashSet},
@@ -364,17 +375,19 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
                         continue;
                     }
                     Reservation::Unsupported(seq, revision) => {
-                        #[cfg(feature = "tracing")]
-                        tracing::warn!(target: "whit_sync", "sync.unsupported");
                         self.batch.blocked.insert((seq, revision));
                         self.batch.unsupported += 1;
+                        #[cfg(feature = "tracing")]
+                        if self.batch.unsupported == 1 {
+                            diagnostics::report!(UNSUPPORTED);
+                        }
                         continue;
                     }
                     Reservation::Quarantined => {
                         self.batch.forget((seq, revision));
-                        #[cfg(feature = "tracing")]
-                        tracing::warn!(target: "whit_sync", "sync.quarantined");
                         self.batch.quarantined += 1;
+                        #[cfg(feature = "tracing")]
+                        diagnostics::report!(QUARANTINED);
                         continue;
                     }
                 };

@@ -11,6 +11,17 @@ pub mod paging;
 pub mod scheduler;
 pub mod window;
 
+/// Stable `(target, name)` pairs for selecting recovery events with Whit Tracing.
+#[cfg(feature = "tracing")]
+pub mod events {
+    /// A generated command caught an unwind during admission or execution.
+    pub const COMMAND_INDETERMINATE: (&str, &str) = ("whit_query", "command.indeterminate");
+    /// A native query wake returned an error.
+    pub const CALLBACK_FAILED: (&str, &str) = ("whit_query", "query.callback_failed");
+    /// The failing wake was still registered and was removed.
+    pub const LISTENER_DETACHED: (&str, &str) = ("whit_query", "query.listener_detached");
+}
+
 /// Support for generated code. Not a public API.
 #[doc(hidden)]
 pub mod __private {
@@ -20,9 +31,10 @@ pub mod __private {
     // catching it, and keep a failing diagnostic inside the same FFI boundary.
     #[cfg(feature = "tracing")]
     macro_rules! report {
-        ($name:literal) => {
+        ($event:ident) => {
             let _ = std::panic::catch_unwind(|| {
-                tracing::warn!(name: $name, target: "whit_query", $name);
+                const EVENT: (&str, &str) = $crate::events::$event;
+                tracing::warn!(name: EVENT.1, target: EVENT.0, "{}", EVENT.1);
             });
         };
     }
@@ -30,9 +42,9 @@ pub mod __private {
     pub fn callback_failed(_detached: bool) {
         #[cfg(feature = "tracing")]
         {
-            report!("query.callback_failed");
+            report!(CALLBACK_FAILED);
             if _detached {
-                report!("query.listener_detached");
+                report!(LISTENER_DETACHED);
             }
         }
     }
@@ -41,7 +53,7 @@ pub mod __private {
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
         #[cfg(feature = "tracing")]
         if result.is_err() {
-            report!("command.indeterminate");
+            report!(COMMAND_INDETERMINATE);
         }
         result.ok()
     }

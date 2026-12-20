@@ -148,6 +148,8 @@ Compose's timing covers the visit list only, excluding OS persistence.
 An application can keep a small set of named events without formatting
 messages, fields or spans. Select exact target and name pairs. Levels and
 target prefixes alone would also include unrelated and future events.
+Use the constants exported by each component. They require that component's
+`tracing` feature, so omitting the feature fails at compile time.
 
 ```rust
 use whit_tracing::native::LogQueue;
@@ -158,9 +160,12 @@ let queue = LogQueue::start(|name: &'static str| {
 })?;
 let events = queue.clone();
 let subscriber = whit_tracing::event_names(&[
-    ("whit_query", "command.indeterminate"),
-    ("whit_query", "query.callback_failed"),
-    ("whit_query", "query.listener_detached"),
+    whit_query::events::COMMAND_INDETERMINATE,
+    whit_query::events::CALLBACK_FAILED,
+    whit_query::events::LISTENER_DETACHED,
+    whit_sync::events::UNSUPPORTED,
+    whit_sync::events::QUARANTINED,
+    whit_sync::events::WORKER_FAILED,
 ], move |name| events.try_send(name));
 tracing::subscriber::set_global_default(subscriber)?;
 ```
