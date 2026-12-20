@@ -112,13 +112,17 @@ fn parse(frame: &str) -> Result<(String, u64)> {
 
 // Preserve Logcat timestamps and the original frame, including unresolved PCs.
 // The panic message is untrusted text, even if it contains a frame marker.
-fn frame(line: &str) -> Option<&str> {
+fn frame(line: &str) -> Option<Result<&str>> {
     let (prefix, rest) = line.split_once("rust.backtrace ")?;
     if prefix.contains("rust.panic ") || prefix.ends_with(|c: char| c.is_ascii_alphanumeric()) {
         return None;
     }
-    let (number, text) = rest.split_once(": ")?;
-    number.parse::<u32>().ok().map(|_| text)
+    Some(
+        rest.split_once(": ")
+            .filter(|(number, _)| number.parse::<u32>().is_ok())
+            .map(|(_, text)| text)
+            .context("invalid or truncated frame header"),
+    )
 }
 
 fn translate(images: &mut Images, mut input: impl BufRead, mut output: impl Write) -> Result<()> {
@@ -136,7 +140,10 @@ fn translate(images: &mut Images, mut input: impl BufRead, mut output: impl Writ
         };
         total += 1;
         let line = line.trim_end_matches(['\r', '\n']);
-        match parse(text).and_then(|(id, pc)| images.resolve(&id, pc)) {
+        match text
+            .and_then(parse)
+            .and_then(|(id, pc)| images.resolve(&id, pc))
+        {
             Ok(source) => writeln!(output, "{line} => {source}")?,
             Err(reason) => {
                 missed += 1;
@@ -171,10 +178,12 @@ mod tests {
         let line =
             "10-31 13:17 E Whit: rust.backtrace 7: [whit:v1 elf AB12 x86_64 0x30f39] <unknown>";
         assert_eq!(
-            parse(frame(line).unwrap()).unwrap(),
+            parse(frame(line).unwrap().unwrap()).unwrap(),
             ("elf ab12 x86_64".into(), 0x30f39)
         );
         assert!(frame(&format!("rust.panic message={line}")).is_none());
+        assert!(frame("E Whit: rust.backtrace 8:").unwrap().is_err());
+        assert!(frame("rust.backtrace bad: …").unwrap().is_err());
         for bad in [
             "<unknown>",
             "[whit:v2 elf ab x86_64 0x1]",
