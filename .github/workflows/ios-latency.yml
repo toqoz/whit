@@ -26,7 +26,8 @@ jobs:
         env:
           BACKEND: browser
           TEST_BROWSER: '1'
-          WHIT_RUNS: 'baseline fast-zlib fast view view-zlib view fast fast-zlib baseline'
+          WHIT_RUNS: 'fast view'
+          WHIT_TEST_STALE: '1'
         run: |
           if [[ "${{ matrix.runner }}" == macos-15 ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer

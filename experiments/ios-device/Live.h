@@ -1,6 +1,7 @@
 // Included by the macOS probe. Pipes carry only compressed crops, never the full display.
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <signal.h>
 #include <stdatomic.h>
 #include <sys/mman.h>
@@ -82,14 +83,14 @@ static BOOL viewPixels(const LiveGeneration *view, NSMutableData *next, LiveHead
     return YES;
 }
 
-static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba, LiveHeader *header) {
+static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba, LiveHeader *header, BOOL force) {
     if (!object) return NO;
     IOSurfaceRef s = (__bridge IOSurfaceRef)object;
     if (IOSurfaceGetWidth(s) != g.screenW || IOSurfaceGetHeight(s) != g.screenH) return NO;
     CHECK(IOSurfaceGetPixelFormat(s) == 'BGRA', @"Expected BGRA, got %08x", IOSurfaceGetPixelFormat(s));
     static uint32_t lastID, lastSeed;
     uint32_t index = IOSurfaceGetID(s), seed = IOSurfaceGetSeed(s);
-    if (index == lastID && seed == lastSeed) return NO;
+    if (!force && index == lastID && seed == lastSeed) return NO;
     if (IOSurfaceLock(s, kIOSurfaceLockReadOnly, NULL)) return NO;
     header->sampled = liveMs();
     const uint8_t *base = IOSurfaceGetBaseAddress(s);
@@ -223,6 +224,10 @@ static int liveStream(Contact send, const char *path) {
     NSMutableData *encoded = baseline ? nil :
         [NSMutableData dataWithLength:sizeof(LiveHeader) + compressBound(bytes)];
     double due = 0, refreshAt = 0, seenInput = 0, activeUntil = 0;
+    // A changed seed is a fast hint, not proof that pixels are unchanged.
+    // Re-open and lock independently if an input hasn't produced new pixels.
+    double verifyAt = INFINITY;
+    BOOL staleTest = [NSProcessInfo.processInfo.environment[@"WHIT_TEST_STALE"] isEqualToString:@"1"];
     int observed = -1;
     id surface = nil;
     for (;;) @autoreleasepool {
@@ -238,6 +243,7 @@ static int liveStream(Contact send, const char *path) {
             // A callback can slightly precede the updated seed. A short
             // fallback window also covers frames that never notify.
             activeUntil = MAX(activeUntil, t + (seenInput != in.header.sent ? 160 : 12));
+            if (!view && seenInput != in.header.sent) verifyAt = MIN(verifyAt, t + 32);
             seenInput = in.header.sent;
             observed = callbacks;
         } else if (t < due) continue;
@@ -247,15 +253,21 @@ static int liveStream(Contact send, const char *path) {
         }
         if (writeError) break;
         due = t + (baseline ? 1000.0/60 : (t < activeUntil ? 2 : (view ? 40 : 100)));
-        // Refresh the remote display reference on a remount or a slow sanity poll.
-        if (!view && (!surface || t >= refreshAt || (!baseline && surfaceChanged))) {
+        BOOL verify = !baseline && !view && (t >= verifyAt || t >= refreshAt);
+        if (verify && t >= verifyAt) verifyAt = t + 100;
+        if (!view && (!surface || verify || t >= refreshAt || (!baseline && surfaceChanged))) {
             surface = [panel framebufferSurface];
             surfaceChanged = NO;
             refreshAt = t + (baseline ? 250 : 2000);
         }
+        // CI can hide the first press from the normal path to exercise recovery.
+        BOOL fault = staleTest && !view && !baseline && in.header.serial == 1;
+        if (fault && !verify) continue;
         BOOL changed = view ? viewPixels(view, next, &in.header)
-                            : livePixels(g, surface, next.mutableBytes, &in.header);
+                            : livePixels(g, surface, next.mutableBytes, &in.header, verify);
         if (!changed || (last && [next isEqualToData:last])) continue;
+        if (fault) fprintf(stderr, "Recovered first press by forced readback\n");
+        verifyAt = INFINITY;
         NSMutableData *reuse = last;
         last = next;
         next = reuse ?: [NSMutableData dataWithLength:bytes];

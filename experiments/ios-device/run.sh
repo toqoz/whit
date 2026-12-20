@@ -114,7 +114,9 @@ echo "Booted iPhone $udid"
 "${sim[@]}" install "$udid" "$app"
 data=$("${sim[@]}" get_app_container "$udid" dev.whit.probe.pad data)
 docs="$data/Documents"
-"${sim[@]}" launch "$udid" dev.whit.probe.pad
+if [[ "$backend" != browser ]]; then
+    "${sim[@]}" launch "$udid" dev.whit.probe.pad
+fi
 check_ui() {
     if pgrep -x Simulator >/dev/null || pgrep -x 'Device Hub|DeviceHub' >/dev/null; then
         echo "Simulator or Device Hub is running" >&2
@@ -141,20 +143,28 @@ if [[ "$backend" == serve-sim ]]; then
         serve-sim@0.1.50 ws@8.18.3 sharp@0.34.5
     (cd "$out" && node "$here/compare.mjs" "$tmp" "$udid") || status=$?
 elif [[ "$backend" == browser ]]; then
-    # Pay the first UIKit launch cost before comparing modes. Discard all
-    # fixture state between passes while keeping the same booted device.
-    for i in {1..600}; do
-        if [[ -s "$docs/geometry.txt" ]]; then break; fi
-        sleep .1
-    done
-    [[ -s "$docs/geometry.txt" ]] || { echo "Missing warm-up geometry" >&2; exit 1; }
-    sleep 2
+    wait_geometry() {
+        for i in {1..600}; do
+            if [[ -s "$docs/geometry.txt" ]]; then return 0; fi
+            sleep .1
+        done
+        echo "Missing UIKit geometry" >&2
+        return 1
+    }
+    # Only a benchmark needs an extra warm-up launch.
+    if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
+        "${sim[@]}" launch "$udid" dev.whit.probe.pad
+        wait_geometry
+        sleep 2
+    fi
     index=0
     for mode in "${modes[@]}"; do
         index=$((index + 1))
         echo "Pass $index: $mode"
-        "${sim[@]}" terminate "$udid" dev.whit.probe.pad
-        rm -f "$docs"/{guest.csv,geometry.txt,geometry.txt.rgba,touches.csv}
+        if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
+            "${sim[@]}" terminate "$udid" dev.whit.probe.pad
+            rm -f "$docs"/{guest.csv,geometry.txt,geometry.txt.rgba,touches.csv}
+        fi
         pass="$out"
         if (( ${#modes[@]} > 1 )); then
             pass="$out/$index-$mode"
@@ -169,7 +179,7 @@ elif [[ "$backend" == browser ]]; then
         else
             "${sim[@]}" launch "$udid" dev.whit.probe.pad
         fi
-        if start_bridge; then
+        if wait_geometry && start_bridge; then
             if [[ "${TEST_BROWSER:-0}" != 1 ]]; then
                 echo "Open this URL in one browser tab. Stop with Ctrl+C."
                 cat "$tmp/url"
@@ -182,6 +192,9 @@ elif [[ "$backend" == browser ]]; then
         fi
         stop_bridge
         cat "$pass/host.log"
+        if [[ "${WHIT_TEST_STALE:-0}" == 1 && "$mode" == fast* ]]; then
+            grep -q 'Recovered first press by forced readback' "$pass/host.log" || status=1
+        fi
         collect_traces
         check_ui
         python3 check-browser.py "$pass" || status=$?
