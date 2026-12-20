@@ -202,9 +202,11 @@ fn install_panic_hook(sink: Box<dyn WhitLogSink>) -> std::io::Result<()> {
 ```
 
 If the app already owns a hook, call `reporter.report(info)` inside it.
-The defaults include the file basename, line, column and string message.
-A Rust backtrace is captured when debug assertions are enabled, even with
-`RUST_BACKTRACE=0`. The three fields can be disabled independently.
+In both debug and release builds, the reporter includes the file basename,
+line, column, string message and Rust backtrace by default. It captures
+the stack even with `RUST_BACKTRACE=0` and `RUST_LIB_BACKTRACE=0`.
+To skip stack capture while keeping the location and message, use
+`PanicOptions { backtrace: false, ..PanicOptions::default() }`.
 To retain just the location, use
 `PanicOptions { location: true, message: false, backtrace: false }`.
 Disable all three to skip the worker entirely.

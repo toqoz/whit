@@ -66,8 +66,26 @@ fn independent_panic_details_without_tracing() {
     }
 
     let defaults = PanicOptions::default();
-    assert!(defaults.location && defaults.message);
-    assert_eq!(defaults.backtrace, cfg!(debug_assertions));
+    let lines = collect(defaults, "example");
+    assert!(lines[0].starts_with("rust.panic file=panic_reporter.rs line="));
+    assert!(lines[0].ends_with(" message=example"));
+    assert!(
+        lines[1..]
+            .iter()
+            .any(|line| line.starts_with("rust.backtrace "))
+    );
+
+    let without_stack = collect(
+        PanicOptions {
+            backtrace: false,
+            ..defaults
+        },
+        "example",
+    );
+    assert_eq!(without_stack.len(), 1);
+    assert!(without_stack[0].starts_with("rust.panic file=panic_reporter.rs line="));
+    assert!(without_stack[0].ends_with(" message=example"));
+
     let off = PanicOptions {
         location: false,
         message: false,

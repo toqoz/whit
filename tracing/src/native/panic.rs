@@ -4,8 +4,8 @@ use std::cell::Cell;
 use std::io;
 use std::panic::PanicHookInfo;
 
-/// Select local panic details independently of tracing. Applications decide
-/// which builds may expose these details before starting the reporter.
+/// Select local panic details independently of tracing. All three fields
+/// default to enabled in both debug and release builds.
 #[derive(Clone, Copy, Debug)]
 pub struct PanicOptions {
     /// Source basename, line and column.
@@ -22,7 +22,7 @@ impl Default for PanicOptions {
         Self {
             location: true,
             message: true,
-            backtrace: cfg!(debug_assertions),
+            backtrace: true,
         }
     }
 }
