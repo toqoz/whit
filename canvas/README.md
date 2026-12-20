@@ -30,38 +30,65 @@ Slot identity is the pair of scope and ID. Moving a slot keeps its state.
 Removing it from the adopted tree ends its lifetime. Changing scope replaces
 all slots. A revision only identifies the layout used for input.
 
-Viewport rectangles take fractional edges relative to the stage. Edges snap
-to physical pixels before widths are calculated. SwiftUI uses points and the
+Viewport rectangles take fractional edges relative to the stage. The frame keeps
+the four pixel-aligned edges. Left and top are inclusive, right and bottom
+exclusive. Derive width and height only for layout. SwiftUI uses points and the
 display scale. Compose measures in pixels and passes 1. Draws are decorative.
 A meaningful diagram needs a native accessibility representation. Native
 controls own text, focus and accessibility actions.
 
 ## Interactive delivery
 
-Use one [Presenter](src/presenter.rs) per mounted screen. Keep application
-data, animation policy and gesture interpretation in the application.
+One [Presenter](src/presenter.rs) owns a model and the layout state for one
+screen. Implement `Model` with a small comparable key that identifies every
+change to appearance or input. Build the scene from that key and a viewport.
+Return a plain canvas or a record with application-specific slot content.
 
-1. Configure a scope and viewport. Choose a small, comparable key that changes
-   with every visible or interactive change. Call `offer` with that key and
-   a scene builder. No scene is built when the key matches the displayed
-   state or the host already has a pending frame.
-2. Apply a returned frame as a unit. Acknowledge its revision with `adopt`
-   once the UI accepts it. If the candidate will never be displayed, use
-   `discard`. After either accepted decision, offer the **current** model
-   again. This covers a reversal while another update was pending. Ignore
-   stale acknowledgements. If the host loses track of its frame, `reconnect`
-   invalidates both revisions and the active gesture before a fresh offer.
-3. Begin a gesture with the revision the host actually used and a point in
-   stage coordinates. Only the frontmost slot at that point can capture it.
-   Keep one pointer. Use its operation ID, initial point, rect and captured
-   key through the drag. Recompute the final value on release. Cancel on
-   scroll, focus loss or a change to the action's meaning. A new viewport,
-   scope or removal of the captured slot also invalidates the capture.
-4. Use the same ordered renderer for application frames and fixed previews.
-   No application-specific content is stored in `CanvasFrame`.
+```rust
+use whit_canvas::{CanvasFrame, CanvasLayer, Model, Presenter, Scene, Viewport};
 
-The presenter retains the two keys and their slot regions, without retaining
-draw lists. Hosts acknowledge UI adoption independently of display scanout.
+struct Editor { shifted: bool }
+
+impl Model for Editor {
+    type Key = bool;
+    type Frame = CanvasFrame;
+
+    fn key(&self) -> bool { self.shifted }
+    fn scene(shifted: bool, v: Viewport) -> Option<Scene> {
+        let top = if shifted { 0.5 } else { 0.1 };
+        let rect = v.rect(0.1, top, 0.9, top + 0.3)?;
+        Some(Scene::new([CanvasLayer::slot("editor", rect)], ["editor"]).unwrap())
+    }
+    fn frame(_: bool, canvas: CanvasFrame) -> CanvasFrame { canvas }
+}
+
+let mut screen = Presenter::new(Editor { shifted: false });
+let a = screen.configure(1, Viewport::new(360., 240., 2.)).unwrap();
+screen.model.shifted = true;
+assert!(screen.offer().is_none()); // A is still in flight.
+let b = screen.adopt(a.revision).unwrap(); // The latest model is offered automatically.
+assert!(screen.adopt(b.revision).is_none());
+```
+
+1. Call `offer()` after changing application state. An unchanged key or
+   an outstanding candidate skips scene construction. Apply only complete
+   frames. A missing reply leaves the mounted tree intact.
+2. Acknowledge an applied frame with `adopt`, or use `discard` if it will
+   never be applied. Both return any required correction immediately.
+   The [delivery state machine](src/delivery.rs) ignores late replies.
+   Reconnect if the host lost a candidate. Use a new scope for a new visit.
+3. Capture one pointer with `begin` using the displayed revision and stage
+   coordinates. The first `drag` latches the visual key of the revision
+   mounted at recognition. The touch-down point and rectangle stay fixed.
+   Later moves keep that basis even when a preview moves the slot. On
+   release get the basis from `drag` even if no move arrived, apply the
+   final position and consume the operation with `end`. Cancel on an action change.
+4. Implement `Model::cancel` to drop provisional state and `Model::stop` to
+   also end transient animation. A change of scope or viewport stops input.
+   Adopting a scene without the captured slot cancels its operation.
+
+The presenter retains hit regions and keys for at most two revisions.
+The host acknowledges UI adoption independently of display scanout.
 Separate renderers can present at different times.
 
 ## Use from a mobile app
@@ -69,12 +96,27 @@ Separate renderers can present at different times.
 Depend on this crate with `features = ["uniffi"]` in the app's Rust library.
 Call `whit_canvas::uniffi_reexport_scaffolding!()` after the app's own
 `uniffi::setup_scaffolding!()`. Whit Build generates both components from
-one library. Compile the [SwiftUI renderer](swift/WhitCanvas.swift) with both
-generated Swift files and both FFI module maps. Include the [Compose renderer](kotlin/WhitCanvas.kt)
-and both Kotlin packages. See the [Xcode project](../examples/catalog/mobile/ios/project.yml)
-and [Gradle configuration](../examples/catalog/mobile/android/build.gradle.kts).
+one library. The optional `export_lifecycle!(Screen, Frame, presenter)` macro
+adds the six shared UniFFI methods to an app's screen. The named accessor
+provides mutable access to the presenter, as in [Fields](../examples/catalog/src/canvas/fields.rs).
 
-[Prism](../examples/catalog/src/canvas/screen.rs) projects a rotating gem into
-a native slot. [Fields](../examples/catalog/src/canvas/fields.rs) moves two
-editors and a divider. Both use the same core and renderer. See the
+- **SwiftUI** — Compile the [Swift sources](swift) with both generated Swift
+  files and FFI module maps. Make the generated screen conform to
+  `CanvasScreen` or `CanvasHorizontalScreen`. Keep `CanvasHost` in SwiftUI
+  state. `CanvasStage` owns measurement and adoption. Apply replies with
+  `host.apply`. See the [Fields screen](../examples/catalog/mobile/ios/FieldsDemo.swift)
+  and [Xcode project](../examples/catalog/mobile/ios/project.yml).
+- **Compose** — Include the [Kotlin sources](kotlin) and both generated
+  packages. Call `rememberCanvasHost` with the generated method references.
+  Put `Modifier.canvasViewport(host)` on one stage and pass the host's frame
+  to `WhitCanvas`. Call `host.update` for actions. See the
+  [Fields screen](../examples/catalog/mobile/android/src/main/java/dev/whit/catalog/FieldsDemo.kt)
+  and [Gradle configuration](../examples/catalog/mobile/android/build.gradle.kts).
+
+Both hosts handle reattachment and optional horizontal gestures. Use
+`WhitCanvas` directly for fixed previews. Application code chooses the stage
+size, native controls, accessibility actions and motion policy.
+
+[Prism](../examples/catalog/src/canvas/screen.rs) projects a rotating gem.
+Fields moves two text editors and a divider. See the
 [mobile checks](../examples/catalog/mobile#try-ordered-canvas-layers).

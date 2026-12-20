@@ -1,102 +1,80 @@
+use crate::delivery::{Delivery, Effect, Event, Snapshot};
 use crate::{CanvasFrame, CanvasLayer, CanvasRect, Scene, Viewport};
+use std::mem;
 
-/// Only hit regions and a small application-defined key survive delivery.
-/// The key must identify every change to visual or interaction state.
-struct Snapshot<K> {
-    revision: i64,
-    key: K,
-    current: bool,
-    slots: Vec<(String, CanvasRect)>,
-}
+/// The key identifies every visible or interactive change. Use a small value
+/// such as a pose or a revision, not a copy of an entire drawing.
+pub trait Model {
+    type Key: Copy + PartialEq;
+    type Frame;
 
-impl<K> Snapshot<K> {
-    fn hit(&self, x: f64, y: f64) -> Option<(&str, CanvasRect)> {
-        self.slots
-            .iter()
-            .rev()
-            .find(|(_, r)| r.contains(x, y))
-            .map(|(id, r)| (id.as_str(), *r))
+    fn key(&self) -> Self::Key;
+    fn scene(key: Self::Key, viewport: Viewport) -> Option<Scene>;
+    fn frame(key: Self::Key, canvas: CanvasFrame) -> Self::Frame;
+
+    /// Abandon a provisional operation. No commit or persistence here.
+    fn cancel(&mut self) {}
+    /// Cancel transient work including animations on detach or reconfiguration.
+    fn stop(&mut self) {
+        self.cancel();
     }
 }
 
-/// The operation survives new revisions. Its original rect and touch location
-/// remain fixed even if the slot moves under the finger.
-#[derive(Debug, Clone, Copy)]
+/// The point and rect always come from touch-down. The visual key can be
+/// latched once at drag recognition if an animation advanced in between.
+#[derive(Clone, Copy, Debug)]
 pub struct Capture<K> {
     pub operation: i64,
-    pub revision: i64,
     pub key: K,
     pub rect: CanvasRect,
     pub x: f64,
     pub y: f64,
 }
 
-/// One host and one pointer per presenter. The host must resolve each offered
-/// frame exactly once with adopt or discard, or reconnect after losing it.
-pub struct Presenter<K> {
-    sequence: i64,
-    scope: i64,
-    viewport: Option<Viewport>,
-    shown: Option<Snapshot<K>>,
-    pending: Option<Snapshot<K>>,
-    capture: Option<(String, Capture<K>)>,
+struct Pointer<K> {
+    slot: String,
+    down: i64,
+    drag: Option<i64>,
+    capture: Capture<K>,
 }
 
-impl<K> Default for Presenter<K> {
+/// One mounted host with one outstanding frame and one pointer.
+pub struct Presenter<M: Model> {
+    pub model: M,
+    delivery: Delivery<M::Key>,
+    pointer: Option<Pointer<M::Key>>,
+    sequence: i64,
+}
+
+impl<M: Model + Default> Default for Presenter<M> {
     fn default() -> Self {
-        Self {
-            sequence: 0,
-            scope: 0,
-            viewport: None,
-            shown: None,
-            pending: None,
-            capture: None,
-        }
+        Self::new(M::default())
     }
 }
 
-impl<K: Copy + PartialEq> Presenter<K> {
+impl<M: Model> Presenter<M> {
+    pub fn new(model: M) -> Self {
+        Self {
+            model,
+            delivery: Delivery::default(),
+            pointer: None,
+            sequence: 0,
+        }
+    }
     pub fn scope(&self) -> i64 {
-        self.scope
+        self.delivery.scope
     }
     pub fn viewport(&self) -> Option<Viewport> {
-        self.viewport
+        self.delivery.viewport
     }
 
-    /// Change of coordinate system or scope invalidates input immediately.
-    /// Keep the pending frame until the host resolves it, even across reset.
-    pub fn configure(&mut self, scope: i64, viewport: Option<Viewport>) -> bool {
-        if self.scope == scope && self.viewport == viewport {
-            return false;
-        }
-        self.scope = scope;
-        self.viewport = viewport;
-        self.capture = None;
-        self.shown = None;
-        if let Some(pending) = &mut self.pending {
-            pending.current = false;
-        }
-        true
-    }
-
-    pub fn reconnect(&mut self) {
-        self.capture = None;
-        self.shown = None;
-        self.pending = None;
-    }
-
-    /// Do not call the builder if the host is still deciding on a frame, or
-    /// if the model already matches the displayed snapshot.
-    pub fn offer(
-        &mut self,
-        key: K,
-        build: impl FnOnce(Viewport) -> Option<Scene>,
-    ) -> Option<CanvasFrame> {
-        let viewport = self.viewport?;
-        if self.pending.is_some() || self.shown.as_ref().is_some_and(|s| s.key == key) {
-            return None;
-        }
-        let scene = build(viewport)?;
+    /// Call once after an application change. A decision on the pending
+    /// frame automatically checks the model again, even after A -> B -> A.
+    #[must_use]
+    pub fn offer(&mut self) -> Option<M::Frame> {
+        let key = self.model.key();
+        let viewport = self.delivery.request(&key)?;
+        let scene = M::scene(key, viewport)?;
         let slots = scene
             .layers
             .iter()
@@ -106,111 +84,126 @@ impl<K: Copy + PartialEq> Presenter<K> {
             })
             .collect();
         self.sequence += 1;
-        self.pending = Some(Snapshot {
-            revision: self.sequence,
+        let revision = self.sequence;
+        self.delivery = mem::take(&mut self.delivery).issued(Snapshot {
+            revision,
             key,
             slots,
-            current: true,
         });
-        Some(scene.frame(self.scope, self.sequence))
+        Some(M::frame(key, scene.frame(self.scope(), revision)))
     }
 
-    /// Returns true only for the outstanding revision. Re-offer the latest
-    /// model after either resolution, including a change back to the old value.
-    pub fn adopt(&mut self, revision: i64) -> bool {
-        if !self.pending_matches(revision) {
-            return false;
-        }
-        self.shown = self.pending.take().filter(|s| s.current);
-        // A discarded frame cannot end the lifetime of a native slot.
-        if let Some((target, _)) = &self.capture
-            && !self
-                .shown
+    fn resolve(&mut self, event: Event) -> Option<M::Frame> {
+        let (next, effect) = mem::take(&mut self.delivery).transition(event);
+        self.delivery = next;
+        let lost = match effect {
+            Effect::Ignore => return None,
+            Effect::Stop => return self.stop(),
+            Effect::Discarded(rev) => self
+                .pointer
                 .as_ref()
-                .is_some_and(|frame| frame.slots.iter().any(|(id, _)| id == target))
-        {
-            self.cancel();
+                .is_some_and(|p| p.down == rev || p.drag == Some(rev)),
+            Effect::Adopted => self.pointer.as_ref().is_some_and(|p| {
+                !self
+                    .delivery
+                    .shown
+                    .as_ref()
+                    .is_some_and(|s| s.slots.iter().any(|(id, _)| *id == p.slot))
+            }),
+        };
+        if lost {
+            self.pointer = None;
+            self.model.cancel();
         }
-        true
+        self.offer()
     }
 
-    pub fn discard(&mut self, revision: i64) -> bool {
-        if !self.pending_matches(revision) {
-            return false;
-        }
-        self.pending = None;
-        if self
-            .capture
-            .as_ref()
-            .is_some_and(|(_, c)| c.revision == revision)
-        {
-            self.cancel();
-        }
-        true
+    pub fn configure(&mut self, scope: i64, viewport: Option<Viewport>) -> Option<M::Frame> {
+        self.resolve(Event::Configure(scope, viewport))
+    }
+    pub fn adopt(&mut self, revision: i64) -> Option<M::Frame> {
+        self.resolve(Event::Adopt(revision))
+    }
+    pub fn discard(&mut self, revision: i64) -> Option<M::Frame> {
+        self.resolve(Event::Discard(revision))
+    }
+    pub fn reconnect(&mut self) -> Option<M::Frame> {
+        self.resolve(Event::Reconnect)
     }
 
-    fn pending_matches(&self, revision: i64) -> bool {
-        self.pending
-            .as_ref()
-            .is_some_and(|s| s.revision == revision)
-    }
-
-    fn snapshot(&self, revision: i64) -> Option<&Snapshot<K>> {
-        [self.shown.as_ref(), self.pending.as_ref()]
-            .into_iter()
-            .flatten()
-            .find(|s| s.current && s.revision == revision)
+    pub fn stop(&mut self) -> Option<M::Frame> {
+        self.pointer = None;
+        self.model.stop();
+        self.offer()
     }
 
     fn target(&self, revision: i64, x: f64, y: f64) -> Option<(&str, CanvasRect)> {
-        self.viewport?
-            .rect(0., 0., 1., 1.)?
-            .contains(x, y)
-            .then_some(())?;
-        self.snapshot(revision)?.hit(x, y)
+        if !self.viewport()?.rect(0., 0., 1., 1.)?.contains(x, y) {
+            return None;
+        }
+        self.delivery.snapshot(revision)?.hit(x, y)
     }
-
     pub fn hit(&self, revision: i64, x: f64, y: f64) -> Option<&str> {
         self.target(revision, x, y).map(|(id, _)| id)
     }
-
-    pub fn begin(&mut self, revision: i64, slot: &str, x: f64, y: f64) -> Option<Capture<K>> {
-        if self.capture.is_some() {
+    pub fn begin(&mut self, revision: i64, slot: &str, x: f64, y: f64) -> Option<Capture<M::Key>> {
+        if self.pointer.is_some() {
             return None;
         }
-        let snapshot = self.snapshot(revision)?;
         let (target, rect) = self.target(revision, x, y)?;
         if target != slot {
             return None;
         }
-        let key = snapshot.key;
+        let key = self.delivery.snapshot(revision)?.key;
         self.sequence += 1;
         let capture = Capture {
             operation: self.sequence,
-            revision,
             key,
             rect,
             x,
             y,
         };
-        self.capture = Some((slot.to_owned(), capture));
+        self.pointer = Some(Pointer {
+            slot: slot.to_owned(),
+            down: revision,
+            drag: None,
+            capture,
+        });
         Some(capture)
     }
 
     pub fn captured(&self) -> bool {
-        self.capture.is_some()
+        self.pointer.is_some()
     }
-    pub fn capture(&self, operation: i64) -> Option<Capture<K>> {
-        self.capture
-            .as_ref()
-            .map(|(_, c)| *c)
-            .filter(|c| c.operation == operation)
+
+    /// Only the *first* recognized movement updates the visual origin. Never
+    /// use subsequent preview frames as the basis of the next movement.
+    pub fn drag(&mut self, operation: i64, revision: i64) -> Option<Capture<M::Key>> {
+        let p = self
+            .pointer
+            .as_mut()
+            .filter(|p| p.capture.operation == operation)?;
+        if p.drag.is_none() {
+            let layout = self.delivery.snapshot(revision)?;
+            if revision < p.down || !layout.slots.iter().any(|(id, _)| *id == p.slot) {
+                return None;
+            }
+            p.capture.key = layout.key;
+            p.drag = Some(revision);
+        }
+        Some(p.capture)
     }
-    pub fn end(&mut self, operation: i64) -> Option<Capture<K>> {
-        self.capture(operation)?;
-        self.capture.take().map(|(_, c)| c)
+
+    pub fn end(&mut self, operation: i64) -> Option<Capture<M::Key>> {
+        if self.pointer.as_ref()?.capture.operation != operation {
+            return None;
+        }
+        self.pointer.take().map(|p| p.capture)
     }
-    pub fn cancel(&mut self) {
-        self.capture = None;
+
+    pub fn cancel(&mut self, operation: i64) -> Option<M::Frame> {
+        self.end(operation)?;
+        self.model.cancel();
+        self.offer()
     }
 }

@@ -15,11 +15,15 @@ use whit_canvas::{CanvasFrame, CanvasLayer, CanvasRect, Scene};
 pub fn canvas_load(slot_count: i32, alternating: bool, step: i32) -> CanvasFrame {
     let count = slot_count.clamp(0, 256);
     let phase = step.rem_euclid(2);
-    let rect = |i: i32, side: f64, offset: f64| CanvasRect {
-        left: f64::from(i % 16) * 45. + offset,
-        top: f64::from(i / 16) * 30. + offset,
-        width: side,
-        height: side,
+    let rect = |i: i32, side: f64, offset: f64| {
+        let left = f64::from(i % 16) * 45. + offset;
+        let top = f64::from(i / 16) * 30. + offset;
+        CanvasRect {
+            left,
+            top,
+            right: left + side,
+            bottom: top + side,
+        }
     };
     let mut layers = Vec::new();
     let slot = |i| CanvasLayer::slot(i32::to_string(&i), rect(i, 10., f64::from(phase) * 3.));

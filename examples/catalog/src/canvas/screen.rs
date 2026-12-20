@@ -2,7 +2,7 @@
 use super::{CanvasTriangle, prism};
 use std::f64::consts::TAU;
 use std::sync::{Arc, Mutex};
-use whit_canvas::{CanvasFrame, CanvasLayer, Capture, Presenter, Scene, Viewport};
+use whit_canvas::{CanvasFrame, CanvasLayer, Capture, Model, Presenter, Scene, Viewport};
 
 const STOPS: i32 = 12;
 const SPIN_MS: i64 = 320;
@@ -43,7 +43,7 @@ fn layers(v: Viewport, front: bool) -> Option<Scene> {
 fn select(press: Capture<Pose>, x: f64) -> i32 {
     let start = press.key.position;
     let stop = start.floor() as i32;
-    let step = press.rect.width / f64::from(STOPS);
+    let step = press.rect.width() / f64::from(STOPS);
     // Test the boundaries in stage coordinates. Ties go to the higher stop.
     let count = (-STOPS..=STOPS)
         .take_while(|&n| x >= press.x + (f64::from(stop + n) + 0.5 - start) * step)
@@ -59,7 +59,6 @@ struct Spin {
 
 #[derive(Default)]
 struct Session {
-    presenter: Presenter<Pose>,
     behind: bool,
     taps: i32,
     angle: i32,
@@ -67,10 +66,13 @@ struct Session {
     spin: Option<Spin>,
 }
 
-impl Session {
-    fn offer(&mut self) -> Option<PrismFrame> {
+impl Model for Session {
+    type Key = Pose;
+    type Frame = PrismFrame;
+
+    fn key(&self) -> Pose {
         let angle = self.preview.unwrap_or(self.angle);
-        let key = Pose {
+        Pose {
             front: !self.behind,
             taps: self.taps,
             angle,
@@ -79,8 +81,14 @@ impl Session {
                 .as_ref()
                 .map_or(f64::from(angle), |spin| spin.position),
             animating: self.spin.is_some(),
-        };
-        let canvas = self.presenter.offer(key, |v| layers(v, key.front))?;
+        }
+    }
+
+    fn scene(key: Pose, v: Viewport) -> Option<Scene> {
+        layers(v, key.front)
+    }
+
+    fn frame(key: Pose, canvas: CanvasFrame) -> PrismFrame {
         let panel = canvas
             .layers
             .iter()
@@ -91,24 +99,29 @@ impl Session {
             .expect("prism panel");
         let triangles = prism::project(
             key.position * TAU / f64::from(STOPS),
-            panel.width / panel.height,
+            panel.width() / panel.height(),
         );
-        Some(PrismFrame {
+        PrismFrame {
             canvas,
             front: key.front,
             taps: key.taps,
-            angle,
+            angle: key.angle,
             animating: key.animating,
             triangles,
-        })
+        }
+    }
+
+    fn cancel(&mut self) {
+        self.preview = None;
     }
 
     fn stop(&mut self) {
-        self.presenter.cancel();
-        self.preview = None;
+        self.cancel();
         self.spin = None;
     }
+}
 
+impl Session {
     fn sample(&mut self, now: i64, reduced: bool) {
         let Some(spin) = &mut self.spin else { return };
         let elapsed = now.saturating_sub(spin.start);
@@ -142,7 +155,15 @@ impl Session {
 }
 
 #[derive(Default, uniffi::Object)]
-pub struct PrismScreen(Mutex<Session>);
+pub struct PrismScreen(Mutex<Presenter<Session>>);
+
+impl PrismScreen {
+    fn presenter(&self) -> std::sync::MutexGuard<'_, Presenter<Session>> {
+        self.0.lock().unwrap()
+    }
+}
+
+whit_canvas::export_lifecycle!(PrismScreen, PrismFrame, presenter);
 
 #[uniffi::export]
 impl PrismScreen {
@@ -151,85 +172,45 @@ impl PrismScreen {
         Arc::new(Self::default())
     }
 
-    pub fn resize(&self, width: f64, height: f64, pixels_per_unit: f64) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        let scope = s.presenter.scope();
-        if s.presenter
-            .configure(scope, Viewport::new(width, height, pixels_per_unit))
-        {
-            s.stop();
-        }
-        s.offer()
-    }
-
-    pub fn adopt(&self, revision: i64) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        if !s.presenter.adopt(revision) {
-            return None;
-        }
-        s.offer()
-    }
-
-    pub fn discard(&self, revision: i64) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        if !s.presenter.discard(revision) {
-            return None;
-        }
-        if !s.presenter.captured() {
-            s.preview = None;
-        }
-        s.offer()
-    }
-
-    pub fn reconnect(&self) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        s.stop();
-        s.presenter.reconnect();
-        s.offer()
-    }
-
     pub fn toggle(&self) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        s.behind = !s.behind;
+        let mut s = self.presenter();
+        s.model.behind = !s.model.behind;
         s.offer()
     }
 
     pub fn reset(&self) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        s.stop();
-        let scope = s.presenter.scope() + 1;
-        let v = s.presenter.viewport();
-        s.presenter.configure(scope, v);
-        s.taps = 0;
-        s.angle = 0;
-        s.behind = false;
-        s.offer()
+        let mut s = self.presenter();
+        s.model = Session::default();
+        let scope = s.scope() + 1;
+        let viewport = s.viewport();
+        s.configure(scope, viewport)
     }
 
     pub fn begin(&self, revision: i64, x: f64, y: f64) -> i64 {
-        self.0
-            .lock()
-            .unwrap()
-            .presenter
+        self.presenter()
             .begin(revision, "panel", x, y)
-            .map_or(0, |c| c.operation)
+            .map_or(0, |p| p.operation)
     }
 
-    pub fn drag(&self, operation: i64, x: f64) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        let press = s.presenter.capture(operation).filter(|_| x.is_finite())?;
-        s.spin = None;
-        s.preview = Some(select(press, x));
+    pub fn drag(&self, operation: i64, revision: i64, x: f64) -> Option<PrismFrame> {
+        if !x.is_finite() {
+            return None;
+        }
+        let mut s = self.presenter();
+        let press = s.drag(operation, revision)?;
+        s.model.spin = None;
+        s.model.preview = Some(select(press, x));
         s.offer()
     }
 
-    pub fn end_drag(&self, operation: i64, x: f64) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        let press = s.presenter.end(operation)?;
-        s.stop();
-        if x.is_finite() {
-            s.angle = select(press, x);
-        }
+    pub fn end_drag(&self, operation: i64, revision: i64, x: f64) -> Option<PrismFrame> {
+        let mut s = self.presenter();
+        let Some(press) = s.drag(operation, revision).filter(|_| x.is_finite()) else {
+            return s.cancel(operation);
+        };
+        s.end(operation)?;
+        s.model.stop();
+        s.model.angle = select(press, x);
         s.offer()
     }
 
@@ -242,58 +223,39 @@ impl PrismScreen {
         now_ms: i64,
         reduce_motion: bool,
     ) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        s.presenter.end(operation)?;
-        if s.preview.take().is_none() && s.presenter.hit(revision, x, y) == Some("panel") {
-            s.rotate(now_ms, reduce_motion);
+        let mut s = self.presenter();
+        s.end(operation)?;
+        if s.model.preview.take().is_none() && s.hit(revision, x, y) == Some("panel") {
+            s.model.rotate(now_ms, reduce_motion);
         }
-        s.offer()
-    }
-
-    pub fn cancel(&self, operation: i64) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        s.presenter.end(operation)?;
-        s.preview = None;
         s.offer()
     }
 
     pub fn activate(&self, scope: i64, now_ms: i64, reduce_motion: bool) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        if s.presenter.scope() != scope
-            || s.presenter.captured()
-            || s.presenter.viewport().is_none()
-        {
+        let mut s = self.presenter();
+        if s.scope() != scope || s.captured() || s.viewport().is_none() {
             return None;
         }
-        s.rotate(now_ms, reduce_motion);
+        s.model.rotate(now_ms, reduce_motion);
         s.offer()
     }
 
     pub fn adjust(&self, scope: i64, delta: i32) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        if s.presenter.scope() != scope
-            || s.presenter.captured()
-            || s.presenter.viewport().is_none()
-        {
+        let mut s = self.presenter();
+        if s.scope() != scope || s.captured() || s.viewport().is_none() {
             return None;
         }
-        s.spin = None;
-        s.angle = (s.angle + delta.signum()).rem_euclid(STOPS);
+        s.model.spin = None;
+        s.model.angle = (s.model.angle + delta.signum()).rem_euclid(STOPS);
         s.offer()
     }
 
     pub fn tick(&self, now_ms: i64, reduce_motion: bool) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
+        let mut s = self.presenter();
         // While a finger is down, keep the captured pose as the drag origin.
-        if !s.presenter.captured() {
-            s.sample(now_ms, reduce_motion);
+        if !s.captured() {
+            s.model.sample(now_ms, reduce_motion);
         }
-        s.offer()
-    }
-
-    pub fn stop(&self) -> Option<PrismFrame> {
-        let mut s = self.0.lock().unwrap();
-        s.stop();
         s.offer()
     }
 }
@@ -346,10 +308,10 @@ mod tests {
     fn scope_and_viewport_changes_invalidate_operations_immediately() {
         let (s, a) = ready();
         let op = s.begin(a.canvas.revision, 180., 84.);
-        let preview = s.drag(op, 225.).unwrap();
+        let preview = s.drag(op, a.canvas.revision, 225.).unwrap();
         assert!(s.reset().is_none());
         assert_eq!(s.begin(a.canvas.revision, 180., 84.), 0);
-        assert!(s.end_drag(op, 225.).is_none());
+        assert!(s.end_drag(op, a.canvas.revision, 225.).is_none());
         let next = s.adopt(preview.canvas.revision).unwrap();
         assert_ne!(a.canvas.scope, next.canvas.scope);
         assert_eq!(next.angle, 0);
@@ -360,7 +322,7 @@ mod tests {
         assert!(s.resize(0., 0., 2.).is_none());
         let resumed = s.resize(360., 240., 2.).unwrap();
         assert!(s.adopt(resumed.canvas.revision).is_none());
-        assert!(s.end_drag(press, 220.).is_none());
+        assert!(s.end_drag(press, resumed.canvas.revision, 220.).is_none());
         let press = s.begin(resumed.canvas.revision, 180., 84.);
         let scaled = s.resize(360., 240., 3.).unwrap();
         assert_eq!(scaled.canvas.scope, next.canvas.scope);
@@ -369,56 +331,6 @@ mod tests {
                 .is_none()
         );
         assert!(s.adopt(scaled.canvas.revision).is_none());
-    }
-
-    #[test]
-    fn release_or_cancel_wins_over_every_pending_preview() {
-        // Four moves and a release, each at either stop, with or without an
-        // intervening UI commit. Exercise the real screen handle, including A-B-A.
-        for mut bits in 0..1024 {
-            let (s, a) = ready();
-            let op = s.begin(a.canvas.revision, 180., 84.);
-            let mut pending = None;
-            let mut visible = 0;
-            for step in 0..5 {
-                if bits & 1 != 0
-                    && let Some(id) = pending.take()
-                    && let Some(frame) = s.adopt(id)
-                {
-                    visible = frame.angle;
-                    pending = Some(frame.canvas.revision);
-                }
-                let stop = (bits >> 1) & 1;
-                let x = 180. + f64::from(stop) * 22.5;
-                bits >>= 2;
-                let result = if step == 4 {
-                    s.end_drag(op, x)
-                } else {
-                    s.drag(op, x)
-                };
-                if let Some(frame) = result {
-                    assert!(pending.is_none());
-                    visible = frame.angle;
-                    pending = Some(frame.canvas.revision);
-                }
-                if step == 4 {
-                    while let Some(id) = pending.take() {
-                        if let Some(frame) = s.adopt(id) {
-                            visible = frame.angle;
-                            pending = Some(frame.canvas.revision);
-                        }
-                    }
-                    assert_eq!(visible, stop);
-                    assert!(s.end_drag(op, 300.).is_none());
-                    assert!(s.cancel(op).is_none());
-                }
-            }
-        }
-        let (s, a) = ready();
-        let op = s.begin(a.canvas.revision, 180., 84.);
-        let preview = s.drag(op, 225.).unwrap();
-        assert!(s.cancel(op).is_none());
-        assert_eq!(s.adopt(preview.canvas.revision).unwrap().angle, 0);
     }
 
     #[test]
@@ -432,7 +344,7 @@ mod tests {
             let op = s.begin(shown.canvas.revision, 180., 84.);
             assert_ne!(op, 0);
             assert!(s.tick(320, false).is_none());
-            let drag = s.drag(op, 180. + dx).unwrap();
+            let drag = s.drag(op, shown.canvas.revision, 180. + dx).unwrap();
             assert_eq!(drag.angle, 0);
             assert!(!drag.animating);
             assert_eq!(drag.triangles, a.triangles);
@@ -446,12 +358,15 @@ mod tests {
         let (s, a) = ready();
         let op = s.begin(a.canvas.revision, 180., 84.);
         let boundary = 191.25_f64;
-        assert!(s.drag(op, boundary.next_down()).is_none());
-        let one = s.drag(op, boundary).unwrap();
+        assert!(
+            s.drag(op, a.canvas.revision, boundary.next_down())
+                .is_none()
+        );
+        let one = s.drag(op, a.canvas.revision, boundary).unwrap();
         assert_eq!(one.angle, 1);
         assert!(s.adopt(one.canvas.revision).is_none());
-        assert!(s.drag(op, boundary.next_up()).is_none());
-        assert!(s.end_drag(op, boundary).is_none());
+        assert!(s.drag(op, a.canvas.revision, boundary.next_up()).is_none());
+        assert!(s.end_drag(op, one.canvas.revision, boundary).is_none());
         for step in 2..=STOPS {
             let frame = s.adjust(a.canvas.scope, 1).unwrap();
             assert_eq!(frame.angle, step % STOPS);

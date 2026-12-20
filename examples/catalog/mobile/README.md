@@ -92,13 +92,13 @@ editor keep their reading order across both layouts. [SwiftUI](ios/CanvasDemo.sw
 and [Compose](android/src/main/java/dev/whit/catalog/CanvasDemo.kt) use the same
 ordered frame. A decoration has no input handler or accessibility stop.
 
-The [Prism screen](../src/canvas/screen.rs) uses a presenter with one visible layout and at
-most one pending layout. Apply each returned frame and acknowledge its revision
-once the UI has adopted it. Apply any frame returned by that acknowledgement
-too. While a frame is pending, input updates the model synchronously. This
-keeps the last drag position even if a finger reverses before the UI catches
-up. A press uses the displayed revision. Its operation ID survives changes to
-the drawing order, and is invalidated on resize, reset or cancellation.
+Both examples share the Rust presenter and [SwiftUI](../../../canvas/swift)
+and [Compose](../../../canvas/kotlin) hosts. The hosts measure, acknowledge
+each applied revision and reconnect after detachment. The presenter returns
+any deferred change with the acknowledgement. While rotating, hold the gem
+and drag it a short distance. A turn displayed between touch-down and drag
+recognition should remain the starting pose. Moving the divider should
+never change the initial finger offset.
 
 The [gem](../src/canvas/prism.rs) is an example of app-owned slot content.
 Rust projects the 3D vertices and shades the visible faces. An MTKView

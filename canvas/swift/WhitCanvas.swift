@@ -1,5 +1,10 @@
 import SwiftUI
 
+extension CanvasRect {
+    var width: Double { right - left }
+    var height: Double { bottom - top }
+}
+
 /// Draw runs and native controls remain siblings as the paint order changes.
 /// The host provides a frame in points, measured from the stage's top left.
 struct WhitCanvas<Slot: View>: View {

@@ -1,11 +1,11 @@
 import SwiftUI
 
-extension FieldsFrame: DemoFrame {}
-extension FieldsScreen: DemoScreen { typealias Output = FieldsFrame }
+extension FieldsFrame: CanvasOutput {}
+extension FieldsScreen: CanvasHorizontalScreen { typealias Output = FieldsFrame }
 
 struct FieldsDemo: View {
     @Environment(\.scenePhase) private var phase
-    @State private var host = DemoHost(FieldsScreen())
+    @State private var host = CanvasHost(FieldsScreen())
     @State private var scheduled = false
     @FocusState private var editing: String?
 
@@ -36,13 +36,15 @@ struct FieldsDemo: View {
                     }
                 }
                 .buttonStyle(.bordered)
-                DemoStage(host: host) { frame, id, _ in
+                CanvasStage(host: host) { frame, id, _ in
                     switch id {
                     case "a", "b": Editor(id: id, focus: $editing)
                     case "divider": divider(frame)
                     default: EmptyView()
                     }
                 }
+                .aspectRatio(1.5, contentMode: .fit)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
                 Button(scheduled ? "Cancel swap" : "Swap in 5 seconds") {
                     scheduled.toggle()
                 }
@@ -70,7 +72,7 @@ struct FieldsDemo: View {
     private func divider(_ frame: FieldsFrame) -> some View {
         Knob()
             .contentShape(Rectangle())
-            .modifier(DemoPan(host: host, revision: frame.canvas.revision))
+            .canvasHorizontalInput(host)
             .accessibilityElement(children: .ignore)
             .accessibilityIdentifier("field-divider")
             .accessibilityLabel("Divider")

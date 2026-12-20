@@ -13,6 +13,7 @@ targets:
       - FieldsDemo.swift
       - ../../swift/FieldsFixture.swift
       - ../../../../canvas/swift/WhitCanvas.swift
+      - ../../../../canvas/swift/CanvasHost.swift
       - PrismPanel.swift
       - ../../swift/ManualDirectory.swift
       # Real compile inputs even on the first build, before the files exist.

@@ -3,6 +3,7 @@ import uniffi.whit_catalog.*
 
 fun main() {
     checkCanvasLayers()
+    checkPendingTurn()
     checkFields()
     if (System.getenv("WHIT_BENCH") == "1") benchmarkCanvas()
     checkLoading()
@@ -79,7 +80,7 @@ private fun checkCanvasLayers() = PrismScreen().use { screen ->
     check(initial.triangles.isNotEmpty() && initial.triangles == toggled.triangles)
     // The host is still showing front. Finish before it applies back.
     val press = screen.begin(front.revision, 360.0, 168.0)
-    check(press != 0L && screen.endDrag(press, 450.0) == null)
+    check(press != 0L && screen.endDrag(press, front.revision, 450.0) == null)
     val final = screen.adopt(back.revision)!!
     check(final.angle == 2 && !final.front && final.triangles != toggled.triangles)
     check(screen.adopt(final.canvas.revision) == null)
@@ -93,11 +94,31 @@ private fun checkCanvasLayers() = PrismScreen().use { screen ->
     val partial = screen.tick(40L, false)!!
     check(screen.adopt(partial.canvas.revision) == null)
     val drag = screen.begin(partial.canvas.revision, 360.0, 168.0)
-    val reversed = screen.drag(drag, 342.0)!!
+    val reversed = screen.drag(drag, partial.canvas.revision, 342.0)!!
     check(!reversed.animating)
     check(screen.adopt(reversed.canvas.revision) == null)
     val target = screen.cancel(drag)!!
     check(target.angle == 1 && target.triangles != reversed.triangles)
+}
+
+private fun checkPendingTurn() = PrismScreen().use { screen ->
+    val initial = screen.resize(720.0, 480.0, 1.0)!!.canvas
+    check(screen.adopt(initial.revision) == null)
+    val turn = screen.activate(initial.scope, 0L, false)!!
+    check(screen.adopt(turn.canvas.revision) == null)
+    val partial = screen.tick(40L, false)!!
+    check(screen.adopt(partial.canvas.revision) == null)
+
+    // The turn's final pose reaches the screen between touch-down and the first move.
+    val final = screen.tick(320L, false)!!
+    val op = screen.begin(partial.canvas.revision, 360.0, 168.0)
+    check(op != 0L && screen.adopt(final.canvas.revision) == null)
+    val moved = screen.drag(op, final.canvas.revision, 378.0) ?: final
+    check(moved.angle == 1 && moved.triangles == final.triangles)
+    if (moved.canvas.revision != final.canvas.revision) {
+        check(screen.adopt(moved.canvas.revision) == null)
+    }
+    check(screen.endDrag(op, moved.canvas.revision, 450.0)?.angle == 3)
 }
 
 private fun checkFields() = FieldsScreen().use { screen ->
@@ -128,20 +149,22 @@ private fun benchmarkCanvas() = PrismScreen().use { screen ->
     val frame = screen.resize(720.0, 480.0, 1.0)!!.canvas
     check(screen.adopt(frame.revision) == null)
     val op = screen.begin(frame.revision, 360.0, 168.0)
+    var shown = frame.revision
     val changed = LongArray(4000)
     val unchanged = LongArray(4000)
     for (i in changed.indices) {
         val x = if (i % 2 == 0) 450.0 else 360.0
         val start = System.nanoTime()
-        val next = screen.drag(op, x)!!
+        val next = screen.drag(op, shown, x)!!
         check(screen.adopt(next.canvas.revision) == null)
         changed[i] = System.nanoTime() - start
+        shown = next.canvas.revision
         check(next.triangles.isNotEmpty())
         val repeatStart = System.nanoTime()
-        check(screen.drag(op, x) == null)
+        check(screen.drag(op, shown, x) == null)
         unchanged[i] = System.nanoTime() - repeatStart
     }
-    check(screen.endDrag(op, 360.0) == null)
+    check(screen.endDrag(op, shown, 360.0) == null)
     for ((name, samples) in listOf("drag + adopt" to changed, "unchanged drag" to unchanged)) {
         val t = samples.drop(1000).sorted()
         println("Kotlin $name p50/p95/p99 ns: ${t[1499]}/${t[2849]}/${t[2969]}")

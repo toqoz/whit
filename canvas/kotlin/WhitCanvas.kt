@@ -21,6 +21,10 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 import uniffi.whit_canvas.CanvasFrame
 import uniffi.whit_canvas.CanvasLayer
+import uniffi.whit_canvas.CanvasRect
+
+val CanvasRect.width: Double get() = right - left
+val CanvasRect.height: Double get() = bottom - top
 
 /**
  * Draw a prepared frame at its measured pixel size. Apply the supplied modifier

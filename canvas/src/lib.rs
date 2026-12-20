@@ -2,8 +2,9 @@
 #[cfg(feature = "uniffi")]
 uniffi::setup_scaffolding!();
 
+mod delivery;
 mod presenter;
-pub use presenter::{Capture, Presenter};
+pub use presenter::{Capture, Model, Presenter};
 
 use std::collections::HashSet;
 
@@ -12,22 +13,29 @@ use std::collections::HashSet;
 pub struct CanvasRect {
     pub left: f64,
     pub top: f64,
-    pub width: f64,
-    pub height: f64,
+    pub right: f64,
+    pub bottom: f64,
 }
 
 impl CanvasRect {
-    fn valid(self) -> bool {
-        self.width > 0.
-            && self.height > 0.
-            && self.left.is_finite()
-            && self.top.is_finite()
-            && (self.left + self.width).is_finite()
-            && (self.top + self.height).is_finite()
+    pub fn width(self) -> f64 {
+        self.right - self.left
+    }
+    pub fn height(self) -> f64 {
+        self.bottom - self.top
     }
 
+    fn valid(self) -> bool {
+        self.left < self.right
+            && self.top < self.bottom
+            && self.width().is_finite()
+            && self.height().is_finite()
+    }
+
+    /// Half-open edges. Reconstructing an edge from an origin and an extent
+    /// can move it by one ULP at 3x, even after pixel snapping.
     pub fn contains(self, x: f64, y: f64) -> bool {
-        self.left <= x && x < self.left + self.width && self.top <= y && y < self.top + self.height
+        self.left <= x && x < self.right && self.top <= y && y < self.bottom
     }
 }
 
@@ -57,7 +65,7 @@ impl Viewport {
     }
 
     /// Place a rectangle given fractional edges. Snap shared edges once in
-    /// physical pixels, then derive the sizes used by paint, slots and hit tests.
+    /// physical pixels. Keep those exact edges for drawing and hit testing.
     pub fn rect(self, left: f64, top: f64, right: f64, bottom: f64) -> Option<CanvasRect> {
         let snap = |n: f64| (n * self.pixels_per_unit).round() / self.pixels_per_unit;
         let left = snap(left * self.width);
@@ -65,8 +73,8 @@ impl Viewport {
         let r = CanvasRect {
             left,
             top,
-            width: snap(right * self.width) - left,
-            height: snap(bottom * self.height) - top,
+            right: snap(right * self.width),
+            bottom: snap(bottom * self.height),
         };
         r.valid().then_some(r)
     }
@@ -178,4 +186,42 @@ impl Scene {
             reading_order: self.reading_order,
         }
     }
+}
+
+/// Export the shared lifecycle of a UniFFI screen. The third argument names
+/// an accessor returning mutable access to the screen's [Presenter], such as
+/// a MutexGuard. The application controls how input methods are exported.
+#[cfg(feature = "uniffi")]
+#[macro_export]
+macro_rules! export_lifecycle {
+    ($screen:ident, $frame:ident, $access:ident) => {
+        #[::uniffi::export]
+        impl $screen {
+            pub fn resize(&self, width: f64, height: f64, pixels_per_unit: f64) -> Option<$frame> {
+                let mut p = self.$access();
+                let scope = p.scope();
+                p.configure(scope, $crate::Viewport::new(width, height, pixels_per_unit))
+            }
+
+            pub fn adopt(&self, revision: i64) -> Option<$frame> {
+                self.$access().adopt(revision)
+            }
+
+            pub fn discard(&self, revision: i64) -> Option<$frame> {
+                self.$access().discard(revision)
+            }
+
+            pub fn reconnect(&self) -> Option<$frame> {
+                self.$access().reconnect()
+            }
+
+            pub fn cancel(&self, operation: i64) -> Option<$frame> {
+                self.$access().cancel(operation)
+            }
+
+            pub fn stop(&self) -> Option<$frame> {
+                self.$access().stop()
+            }
+        }
+    };
 }

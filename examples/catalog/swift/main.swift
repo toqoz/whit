@@ -71,7 +71,7 @@ private func checkCanvasLayers() {
     precondition(!initial.triangles.isEmpty && initial.triangles == toggled.triangles)
     // The host is still showing front. Finish before it applies back.
     let press = screen.begin(revision: front.revision, x: 180, y: 84)
-    precondition(press != 0 && screen.endDrag(operation: press, x: 225) == nil)
+    precondition(press != 0 && screen.endDrag(operation: press, revision: front.revision, x: 225) == nil)
     let final = screen.adopt(revision: back.revision)!
     precondition(final.angle == 2 && !final.front && final.triangles != toggled.triangles)
     precondition(screen.adopt(revision: final.canvas.revision) == nil)
@@ -85,11 +85,32 @@ private func checkCanvasLayers() {
     let partial = screen.tick(nowMs: 40, reduceMotion: false)!
     precondition(screen.adopt(revision: partial.canvas.revision) == nil)
     let drag = screen.begin(revision: partial.canvas.revision, x: 180, y: 84)
-    let reversed = screen.drag(operation: drag, x: 171)!
+    let reversed = screen.drag(operation: drag, revision: partial.canvas.revision, x: 171)!
     precondition(!reversed.animating)
     precondition(screen.adopt(revision: reversed.canvas.revision) == nil)
     let target = screen.cancel(operation: drag)!
     precondition(target.angle == 1 && target.triangles != reversed.triangles)
+}
+
+private func checkPendingTurn() {
+    let screen = PrismScreen()
+    let initial = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!.canvas
+    precondition(screen.adopt(revision: initial.revision) == nil)
+    let turn = screen.activate(scope: initial.scope, nowMs: 0, reduceMotion: false)!
+    precondition(screen.adopt(revision: turn.canvas.revision) == nil)
+    let partial = screen.tick(nowMs: 40, reduceMotion: false)!
+    precondition(screen.adopt(revision: partial.canvas.revision) == nil)
+
+    // The turn's final pose reaches the screen between touch-down and the first move.
+    let final = screen.tick(nowMs: 320, reduceMotion: false)!
+    let op = screen.begin(revision: partial.canvas.revision, x: 180, y: 84)
+    precondition(op != 0 && screen.adopt(revision: final.canvas.revision) == nil)
+    let moved = screen.drag(operation: op, revision: final.canvas.revision, x: 189) ?? final
+    precondition(moved.angle == 1 && moved.triangles == final.triangles)
+    if moved.canvas.revision != final.canvas.revision {
+        precondition(screen.adopt(revision: moved.canvas.revision) == nil)
+    }
+    precondition(screen.endDrag(operation: op, revision: moved.canvas.revision, x: 225)?.angle == 3)
 }
 
 private func checkFields() {
@@ -121,6 +142,7 @@ private func checkFields() {
 }
 
 checkCanvasLayers()
+checkPendingTurn()
 checkFields()
 
 if ProcessInfo.processInfo.environment["WHIT_BENCH"] == "1" {
@@ -128,21 +150,23 @@ if ProcessInfo.processInfo.environment["WHIT_BENCH"] == "1" {
     let frame = screen.resize(width: 360, height: 240, pixelsPerUnit: 2)!.canvas
     precondition(screen.adopt(revision: frame.revision) == nil)
     let op = screen.begin(revision: frame.revision, x: 180, y: 84)
+    var shown = frame.revision
     var changed: [UInt64] = [], unchanged: [UInt64] = []
     for i in 0..<4_000 {
         let x = i.isMultiple(of: 2) ? 225.0 : 180.0
         let start = DispatchTime.now().uptimeNanoseconds
-        let next = screen.drag(operation: op, x: x)!
+        let next = screen.drag(operation: op, revision: shown, x: x)!
         precondition(screen.adopt(revision: next.canvas.revision) == nil)
         let end = DispatchTime.now().uptimeNanoseconds
+        shown = next.canvas.revision
         precondition(!next.triangles.isEmpty)
         let repeatStart = DispatchTime.now().uptimeNanoseconds
-        precondition(screen.drag(operation: op, x: x) == nil)
+        precondition(screen.drag(operation: op, revision: shown, x: x) == nil)
         let repeatEnd = DispatchTime.now().uptimeNanoseconds
         changed.append(end - start)
         unchanged.append(repeatEnd - repeatStart)
     }
-    precondition(screen.endDrag(operation: op, x: 180) == nil)
+    precondition(screen.endDrag(operation: op, revision: shown, x: 180) == nil)
     for (name, samples) in [("drag + adopt", changed), ("unchanged drag", unchanged)] {
         let t = samples.dropFirst(1_000).sorted()
         print("Swift \(name) p50/p95/p99 ns: \(t[1499])/\(t[2849])/\(t[2969])")

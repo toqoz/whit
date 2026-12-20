@@ -11,7 +11,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.TextFieldValue
@@ -21,12 +20,13 @@ import kotlinx.coroutines.delay
 import uniffi.whit_canvas.CanvasFrame
 import uniffi.whit_catalog.FieldsFrame
 import uniffi.whit_catalog.FieldsScreen
-import whit.canvas.WhitCanvas
+import whit.canvas.*
 
 @Composable
 internal fun FieldsDemo() {
     val host = rememberCanvasHost(
-        ::FieldsScreen, FieldsFrame::canvas, FieldsScreen::adopt, FieldsScreen::reconnect,
+        ::FieldsScreen, FieldsFrame::canvas, FieldsScreen::resize,
+        FieldsScreen::adopt, FieldsScreen::reconnect, FieldsScreen::stop,
     )
     val frame = host.frame
     val active = LocalWindowInfo.current.isWindowFocused
@@ -43,7 +43,6 @@ internal fun FieldsDemo() {
     LaunchedEffect(active, scheduled) {
         if (!active) {
             scheduled = false
-            host.update { stop() }
         } else if (scheduled) {
             delay(5_000)
             host.update { swap() }
@@ -78,18 +77,11 @@ internal fun FieldsDemo() {
                 host.update { reset() }
             }) { Text("Reset") }
         }
-        val stage = line.aspectRatio(1.5f).onSizeChanged {
-            host.update { resize(it.width.toDouble(), it.height.toDouble(), 1.0) }
-        }
-        val input = if (frame == null) Modifier else Modifier.horizontalInput(
-            frame.canvas,
-            begin = { rev, p -> host.begin { begin(rev, p.x.toDouble(), p.y.toDouble()) } },
-            move = { op, x -> host.update { drag(op, x) } },
-            end = { op, x -> host.update { endDrag(op, x) } },
-            cancel = { op -> host.update { cancel(op) } },
+        val stage = line.aspectRatio(1.5f).canvasViewport(host).horizontalCanvasInput(
+            host, FieldsScreen::begin, FieldsScreen::drag, FieldsScreen::endDrag, FieldsScreen::cancel,
         )
         FieldsStage(
-            frame?.canvas, frame?.split ?: 0, stage.then(input),
+            frame?.canvas, frame?.split ?: 0, stage,
             onFirstFocus = { editingFirst = it },
             adjust = { scope, delta -> host.update { adjust(scope, delta) } },
         )
