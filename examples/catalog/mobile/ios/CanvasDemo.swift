@@ -43,6 +43,7 @@ struct CanvasDemo: View {
                         apply(screen.toggle())
                     }
                     .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("prism-order")
                     Button("Reset") {
                         scheduled = false
                         editing = false
@@ -86,10 +87,12 @@ struct CanvasDemo: View {
                         case .answer: AnswerSlot(focus: $editing)
                         }
                     }
-                    .onChange(of: frame.revision, initial: true) { _, revision in
-                        // Input refers to the frame SwiftUI applied, never a pending redraw.
-                        shown = revision
-                        apply(screen.adopt(revision: revision))
+                    // Acknowledgement can immediately yield a deferred frame. Keep
+                    // it outside the synchronous onChange pass that drives animation.
+                    .task(id: frame.revision) {
+                        guard !Task.isCancelled, display?.revision == frame.revision else { return }
+                        shown = frame.revision
+                        apply(screen.adopt(revision: frame.revision))
                     }
                 }
             }

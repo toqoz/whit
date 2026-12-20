@@ -32,12 +32,14 @@ final class CanvasUITests: XCTestCase {
         probe.tap()
         XCTAssertTrue(app.staticTexts["Panel taps: 1"].waitForExistence(timeout: 10))
 
-        app.buttons["Move stripe behind"].tap()
-        XCTAssertTrue(app.buttons["Bring stripe forward"].waitForExistence(timeout: 10))
+        let order = app.buttons["prism-order"]
+        XCTAssertEqual(order.label, "Move stripe behind")
+        order.tap()
         try checkPixel(at: panel.coordinate(withNormalizedOffset: point).screenPoint,
                        in: app.frame, expected: "panel background") {
             abs($0 - 18) <= 15 && abs($1 - 48) <= 15 && abs($2 - 71) <= 15
         }
+        XCTAssertEqual(order.label, "Bring stripe forward")
         let gem = panel.coordinate(withNormalizedOffset: CGVector(dx: 0.48, dy: 0.23))
         try checkPixel(at: gem.screenPoint, in: app.frame, expected: "visible blue or mint facet") {
             _, green, blue in green > 55 && blue > 90
@@ -47,8 +49,12 @@ final class CanvasUITests: XCTestCase {
         answer.tap()
         answer.typeText("763\n")
         XCTAssertEqual(answer.value as? String, "763")
-        app.buttons["Bring stripe forward"].tap()
-        XCTAssertTrue(app.buttons["Move stripe behind"].waitForExistence(timeout: 10))
+        order.tap()
+        try checkPixel(at: panel.coordinate(withNormalizedOffset: point).screenPoint,
+                       in: app.frame, expected: "restored gold stripe") {
+            $0 > 235 && abs($1 - 207) <= 15 && abs($2 - 101) <= 15
+        }
+        XCTAssertEqual(order.label, "Move stripe behind")
         XCTAssertEqual(answer.value as? String, "763")
         XCTAssertEqual(renderer.label, identity)
         XCTAssertTrue(app.staticTexts["Panel taps: 1"].exists)
@@ -81,6 +87,7 @@ final class CanvasUITests: XCTestCase {
             rgb = [Int(bytes[0]), Int(bytes[1]), Int(bytes[2])]
             if matches(rgb[0], rgb[1], rgb[2]) { return }
         } while Date() < deadline
+        print(XCUIApplication().debugDescription)
         XCTFail("Expected \(expected) near \(point), saw sRGB \(rgb)")
     }
 }
