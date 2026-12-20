@@ -9,6 +9,22 @@ class WhitLogBoxTest {
     private val report = "rust.panic file=note.rs line=12 column=4 message=write failed"
     private val frame = "rust.backtrace 0: [whit:v1 elf abcd aarch64 0x24] <unknown>"
 
+    @Test fun showNamesFirstAndKeepMarkersForOfflineDecoding() {
+        val component = "[whit:v2 component elf abcd aarch64 0x24]"
+        val external = "[whit:v2 external elf deab aarch64 0x40]"
+        val name = "sample::write at note.rs:12 <- sample::run"
+        val named = "rust.backtrace 2: $component $name"
+        box.report(report)
+        box.report(named)
+        assertEquals("2: $name", displayFrame(state.entries.single().frames.single()))
+        assertEquals("$report\n$named", state.entries.single().text())
+        assertEquals("3: $external", displayFrame("rust.backtrace 3: $external <unknown>"))
+        assertEquals("4: $component", displayFrame("rust.backtrace 4: $component"))
+        assertEquals("0: [whit:v1 elf abcd aarch64 0x24]", displayFrame(frame))
+        assertEquals("5: $name", displayFrame("rust.backtrace 5: $name"))
+        assertEquals("6: [whit:v2 truncated", displayFrame("rust.backtrace 6: [whit:v2 truncated"))
+    }
+
     @Test fun retainRawFramesOnTheRightPanic() {
         box.report("log: $report")
         box.report(frame)

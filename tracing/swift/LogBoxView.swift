@@ -111,7 +111,7 @@ private struct ReportSection: View {
             if !entry.frames.isEmpty {
                 DisclosureGroup("Rust backtrace (\(entry.frames.count))") {
                     ForEach(entry.frames.indices, id: \.self) { index in
-                        Text(verbatim: String(entry.frames[index].dropFirst("rust.backtrace ".count)))
+                        Text(verbatim: entry.displayFrame(at: index))
                             .font(.caption.monospaced())
                             .textSelection(.enabled)
                     }

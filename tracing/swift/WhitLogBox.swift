@@ -77,6 +77,17 @@ struct Entry: Identifiable, Sendable {
             .replacingOccurrences(of: " column=", with: ":")
     }
 
+    // Put resolved names first in the narrow sheet. Keep the entire marker
+    // for unresolved frames and always copy the original, unmodified lines.
+    func displayFrame(at index: Int) -> String {
+        let raw = frames[index].dropFirst("rust.backtrace ".count)
+        guard let marker = raw.range(of: ": [whit:v"),
+              let end = raw[marker.upperBound...].firstIndex(of: "]") else { return String(raw) }
+        let symbol = raw[end...].dropFirst(2)
+        guard !symbol.isEmpty, symbol != "<unknown>" else { return String(raw[...end]) }
+        return "\(raw[..<marker.lowerBound]): \(symbol)"
+    }
+
     var report: String { ([header] + frames).joined(separator: "\n") }
 }
 

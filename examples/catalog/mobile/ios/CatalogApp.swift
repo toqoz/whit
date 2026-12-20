@@ -13,7 +13,7 @@ private final class CatalogPanicLog: WhitLogSink, Sendable {
     init(_ box: WhitLogBox?) { self.box = box }
 
     func writeLine(line: String) {
-        system.writeLine(line: line)
+        system.writePanicLine(line)
         box?.report(line)
     }
 }

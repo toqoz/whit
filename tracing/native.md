@@ -211,23 +211,34 @@ To retain just the location, use
 `PanicOptions { location: true, message: false, backtrace: false }`.
 Disable all three to skip the worker entirely.
 
-Keep messages and stacks on a developer sink. String payloads can include
-application data and symbols can include paths even with location disabled.
-The hook copies up to 768 message bytes and captures the stack before
-unwinding. A separate bounded worker resolves symbols and emits a
-`rust.panic` line followed by up to 128 `rust.backtrace` lines. Symbol
-quality depends on the platform and build. A full queue or immediate
-process exit can lose reports.
+String payloads can include application data. Keep these messages on a
+developer sink. The hook copies up to 768 message bytes and collects up to
+128 return addresses before unwinding. It never acquires the symbol resolver's
+mutex. The small [capture crate](stack-capture/) isolates the audited stack
+walk for Android, Linux, macOS and 64-bit iOS. Other platforms report an
+unavailable stack. A full queue or immediate process exit can lose reports.
 
-On Android, Linux and Apple platforms the worker looks up each loaded
-image. When available it includes the ELF Build ID or Mach-O UUID, CPU
-architecture and unslid call-site address in a `[whit:v1 …]` marker. This
-lets [`whit symbolize`](../cli/README.md#symbolize-a-panic) recover locations
-even after Android strips the shipped library. Keep the markers intact
-and archive symbols on the build machine. The log carries no symbol files.
-Swift's `WhitSystemLog` marks the whole line private. If OSLog shows
-`<private>`, obtain the original frames from your developer sink or copy
-them from the Debug LogBox. A dSYM cannot restore a redacted address.
+A worker emits a `rust.panic` line followed by `rust.backtrace` lines. It
+reads the currently loaded images, so the library must stay loaded until
+the report is delivered. Each identified frame includes a `[whit:v2 …]`
+marker with its role, ELF Build ID or Mach-O UUID, CPU architecture and
+unslid call-site address. Debug builds also try to resolve names and source
+basenames. If that step panics, the worker keeps emitting the markers alone.
+Release builds skip on-device name lookup. Save the markers and archive
+the build's symbols for [offline symbolication](../cli/README.md#symbolize-a-panic).
+
+### Apple system logs
+
+In the Swift callback dedicated to this reporter, call
+`system.writePanicLine(line)` on a `WhitSystemLog`. The logger records the
+fixed panic header at error level and keeps the details private. Validated
+Mach-O markers are public at notice level, with any symbol text private.
+Ordinary `writeLine` output stays private at info level. Use that path if
+you also want to hide the markers. See the [Catalog sink](../examples/catalog/mobile/ios/CatalogApp.swift).
+
+System logs have retention limits. A caught panic does not automatically
+produce a TestFlight crash report. If a marker is redacted as `<private>`,
+obtain the original frames from your developer sink or the Debug LogBox.
 
 A previous hook and UniFFI can each expose the original message independently.
 When opting out, check the previous hook before chaining it. To suppress

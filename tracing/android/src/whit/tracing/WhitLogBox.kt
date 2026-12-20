@@ -4,6 +4,15 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
+// The marker is useful offline but can take several lines on a phone.
+private val markedFrame = Regex("""(\d+: )(\[whit:v[12] [^\]]+\])(?: (.*))?""")
+
+internal fun displayFrame(line: String): String {
+    val text = line.removePrefix("rust.backtrace ")
+    val (number, marker, symbol) = markedFrame.matchEntire(text)?.destructured ?: return text
+    return number + if (symbol.isBlank() || symbol == "<unknown>") marker else symbol
+}
+
 /** One process-local history per panic sink. Only include this source in Debug. */
 class WhitLogBox {
     internal data class Entry(

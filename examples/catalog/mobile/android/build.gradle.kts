@@ -25,6 +25,11 @@ android {
     }
 }
 
+// Keep Rust names and line tables in the installed app for the Debug LogBox.
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) {
+    it.packaging.jniLibs.keepDebugSymbols.add("**/libwhit_catalog.so")
+}
+
 kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     sourceSets.named("main") { kotlin.srcDir("../../../../restore/kotlin/src/main/kotlin") }

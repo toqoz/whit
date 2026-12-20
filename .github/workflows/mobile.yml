@@ -187,17 +187,23 @@ jobs:
           # Only main saves the cache, so pull requests cannot overwrite it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the catalog from a clean checkout
+        env:
+          CARGO_PROFILE_DEV_SPLIT_DEBUGINFO: "off"
         working-directory: examples/catalog/mobile
         run: |
           (cd ios && xcodegen generate)
           grep -q 'WhitModels.swift in Sources' ios/Catalog.xcodeproj/project.pbxproj
           xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$RUNNER_TEMP/debug" ARCHS=arm64 ENABLE_DEBUG_DYLIB=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
       - name: Symbolize both architectures in a universal dSYM
         run: |
           cargo build --locked -p whit-build
           python3 tools/test_symbolize_macos.py
+      - name: Recover a Rust panic from the Catalog simulator log
+        timeout-minutes: 6
+        run: python3 examples/catalog/mobile/ios/check-logbox.py "$RUNNER_TEMP/debug/Build/Products/Debug-iphonesimulator"
       - name: Package release device and universal simulator libraries
         run: |
           cargo run --locked -p whit-build -- build ios --locked --release --xcframework \

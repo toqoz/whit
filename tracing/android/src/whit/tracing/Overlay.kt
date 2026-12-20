@@ -92,7 +92,7 @@ fun WhitLogBox.Overlay() {
                             if (expanded) {
                                 items(event.frames) { frame ->
                                     Text(
-                                        frame.removePrefix("rust.backtrace "),
+                                        displayFrame(frame),
                                         fontFamily = FontFamily.Monospace,
                                         style = MaterialTheme.typography.bodySmall,
                                     )

@@ -35,7 +35,7 @@ final class PanicLog: WhitLogSink {
     init(_ box: WhitLogBox) { self.box = box }
 
     func writeLine(line: String) {
-        system.writeLine(line: line)
+        system.writePanicLine(line)
         box.report(line)
     }
 }
@@ -48,6 +48,21 @@ root and any sheet that can cover it. Guard these calls with `#if DEBUG`.
 Use `box.warning("…")` or `box.error("…")` from any thread for explicit
 messages. Ordinary tracing output is ignored. Reserve `report` for a single
 ordered panic stream, since stack lines belong to its most recent panic.
+
+## Apple system log
+
+Use `writePanicLine` only for lines from the Rust panic reporter. In Console,
+filter by your subsystem and the `whit` category. In Catalog, use
+`dev.whit.catalog`. The error entry identifies the panic. Notice entries
+include the frame number, component or external classification, Mach-O UUID,
+CPU architecture and unslid address. These fields remain visible when the
+system redacts the message, filenames and symbol names. Save those entries
+and the matching app dSYM for [offline symbolication](../../cli/README.md#symbolize-a-panic).
+
+To mark the entire line private, use `system.writeLine(line: line)` instead.
+Use that method for ordinary traces. A diagnostic profile can enable private
+data, and the system can discard older logs. LogBox copies contain the
+original text.
 
 Only send details that are safe for a developer to see and copy. The box
 keeps 20 reports in memory, up to 128 frames each, with 1 KiB per line.

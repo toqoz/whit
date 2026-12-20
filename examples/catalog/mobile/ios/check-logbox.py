@@ -1,0 +1,71 @@
+"""Recover a caught Rust panic from the simulator's public OSLog markers."""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+
+
+def xcrun(*args):
+    return subprocess.check_output(["xcrun", *args], text=True, timeout=180)
+
+
+def iphone():
+    devices = json.loads(xcrun("simctl", "list", "devices", "available", "--json"))["devices"]
+    choices = []
+    for runtime, models in devices.items():
+        match = re.search(r"\.iOS-([0-9-]+)$", runtime)
+        if not match:
+            continue
+        version = tuple(map(int, match[1].split("-")))
+        for model in models:
+            if version >= (18,) and model["name"].startswith("iPhone"):
+                choices.append((version, model["state"] == "Booted", model["udid"]))
+    assert choices, "No available iPhone simulator with iOS 18 or later"
+    return max(choices)[2]
+
+
+def check(products):
+    app = products / "Catalog.app"
+    dsym = products / "Catalog.app.dSYM"
+    uuid = xcrun("dwarfdump", "--uuid", app / "Catalog").split()[1]
+    assert uuid in xcrun("dwarfdump", "--uuid", dsym)
+    marker = re.compile(r"rust\.backtrace \d+: \[whit:v2 component macho "
+                        + uuid.replace("-", "").lower() + r" aarch64 0x[0-9a-f]+\]")
+    whit = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/whit"
+    device = iphone()
+    bundle = "dev.whit.catalog"
+    xcrun("simctl", "bootstatus", device, "-b")
+    xcrun("simctl", "install", device, app)
+    xcrun("simctl", "launch", device, bundle, "-whit-logbox-demo")
+    # Filter by the installed executable's UUID. The simulator profile
+    # may show private suffixes. Never pass them to the symbolizer.
+    predicate = f'subsystem == "{bundle}" AND category == "whit"'
+    deadline = time.monotonic() + 75
+    info = ""
+    while time.monotonic() < deadline:
+        time.sleep(2)
+        log = xcrun("simctl", "spawn", device, "log", "show", "--last", "2m",
+                    "--style", "compact", "--predicate", predicate)
+        frames = marker.findall(log)
+        info = f"{len(frames)} matching frames, panic header {'rust.panic' in log}"
+        if not frames or "rust.panic" not in log:
+            continue
+        result = subprocess.run([whit, "symbolize", "--symbols", dsym], text=True,
+                                input="\n".join(frames), capture_output=True, timeout=30)
+        # Some linker and runtime stubs have no line information. Check the
+        # actual panic frame separately under the strict exit policy.
+        for line in result.stdout.splitlines():
+            if re.search(r" => .*diagnostics\.rs:[1-9]", line):
+                subprocess.run([whit, "symbolize", "--strict", "--symbols", dsym],
+                               input=marker.search(line)[0], text=True, check=True, timeout=30)
+                print(f"Recovered the Catalog panic from simulator OSLog with dSYM {uuid}")
+                return
+        info += f"\n{result.stderr[:1000]}\n{result.stdout[:1200]}"
+    raise RuntimeError(f"No symbolicated panic site for {uuid}. {info}")
+
+
+if __name__ == "__main__":
+    check(Path(sys.argv[1]))
