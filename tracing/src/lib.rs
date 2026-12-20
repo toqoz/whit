@@ -7,9 +7,11 @@ pub mod native;
 
 use tracing::{Level, Subscriber, subscriber::SetGlobalDefaultError};
 use tracing_subscriber::{
-    filter::Targets,
+    Layer,
+    filter::{Targets, filter_fn},
     fmt::{MakeWriter, format::FmtSpan},
-    layer::SubscriberExt,
+    layer::{Context, SubscriberExt},
+    registry::LookupSpan,
 };
 
 /// Install local diagnostics once at application startup. Never replaces an
@@ -49,17 +51,23 @@ where
     W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
 {
     tracing_subscriber::registry()
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_writer(writer)
-                .with_span_events(FmtSpan::CLOSE)
-                .with_target(true),
-        )
-        .with(
-            targets(detailed)
-                .with_target("whit_inspect", Level::INFO)
-                .with_targets(extra),
-        )
+        .with(formatter(writer))
+        .with(local_targets(detailed).with_targets(extra))
+}
+
+fn local_targets(detailed: bool) -> Targets {
+    targets(detailed).with_target("whit_inspect", Level::INFO)
+}
+
+fn formatter<S, W>(writer: W) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_span_events(FmtSpan::CLOSE)
+        .with_target(true)
 }
 
 /// Attach this filter to a custom subscriber layer such as OpenTelemetry.
@@ -81,32 +89,55 @@ pub fn event_names(
     allow: &'static [(&'static str, &'static str)],
     report: impl Fn(&'static str) + Send + Sync + 'static,
 ) -> impl Subscriber + Send + Sync {
+    tracing_subscriber::registry().with(names(allow, report))
+}
+
+/// Keep the same diagnostics as [event_names] and send ordinary detailed
+/// Whit traces to a separate writer. Selected events never reach the
+/// formatter, even inside a span. For local development only.
+///
+/// Use [native::LogQueue::into_writer] to share one queue with the hook.
+pub fn event_names_with_traces<W>(
+    allow: &'static [(&'static str, &'static str)],
+    report: impl Fn(&'static str) + Send + Sync + 'static,
+    writer: W,
+) -> impl Subscriber + Send + Sync
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
+    let targets = local_targets(true);
+    let ordinary = filter_fn(move |meta| {
+        !selected(allow, meta) && targets.would_enable(meta.target(), meta.level())
+    });
+    tracing_subscriber::registry()
+        .with(names(allow, report))
+        .with(formatter(writer).with_filter(ordinary))
+}
+
+fn selected(allow: &[(&str, &str)], meta: &tracing::Metadata<'_>) -> bool {
+    meta.is_event() && allow.contains(&(meta.target(), meta.name()))
+}
+
+fn names<S>(
+    allow: &'static [(&'static str, &'static str)],
+    report: impl Fn(&'static str) + Send + Sync + 'static,
+) -> impl Layer<S>
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
     struct Names<F> {
         allow: &'static [(&'static str, &'static str)],
         report: F,
     }
-    impl<S: Subscriber, F: Fn(&'static str) + Send + Sync + 'static> tracing_subscriber::Layer<S>
-        for Names<F>
-    {
-        fn enabled(
-            &self,
-            meta: &tracing::Metadata<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) -> bool {
-            meta.is_event() && self.allow.contains(&(meta.target(), meta.name()))
-        }
-
-        fn on_event(
-            &self,
-            event: &tracing::Event<'_>,
-            _: tracing_subscriber::layer::Context<'_, S>,
-        ) {
+    impl<S: Subscriber, F: Fn(&'static str) + Send + Sync + 'static> Layer<S> for Names<F> {
+        fn on_event(&self, event: &tracing::Event<'_>, _: Context<'_, S>) {
             // Direct dispatch can bypass the callsite's enabled check.
             let meta = event.metadata();
-            if self.allow.contains(&(meta.target(), meta.name())) {
+            if selected(self.allow, meta) {
                 (self.report)(meta.name());
             }
         }
     }
-    tracing_subscriber::registry().with(Names { allow, report })
+    // A global enabled check would also disable the sibling formatter.
+    Names { allow, report }.with_filter(filter_fn(move |meta| selected(allow, meta)))
 }

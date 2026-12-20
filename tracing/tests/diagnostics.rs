@@ -53,3 +53,51 @@ fn full_queue_drops_reports_and_a_failed_sink_stops_delivery() {
     );
     q.try_send(1024);
 }
+
+#[test]
+fn detail_preserves_spans_and_does_not_format_selected_events() {
+    #[derive(Debug)]
+    enum Output {
+        Name(&'static str),
+        Trace(String),
+        End,
+    }
+    struct Private;
+    impl std::fmt::Debug for Private {
+        fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            panic!("the debug formatter saw a diagnostic field");
+        }
+    }
+    let (tx, rx) = channel();
+    let q = LogQueue::start(move |record| tx.send(record).is_ok()).unwrap();
+    let events = q.clone();
+    let subscriber = whit_tracing::event_names_with_traces(
+        &[("whit_query", "failure"), ("app", "detached")],
+        move |name| events.try_send(Output::Name(name)),
+        q.clone().into_writer(Output::Trace),
+    );
+    tracing::subscriber::with_default(subscriber, || {
+        let _span = tracing::info_span!(target: "whit_query", "observe").entered();
+        tracing::warn!(name: "failure", target: "whit_query", private = ?Private);
+        tracing::warn!(name: "detached", target: "app", private = ?Private);
+        tracing::error!(name: "detached", target: "app_extra", private = ?Private);
+        tracing::debug!(target: "whit_sqlite", "one detail");
+        tracing::info!(target: "whit_query", "one summary");
+        tracing::warn!(name: "failure", target: "whit_query", private = ?Private);
+    });
+    q.try_send(Output::End);
+    let mut names = Vec::new();
+    let mut lines = Vec::new();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+            Output::Name(name) => names.push(name),
+            Output::Trace(line) => lines.push(line),
+            Output::End => break,
+        }
+    }
+    assert_eq!(names, ["failure", "detached", "failure"]);
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(lines[0].contains("observe") && lines[0].contains("one detail"));
+    assert!(lines[1].contains("one summary"));
+    assert!(lines[2].contains("observe") && lines[2].contains("close"));
+}
