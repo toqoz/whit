@@ -42,10 +42,10 @@ codesign --force --sign - "$app"
 xcrun --sdk macosx clang -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
     -framework IOSurface -framework CoreGraphics -framework CoreImage Host.m -o "$tmp/host"
 runtime=$(xcrun simctl list runtimes --json | python3 -c '
-import json, sys
+import json, re, sys
 versions = [(tuple(map(int, x["version"].split("."))), x["identifier"])
             for x in json.load(sys.stdin)["runtimes"]
-            if x["isAvailable"] and ".iOS-" in x["identifier"]]
+            if x["isAvailable"] and re.search(r"\.iOS-\d+(-\d+)*$", x["identifier"])]
 print(max(versions)[1])')
 echo "Runtime: $runtime"
 udid=$(xcrun simctl create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
