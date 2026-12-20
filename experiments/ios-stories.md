@@ -5,6 +5,9 @@ crosshairs, numeric readout and dot inside the pad are drawn by the iPhone
 simulator. The page uses a canvas to display the incoming pixels. Its status,
 input coordinates and frame counter are local.
 
+See [foreground presentation](ios-presentation.md) for the companion
+interactive Metal viewer and timing to the first matching window pixels.
+
 ## Try it
 
 Use an Apple silicon Mac with Xcode selected, an iOS 26 or 27 iPhone 17 runtime,
