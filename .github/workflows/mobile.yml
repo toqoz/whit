@@ -92,7 +92,7 @@ jobs:
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'whit/query/QueryPosition.class'
       - name: Reject incompatible UniFFI exports across ABIs
         run: python3 tools/test_build.py --android
-      - name: Restore the Catalog editor after Android process death
+      - name: Check process restoration and Canvas composition on Android
         timeout-minutes: 12
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -126,6 +126,7 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
           python3 examples/catalog/mobile/android/check-restore.py
+          python3 examples/catalog/mobile/android/check-canvas.py
   android-direct:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -180,6 +181,8 @@ jobs:
           xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
             ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+      - name: Check Canvas composition on an iPhone simulator
+        run: bash examples/catalog/mobile/ios/check-canvas.sh
       - name: Package device and universal simulator libraries
         run: |
           cargo run --locked -p whit-build -- build ios --locked --xcframework \
