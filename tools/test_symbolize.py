@@ -128,6 +128,10 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     assert "private_panic_site" in result.stdout and "unresolved" in result.stdout, result
     assert result.stdout.count(" => ") == log.count("[whit:v2 component "), result
     symbolize("--symbols", symbols, "--strict", text=log, ok=False)
+    jit = "rust.backtrace 29: [whit:v2 external <unavailable>]\n"
+    assert "unresolved" in symbolize("--auto", text=frame + jit).stdout
+    symbolize("--auto", "--strict", text=frame + jit, ok=False)
+    symbolize("--auto", text=frame + jit.replace("external", "component"), ok=False)
     symbolize("--auto", text=frame.replace("v2 component", "v2 external") + outside, ok=False)
     symbolize("--auto", text=legacy + outside.replace("v2 external", "v1"), ok=False)
     mixed = symbolize("--auto", text=frame + other + "\n", ok=False)

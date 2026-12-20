@@ -114,6 +114,7 @@ mod images {
         if !matches!(ARCH, "aarch64" | "arm" | "x86" | "x86_64") {
             return;
         }
+        let mut found_component = false;
         TargetSharedLibrary::each(|image| {
             let id = LazyCell::new(|| image.id().and_then(identity));
             let slide = image.virtual_memory_bias().0;
@@ -124,6 +125,7 @@ mod images {
                 .segments()
                 .filter(Segment::is_code)
                 .any(|s| anchor.wrapping_sub(s.stated_virtual_memory_address().0) < s.len());
+            found_component |= component;
             let role = if component { "component" } else { "external" };
             for segment in image.segments().filter(Segment::is_code) {
                 let start = segment.stated_virtual_memory_address().0;
@@ -138,11 +140,28 @@ mod images {
                 }
             }
         });
+        // A JIT return address need not belong to a file-backed image. We
+        // know it is outside this component only after checking all the
+        // code ranges of the image containing the reporter.
+        if found_component {
+            for line in lines.iter_mut().filter(|line| line.is_empty()) {
+                line.push_str("[whit:v2 external <unavailable>]");
+            }
+        }
     }
 
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[cfg(all(not(miri), target_os = "linux", target_arch = "x86_64"))]
+        #[test]
+        fn unmapped_return_address_is_outside_the_component() {
+            let mut lines = [String::new(), String::new()];
+            annotate(&[annotate as *const () as usize + 1, 1], &mut lines);
+            assert!(lines[0].starts_with("[whit:v2 component "));
+            assert_eq!(lines[1], "[whit:v2 external <unavailable>]");
+        }
 
         #[test]
         fn addresses_are_unslid_and_point_inside_the_call() {

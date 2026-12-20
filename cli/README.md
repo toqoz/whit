@@ -91,7 +91,8 @@ contents differ, the CLI lists the conflicting files and refuses to choose.
   example, this is often the Rust shared library on Android and the app
   executable on iOS. Every component frame must resolve, across all builds
   in the input.
-- `external` covers other images, including the OS and other app libraries.
+- `external` covers other images, including the OS and other app libraries,
+  and addresses outside the component such as JIT-generated code.
   Missing external symbols remain visible as `[unresolved: …]` and do not
   fail the command when all component frames resolved. Bad files encountered
   during directory searches produce warnings and the scan continues.

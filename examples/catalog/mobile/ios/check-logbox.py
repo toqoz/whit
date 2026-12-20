@@ -34,6 +34,12 @@ def check(products):
     assert uuid in xcrun("dwarfdump", "--uuid", dsym)
     marker = re.compile(r"rust\.backtrace \d+: \[whit:v2 component macho "
                         + uuid.replace("-", "").lower() + r" aarch64 0x[0-9a-f]+\]")
+    # The hook and demo live in the same source file. Resolving the hook
+    # alone does not establish that unwinding reached the original panic.
+    source = Path(__file__).resolve().parents[2] / "src/diagnostics.rs"
+    site, = (n for n, line in enumerate(source.read_text().splitlines(), 1)
+             if 'panic!("Catalog LogBox demo")' in line)
+    origin = re.compile(rf" => .*demo_catalog_panic.*diagnostics\.rs:{site}\b")
     whit = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/whit"
     device = iphone()
     bundle = "dev.whit.catalog"
@@ -58,12 +64,17 @@ def check(products):
         # Some linker and runtime stubs have no line information. Check the
         # actual panic frame separately under the strict exit policy.
         for line in result.stdout.splitlines():
-            if re.search(r" => .*diagnostics\.rs:[1-9]", line):
+            if origin.search(line):
+                for summary in result.stderr.splitlines():
+                    if summary.startswith("whit: component "):
+                        print(summary)
                 subprocess.run([whit, "symbolize", "--strict", "--symbols", dsym],
                                input=marker.search(line)[0], text=True, check=True, timeout=30)
                 print(f"Recovered the Catalog panic from simulator OSLog with dSYM {uuid}")
                 return
-        info += f"\n{result.stderr[:1000]}\n{result.stdout[:1200]}"
+        relevant = [line for line in result.stdout.splitlines()
+                    if "diagnostics.rs" in line or "demo_catalog_panic" in line]
+        info += f"\n{result.stderr[:1000]}\n{relevant[:5]}"
     raise RuntimeError(f"No symbolicated panic site for {uuid}. {info}")
 
 
