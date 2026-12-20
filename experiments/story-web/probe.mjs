@@ -10,7 +10,10 @@ const [tmp, out] = process.argv.slice(2);
 const require = createRequire(tmp+'/package.json');
 const {chromium} = require('playwright-core');
 const sqlite = tmp+'/node_modules/@sqlite.org/sqlite-wasm/dist/';
+const shim = tmp+'/node_modules/@bjorn3/browser_wasi_shim/dist/';
 const modules = new Map([
+  ...readdirSync(shim,{recursive:true}).filter(k=>k.endsWith('.js')).map(k=>['wasi/'+k,readFileSync(shim+k)]),
+  ['wasi.wasm', readFileSync(out+'/wasi.wasm')],
   ...readdirSync(sqlite,{recursive:true}).filter(k=>/\.(m?js|wasm)$/.test(k)).map(k=>[k,readFileSync(sqlite+k)]),
   ['storage.mjs', readFileSync(new URL('./storage.mjs',import.meta.url))],
   ['query.wasm', readFileSync(out+'/query.wasm')],
@@ -64,13 +67,16 @@ try {
   assert(!rust.error);
   result.clock=rust.clock;
   result.subscribe=rust.subscribe;
-  assert.deepEqual((await run(tab,a,'pin','write')).rows,saved);
+  const write = await run(tab,a,'pin','write');
+  assert.deepEqual(write.rows,saved);
+  assert.deepEqual(write.counts,[0,1]);
   assert.deepEqual((await run(tab,a,'read','new session path')).rows,saved);
   assert.deepEqual((await run(tab,b,'read','new port')).rows,[]);
   assert.deepEqual((await run(tab,a,'hold','return to original port')).rows,saved);
   const other = await context.newPage();
   const conflict = await run(other,a,'read','second owner on same port');
-  if (!conflict.error) assert.deepEqual(conflict.rows,saved);
+  if (conflict.error) assert.match(conflict.error,/NoModificationAllowedError/);
+  else assert.deepEqual(conflict.rows,saved);
   await other.close();
   await tab.evaluate(()=>window.probe.terminate());
   assert.deepEqual((await run(tab,a,'uncommitted','open transaction')).rows,[{note:'Uncommitted change'}]);

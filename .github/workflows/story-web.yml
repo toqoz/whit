@@ -20,7 +20,7 @@ jobs:
           mkdir -p "$out"
           rustc -Vv | tee "$out/rust.txt"
           target=wasm32-unknown-unknown
-          rustup target add "$target"
+          rustup target add "$target" wasm32-wasip1
           # Record portability of the unmodified bundled SQLite crate as a
           # separate diagnostic. The worker below uses upstream SQLite Wasm.
           if cargo check --locked --target "$target" -p whit-sqlite >"$out/whit-sqlite.log" 2>&1; then
@@ -31,10 +31,12 @@ jobs:
           fi
           cargo build --release --target "$target" --manifest-path experiments/story-web/Cargo.toml --target-dir "$RUNNER_TEMP/clock"
           cp "$RUNNER_TEMP/clock/$target/release/story_clock.wasm" "$out/query.wasm"
+          cargo build --release --target wasm32-wasip1 --manifest-path experiments/story-web/Cargo.toml --target-dir "$RUNNER_TEMP/clock"
+          cp "$RUNNER_TEMP/clock/wasm32-wasip1/release/story_clock.wasm" "$out/wasi.wasm"
       - name: Compare OPFS across two paths, two ports, two tabs and a terminated worker
         run: |
           tmp=$(mktemp -d)
-          npm install --prefix "$tmp" --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.57.0 @sqlite.org/sqlite-wasm@3.55.0-build1
+          npm install --prefix "$tmp" --ignore-scripts --no-audit --no-fund --no-save playwright-core@1.57.0 @sqlite.org/sqlite-wasm@3.55.0-build1 @bjorn3/browser_wasi_shim@0.4.2
           node experiments/story-web/probe.mjs "$tmp" "$RUNNER_TEMP/web-report"
       - uses: actions/upload-artifact@v4
         if: always()
