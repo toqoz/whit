@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "canvas",
     "cli",
     "tracing",
     "query/rust/whit-query",

@@ -1,0 +1,11 @@
+[package]
+name = "whit-canvas"
+version = "0.1.0"
+description = "Ordered drawing and native slots for a single interactive scene"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+uniffi = { version = "0.33", optional = true }

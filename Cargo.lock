@@ -1015,6 +1015,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-canvas"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
 name = "whit-query"
 version = "0.1.0"
 dependencies = [
