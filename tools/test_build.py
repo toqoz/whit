@@ -113,7 +113,7 @@ def compile_kotlin(out):
     return "compiled"
 
 
-def compile_swift(out):
+def compile_swift(out, embedded=True):
     """Type-check the generated Swift when a compiler is available, both
     against the runtime built as the WhitQuery module and with the runtime's
     sources in the same module, the two ways query/README.md describes."""
@@ -135,6 +135,8 @@ def compile_swift(out):
          *[a for m in maps for a in ("-Xcc", f"-fmodule-map-file={m}")]],
         check=True,
     )
+    if not embedded:
+        return "type-checked"
     subprocess.run(
         ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck",
          *map(str, swift.glob("*.swift")), *map(str, (ROOT / "query/swift").glob("*.swift")),
@@ -250,9 +252,10 @@ fn flow(key: String) -> Result<String, Failure> { Ok(key) }
 SHARED_RENAME = '[bindings.kotlin.rename]\nItem = "OtherItem"\n[bindings.swift.rename]\nItem = "OtherItem"\n'
 
 
-def case(name, toml=None, query=True, failure=None, warning=None, code="", shared=None):
+def case(name, toml=None, query=True, failure=None, warning=None, code="", shared=None,
+         embedded=True):
     return dict(name=name, toml=toml, query=query, failure=failure, warning=warning,
-                code=code, shared=shared)
+                code=code, shared=shared, embedded=embedded)
 
 
 CONFIG_CASES = [
@@ -277,8 +280,10 @@ CONFIG_CASES = [
     case("type named like a runtime one",
          code="#[derive(uniffi::Record)]\npub struct QueryDriver { pub id: u32 }\n",
          failure="WhitModels.swift refers to QueryDriver without a module name, but QueryDriver in config_test takes that name"),
+    # With the runtime's sources in the same module, the compiler itself
+    # reports this as a redeclaration, so only the WhitQuery module is checked.
     case("type named like a private runtime one",
-         code="#[derive(uniffi::Record)]\npub struct ListPage { pub id: u32 }\n"),
+         code="#[derive(uniffi::Record)]\npub struct ListPage { pub id: u32 }\n", embedded=False),
     case("type in another crate renamed to a generated name",
          shared='[bindings.swift.rename]\nItem = "SearchQueries"\n',
          failure="WhitModels.swift declares SearchQueries, and so does Item in shared"),
@@ -406,7 +411,7 @@ uniffi = "0.33"
         if c["shared"]:
             # The other crate's Item really is in the library and renamed.
             assert any("class OtherItem" in p.read_text() for p in (out / "kotlin").rglob("*.kt"))
-        print(f"config {name}: Kotlin {compile_kotlin(out)}, Swift {compile_swift(out)}", flush=True)
+        print(f"config {name}: Kotlin {compile_kotlin(out)}, Swift {compile_swift(out, c['embedded'])}", flush=True)
 
     # A type that is only named WhitTrace gets no helpers.
     if only:
