@@ -42,6 +42,13 @@ accept a field change in memory and defer its local write. Use one
 [`whit_query::input::Autosave`](rust/whit-query/src/input.rs) per editor.
 It tracks progress and deadlines. The editor owns the fields, timer and writer.
 
+`Autosave::default()` waits for a pause in typing. To request a save even
+during continuous input, use `Autosave::with_max_wait(Duration::from_secs(2))`.
+The earlier of the last edit plus its delay and the first edit plus two
+seconds sets the deadline. Starting a write or replacing the buffer resets
+the window. Edits during I/O start their own window. A busy writer or command
+can delay the actual write beyond the deadline.
+
 - Under the fields lock, update the fields and call `edit(now, delay)`. Wake
   the writer if necessary. A zero delay requests immediate service. Typing
   cannot move an already due write back into the future.
@@ -51,7 +58,9 @@ It tracks progress and deadlines. The editor owns the fields, timer and writer.
   fields lock before I/O. The save holds no lock and can move to a worker.
 - Finish once with `save.saved()` or `save.failed(retry_at)`. A dropped save
   counts as `failed(None)`, including on unwind. The input stays pending for
-  an explicit retry. A newer edit keeps its own deadline. The owner decides which errors can be retried and for how long.
+  an explicit retry. The owner sets retry deadlines independently of
+  `max_wait`. A newer edit supersedes a future retry and keeps its own
+  deadline, even when an older save fails. Typing preserves the failure count.
 - An accepted command can suspend the timer, use the same writer and call
   `replace()` when it commits a replacement or discard. Recheck `deadline()`
   when releasing the command, including cancellation before execution.
