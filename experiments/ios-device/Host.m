@@ -240,6 +240,9 @@ static void expect(char color, double x, double y, int step) {
 
 #ifdef PROBE_browser
 #include "Live.h"
+#ifdef WHIT_PRESENTATION
+#include "Metal.h"
+#endif
 #endif
 
 int main(int argc, char **argv) {
@@ -286,7 +289,13 @@ int main(int argc, char **argv) {
 #ifdef PROBE_browser
         Contact send = modern ? deviceInput(phone) : legacyInput(phone);
         pump(2);
-        int result = liveStream(send, argv[2]);
+        int result;
+#ifdef WHIT_PRESENTATION
+        if (getenv("WHIT_METAL"))
+            result = runMetal(send, liveGeometry(argv[2]));
+        else
+#endif
+            result = liveStream(send, argv[2]);
         [panel unregisterScreenCallbacksWithUUID:token];
         return result;
 #else

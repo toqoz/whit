@@ -50,6 +50,8 @@ elif [[ "$backend" != native && "$backend" != browser ]]; then
     echo "Unknown backend: $backend" >&2
     exit 1
 fi
+metal=0
+web=0
 if [[ "$backend" == browser ]]; then
     modes=("${WHIT_MODE:-fast}")
     if [[ "${TEST_BROWSER:-0}" == 1 && -n "${WHIT_RUNS:-}" ]]; then
@@ -57,10 +59,13 @@ if [[ "$backend" == browser ]]; then
     fi
     for mode in "${modes[@]}"; do
         case "$mode" in
-            baseline|fast|view|push|fast-zlib|view-zlib) ;;
+            metal) metal=1 ;;
+            web|baseline|fast|view|push|fast-zlib|view-zlib) web=1 ;;
             *) echo "Unknown mode: $mode" >&2; exit 1 ;;
         esac
     done
+fi
+if ((web)); then
     export CARGO_TARGET_DIR="$tmp/target"
     cargo build --locked --release --manifest-path bridge/Cargo.toml
     if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
@@ -95,7 +100,16 @@ cat > "$app/Info.plist" <<'PLIST'
 PLIST
 codesign --force --sign - "$app"
 if [[ "$backend" != serve-sim ]]; then
-    xcrun --sdk macosx clang "-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
+    flags=("-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation)
+    if ((metal)); then
+        flags+=(-DWHIT_PRESENTATION -framework QuartzCore -framework Metal)
+    fi
+    if [[ "${WHIT_WATCH:-0}" == 1 && "${TEST_BROWSER:-0}" == 1 ]]; then
+        xcrun --sdk macosx clang -mmacosx-version-min=15.0 -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
+            -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics \
+            Watch.m -o "$tmp/watch"
+    fi
+    xcrun --sdk macosx clang "${flags[@]}" \
         -framework IOSurface -framework CoreGraphics -framework CoreImage -framework CoreFoundation -lz Host.m -o "$tmp/host"
 fi
 runtime=$("${sim[@]}" list runtimes --json | python3 -c '
@@ -183,6 +197,18 @@ elif [[ "$backend" == browser ]]; then
         else
             "${sim[@]}" launch "$udid" dev.whit.probe.pad
         fi
+        if [[ "$mode" == metal ]]; then
+            if wait_geometry; then
+                (cd "$pass" && WHIT_METAL=1 TEST_BROWSER="${TEST_BROWSER:-0}" WHIT_GESTURE="$here/gesture.csv" \
+                    "$tmp/host" "$udid" "$docs/geometry.txt") 2>&1 | tee "$pass/host.log" || status=$?
+            else
+                status=1
+            fi
+            collect_traces
+            check_ui
+            pass=
+            continue
+        fi
         if wait_geometry && start_bridge; then
             if [[ "${TEST_BROWSER:-0}" != 1 ]]; then
                 echo "Open this URL in one browser tab. Stop with Ctrl+C."
@@ -190,7 +216,9 @@ elif [[ "$backend" == browser ]]; then
                 wait "$bridge_pid"
                 exit
             fi
-            node browser-test.mjs "$tmp" "$pass" 2>&1 | tee "$pass/browser.log" || status=$?
+            script=browser-test.mjs
+            if [[ "$mode" == web ]]; then script=presentation.mjs; fi
+            node "$script" "$tmp" "$pass" 2>&1 | tee "$pass/browser.log" || status=$?
         else
             status=1
         fi
@@ -204,6 +232,7 @@ elif [[ "$backend" == browser ]]; then
             grep -q 'Recovered first press by forced readback' "$pass/host.log" || status=1
         fi
         check_ui
+        if [[ "$mode" == web ]]; then pass=; continue; fi
         python3 check-browser.py "$pass" || status=$?
         python3 latency.py "$pass" || status=$?
         python3 responsiveness.py "$pass" || status=$?

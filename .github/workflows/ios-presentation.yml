@@ -38,3 +38,21 @@ jobs:
           } }
           OBJC
           "$RUNNER_TEMP/display"
+      - name: Compare Chrome and direct Metal on the same simulator
+        shell: bash
+        env:
+          BACKEND: browser
+          TEST_BROWSER: '1'
+          WHIT_WATCH: '1'
+        run: |
+          export WHIT_RUNS="web metal"
+          if [[ "${{ matrix.runner }}" == xcode-27 ]]; then export WHIT_RUNS="metal web"; fi
+          mkdir -p "$RUNNER_TEMP/observations"
+          bash experiments/ios-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: presentation-${{ matrix.runner }}
+          path: ${{ runner.temp }}/observations
+          retention-days: 7
+          if-no-files-found: warn
