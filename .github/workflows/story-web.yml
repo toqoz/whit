@@ -29,10 +29,8 @@ jobs:
             echo "::warning::Existing whit-sqlite build failed for $target. See whit-sqlite.log."
             tail -30 "$out/whit-sqlite.log"
           fi
-          cargo build --locked --release --target "$target" -p whit-query
-          rustc --edition 2024 --crate-type cdylib --target "$target" -C opt-level=s -C strip=symbols \
-            -L "dependency=target/$target/release/deps" --extern "whit_query=target/$target/release/libwhit_query.rlib" \
-            experiments/story-web/query.rs -o "$out/query.wasm"
+          cargo build --release --target "$target" --manifest-path experiments/story-web/Cargo.toml --target-dir "$RUNNER_TEMP/clock"
+          cp "$RUNNER_TEMP/clock/$target/release/story_clock.wasm" "$out/query.wasm"
       - name: Compare OPFS across two paths, two ports, two tabs and a terminated worker
         run: |
           tmp=$(mktemp -d)

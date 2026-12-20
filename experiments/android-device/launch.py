@@ -64,13 +64,13 @@ def preview(tmp, out, capture, compare):
     out.mkdir(parents=True, exist_ok=True)
     print('Starting', capture, 'in', out, flush=True)
     adb('shell', 'am', 'force-stop', PKG)
+    adb('shell', 'wm', 'dismiss-keyguard')
     adb('shell', 'run-as', PKG, 'rm', '-f', 'files/bounds')
     forward = bridge = None
     try:
         testing = os.environ.get('TEST_BROWSER') == '1'
         adb('shell', 'am', 'start', '-W', '-n', PKG+'/.StoryActivity', '--es', 'session', token,
             '--es', 'capture', capture, '--ez', 'recreate', 'true' if testing else 'false', timeout=60)
-        adb('shell', 'wm', 'dismiss-keyguard')
         for _ in range(120):
             bounds, _, endpoint = guest('bounds').rpartition(' ')
             if bounds.split()[2:] == ['960', '576'] and re.fullmatch(r'whit_[0-9a-f-]{36}', endpoint):
@@ -87,7 +87,7 @@ def preview(tmp, out, capture, compare):
                           env=dict(os.environ, WHIT_SOCKET_TOKEN=token), stdout=sp.PIPE, text=True)
         url = bridge.stdout.readline().strip()
         if not url.startswith('http://127.0.0.1:'):
-            raise RuntimeError('No catalog endpoint')
+            raise ConnectionError('No initial Android frame')
         (tmp/'url').write_text(url)
         if testing:
             sp.run(['node', '../ios-device/browser-test.mjs', tmp, out], timeout=180, check=True)
@@ -129,6 +129,17 @@ def preview(tmp, out, capture, compare):
         (out/'contacts.csv').write_text(guest('contacts.csv')+'\n')
 
 
+def run_preview(tmp, out, capture, compare):
+    # No user input has been accepted if the bridge never announced a URL.
+    # Retain the first attempt's diagnostics. Never retry a failed gesture.
+    try:
+        preview(tmp, out, capture, compare)
+    except ConnectionError:
+        print("Android disconnected before the first frame. Restarting the fixture once.", flush=True)
+        (out/'startup-retry').write_text('No first frame on initial connection\n')
+        preview(tmp, out, capture, compare)
+
+
 if __name__ == '__main__':
     def stop(signum, _frame):
         raise SystemExit(128+signum)
@@ -139,9 +150,9 @@ if __name__ == '__main__':
     if os.environ.get('WHIT_COMPARE') == '1' and os.environ.get('TEST_BROWSER') == '1':
         # Reuse the AVD and APK. Restart only the fixture between trials.
         for i, capture in enumerate(('pixel', 'layer', 'layer', 'pixel'), 1):
-            preview(tmp, ROOT/f'{i}-{capture}', capture, True)
+            run_preview(tmp, ROOT/f'{i}-{capture}', capture, True)
     else:
         capture = os.environ.get('WHIT_CAPTURE', 'pixel')
         if capture not in ('pixel', 'layer'):
             raise ValueError('Expected WHIT_CAPTURE=pixel or layer')
-        preview(tmp, ROOT, capture, False)
+        run_preview(tmp, ROOT, capture, False)

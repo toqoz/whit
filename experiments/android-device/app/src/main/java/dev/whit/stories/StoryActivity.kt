@@ -139,7 +139,9 @@ class StoryActivity : ComponentActivity() {
                     if (!pad.hasWindowFocus() || pad.width != W || pad.height != H) return true
                     pad.viewTreeObserver.removeOnPreDrawListener(this)
                     pad.viewTreeObserver.registerFrameCommitCallback {
-                        if (!closed) publishBounds(endpoint)
+                        // Insets can still move while the launch animation
+                        // finishes. Publish after the first settled layout.
+                        main.postDelayed({ if (!closed) publishBounds(endpoint) }, 500)
                     }
                     return true
                 }
@@ -200,6 +202,10 @@ class StoryActivity : ComponentActivity() {
     }
 
     private fun publishBounds(endpoint: String) {
+        if (!pad.hasWindowFocus() || pad.isLayoutRequested) {
+            main.postDelayed({ if (!closed) publishBounds(endpoint) }, 100)
+            return
+        }
         check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == 3f)
         val p = IntArray(2)
         pad.getLocationOnScreen(p)
@@ -324,6 +330,8 @@ class StoryActivity : ComponentActivity() {
 
     override fun onDestroy() {
         closed = true
+        Log.i("WhitStory", "Closing, changing configuration=$isChangingConfigurations")
+        File(filesDir, "bounds").delete()
         captureLayer = null
         main.removeCallbacksAndMessages(null)
         if (pad.viewTreeObserver.isAlive) pad.viewTreeObserver.removeOnPreDrawListener(draw)
