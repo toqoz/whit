@@ -64,7 +64,7 @@ public final class QueryDriver: @unchecked Swift.Sendable {
     /// Conflate pending scroll events per subscription, away from the UI.
     public func viewport(_ send: @escaping @Sendable (Swift.UInt64, Swift.Range<Swift.Int>) -> Swift.Bool)
         -> @Sendable (Swift.UInt64, Swift.Range<Swift.Int>) -> Swift.Void {
-        let input = Swift.AsyncStream<(Swift.UInt64, Swift.Range<Swift.Int>)>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let input = _Concurrency.AsyncStream<(Swift.UInt64, Swift.Range<Swift.Int>)>.makeStream(bufferingPolicy: .bufferingNewest(1))
         let sink = ViewportSink(input.continuation)
         _Concurrency.Task.detached(priority: .userInitiated) { [weak self, stream = input.stream] in
             for await (revision, range) in stream {
@@ -81,7 +81,7 @@ public final class QueryDriver: @unchecked Swift.Sendable {
         read: @escaping @Sendable (Value?) -> Value?,
         release: @escaping @Sendable () -> Swift.Void
     ) -> Subscription<Value> {
-        let (stream, output) = Swift.AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
+        let (stream, output) = _Concurrency.AsyncStream<Value>.makeStream(bufferingPolicy: .bufferingNewest(1))
         queue.async { [self] in
             precondition(readers[token] == nil, "Observer already registered")
             var last: Value?
@@ -117,10 +117,10 @@ public final class QueryDriver: @unchecked Swift.Sendable {
 
 /// Keep this handle alive for the lifetime of one consumer.
 public final class Subscription<Value: Swift.Sendable>: Swift.Sendable {
-    public let values: Swift.AsyncStream<Value>
+    public let values: _Concurrency.AsyncStream<Value>
     private let finish: @Sendable () -> Swift.Void
 
-    public init(values: Swift.AsyncStream<Value>, finish: @escaping @Sendable () -> Swift.Void) {
+    public init(values: _Concurrency.AsyncStream<Value>, finish: @escaping @Sendable () -> Swift.Void) {
         self.values = values
         self.finish = finish
     }
@@ -130,7 +130,7 @@ public final class Subscription<Value: Swift.Sendable>: Swift.Sendable {
 }
 
 private final class ViewportSink: Swift.Sendable {
-    typealias Output = Swift.AsyncStream<(Swift.UInt64, Swift.Range<Swift.Int>)>.Continuation
+    typealias Output = _Concurrency.AsyncStream<(Swift.UInt64, Swift.Range<Swift.Int>)>.Continuation
     let output: Output
     init(_ output: Output) { self.output = output }
     deinit { output.finish() }
