@@ -4,6 +4,9 @@ Both show the same 320 × 192 pt [UIKit pad](ios-device/LivePad.h) running in a
 tiny app on an iPhone 17 Simulator. Both crop the composited 960 × 576 pixels.
 The Simulator UI and Device Hub stay closed. No product app is launched.
 
+See the [session experiment](ios-session.md) for view replacement, idle
+resource costs and device teardown tests.
+
 ## Try the viewers
 
 Use an Apple silicon Mac, a logged-in graphical session and Xcode with an iOS
