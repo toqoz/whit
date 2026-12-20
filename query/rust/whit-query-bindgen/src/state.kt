@@ -1,6 +1,6 @@
 
 @Composable
-fun @NAME@Queries.rememberQuery(
+fun <@TYPES@> @NAME@Queries<@TYPES@>.rememberQuery(
     key: @KEY@,
     debounceMs: UInt = defaultDebounceMs,
     keepPrevious: Boolean = defaultKeepPrevious,

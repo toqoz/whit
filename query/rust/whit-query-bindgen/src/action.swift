@@ -1,4 +1,17 @@
 
+/// Name the application's types through UniFFI's own declarations, so the
+/// file never spells them and follows any uniffi.toml rename.
+public protocol Whit@NAME@Command {
+    associatedtype WhitInput
+    func runCommand(⟪_ ⟫input: WhitInput) -> @NAME@Outcome
+}
+public protocol Whit@NAME@Outcome {
+    associatedtype WhitFailure
+    static func failed(reason: WhitFailure) -> Self
+@OUTPUT_REQUIREMENT@}
+extension @NAME@Command: Whit@NAME@Command {}
+extension @NAME@Outcome: Whit@NAME@Outcome {}
+
 public enum @NAME@ActionError: Error {
     case busy
     case failed(@ERROR@)

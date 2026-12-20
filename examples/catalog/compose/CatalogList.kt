@@ -3,7 +3,7 @@ import androidx.compose.runtime.*
 import uniffi.whit_catalog.*
 
 @Composable
-fun CatalogList(queries: FeedQueries, row: @Composable (UInt) -> Unit) {
+fun CatalogList(queries: FeedQueries<UInt, UInt, UInt, FeedPageError>, row: @Composable (UInt) -> Unit) {
     val listState = rememberLazyListState()
     val feed = queries.rememberQuery(10_000u, listState, itemKey = { it.toLong() })
     LazyColumn(state = listState) {
@@ -12,7 +12,7 @@ fun CatalogList(queries: FeedQueries, row: @Composable (UInt) -> Unit) {
 }
 
 @Composable
-fun CatalogSearch(queries: SearchQueries, text: String, render: @Composable (List<String>, Boolean) -> Unit) {
+fun CatalogSearch(queries: SearchQueries<String, String, SearchFailure>, text: String, render: @Composable (List<String>, Boolean) -> Unit) {
     val results = queries.rememberQuery(text, debounceMs = 30u, keepPrevious = true, itemKey = { it })
     render(results.data.orEmpty(), results.showLoading)
 }

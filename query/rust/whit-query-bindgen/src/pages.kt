@@ -9,7 +9,32 @@ typealias @NAME@Position = QueryPosition
 @ELSE_POSITION@
 @END_POSITION@
 
-class @NAME@Queries(scope: CoroutineScope, private val store: @NAME@Store, parallelism: Int = 2) {
+/**
+ * Create the queries for [store]. The type arguments come from UniFFI's
+ * own declarations, so this file never spells the application's types.
+ */
+fun @NAME@Queries(scope: CoroutineScope, store: @NAME@Store, parallelism: Int = 2) = @NAME@Queries(
+    scope, store, parallelism, store::observeAt,
+@IF_POSITION@
+    store::positionAnchor,
+@ELSE_POSITION@
+@END_POSITION@
+    @NAME@::switchFilter, @NAME@Rows::items, @NAME@Snapshot::error,
+)
+
+class @NAME@Queries<@TYPES@> internal constructor(
+    scope: CoroutineScope,
+    private val store: @NAME@Store,
+    parallelism: Int,
+    private val open: (@KEY@, @ANCHOR@) -> @NAME@,
+@IF_POSITION@
+    private val anchorAt: (@KEY@, String) -> @ANCHOR@,
+@ELSE_POSITION@
+@END_POSITION@
+    private val switchTo: (@NAME@, @KEY@, Boolean, UInt) -> Unit,
+    private val rows: (@NAME@Rows) -> List<@VALUE@>,
+    private val failure: (@NAME@Snapshot) -> @ERROR@?,
+) {
     val defaultDebounceMs = store.defaultDebounceMs()
     val defaultKeepPrevious = store.defaultKeepPrevious()
     val defaultLoadingDelayMillis = store.defaultLoadingDelayMs().toLong()
@@ -60,7 +85,7 @@ class @NAME@Queries(scope: CoroutineScope, private val store: @NAME@Store, paral
             val initial = filters.value
 @IF_POSITION@
             val saved = savedPosition?.invoke()
-            val restored = saved?.let { store.positionAnchor(initial, it.token) }
+            val restored = saved?.let { anchorAt(initial, it.token) }
             val initialPosition = saved.takeIf { restored != null }
 @ELSE_POSITION@
 @END_POSITION@
@@ -68,18 +93,18 @@ class @NAME@Queries(scope: CoroutineScope, private val store: @NAME@Store, paral
                 ranges = ranges,
 @IF_POSITION@
                 open = {
-                    store.observeAt(initial, restored ?: if (original == initial) anchor else null).also { handle ->
+                    open(initial, restored ?: if (original == initial) anchor else null).also { handle ->
                         positionAccess?.attach(handle.token()) { revision, index ->
                             handle.positionAt(revision, index.toUInt())
                         }
                     }
                 },
 @ELSE_POSITION@
-                open = { store.observeAt(initial, if (original == initial) anchor else null) },
+                open = { open(initial, if (original == initial) anchor else null) },
 @END_POSITION@
                 edits = { handle ->
                     filters.collect { filter ->
-                        handle.switchFilter(filter, keepPrevious, debounceMs)
+                        switchTo(handle, filter, keepPrevious, debounceMs)
                         wake()
                     }
                 },
@@ -98,8 +123,8 @@ class @NAME@Queries(scope: CoroutineScope, private val store: @NAME@Store, paral
                         val cached = last?.takeIf { it.revision == s.revision }
                         PageSlice(
                             s.revision,
-                            rows?.items?.reuseRows(last?.items, itemKey) ?: cached?.items.orEmpty(),
-                            s.loading, s.error,
+                            rows?.let(this@@NAME@Queries.rows)?.reuseRows(last?.items, itemKey) ?: cached?.items.orEmpty(),
+                            s.loading, failure(s),
                             rows?.hasBefore ?: cached?.hasBefore ?: false,
                             rows?.hasAfter ?: cached?.hasAfter ?: false,
                             if (rows != null) rows.anchorIndex?.toInt() else cached?.anchorIndex,

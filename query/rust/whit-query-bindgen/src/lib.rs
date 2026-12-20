@@ -3,74 +3,26 @@ use anyhow::{Context, Result, bail, ensure};
 use camino::{Utf8Path, Utf8PathBuf};
 use config::View;
 use heck::ToUpperCamelCase;
-use std::collections::HashMap;
 use std::fs;
 
 mod config;
 mod manifest;
 use uniffi_meta::{Metadata, MetadataGroup, Type};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Language {
+    #[default]
     Swift,
     Kotlin,
 }
 
-/// A type as UniFFI spells it in the language of `view`.
-fn native(ty: &Type, view: &View) -> Result<String> {
-    use Type::*;
-    let swift = matches!(view.language, Language::Swift);
-    let pair = |s: &str, k: &str| if swift { s.to_owned() } else { k.to_owned() };
-    let nested = |t: &Type| native(t, view);
-    Ok(match ty {
-        UInt8 => pair("UInt8", "UByte"),
-        UInt16 => pair("UInt16", "UShort"),
-        UInt32 => pair("UInt32", "UInt"),
-        UInt64 => pair("UInt64", "ULong"),
-        Int8 => pair("Int8", "Byte"),
-        Int16 => pair("Int16", "Short"),
-        Int32 => pair("Int32", "Int"),
-        Int64 => pair("Int64", "Long"),
-        Boolean => pair("Bool", "Boolean"),
-        String => "String".into(),
-        Float32 => "Float".into(),
-        Float64 => "Double".into(),
-        Bytes => pair("Data", "ByteArray"),
-        Timestamp => pair("Date", "java.time.Instant"),
-        Duration => pair("TimeInterval", "java.time.Duration"),
-        Enum { module_path, name }
-        | Record { module_path, name }
-        | Object {
-            module_path, name, ..
-        }
-        | CallbackInterface { module_path, name }
-        | Custom {
-            module_path, name, ..
-        } => view.type_label(module_path, name),
-        Optional { inner_type } => format!("{}?", nested(inner_type)?),
-        Box { inner_type } => nested(inner_type)?,
-        Sequence { inner_type } => {
-            let t = nested(inner_type)?;
-            pair(&format!("[{t}]"), &format!("List<{t}>"))
-        }
-        Set { inner_type } => format!("Set<{}>", nested(inner_type)?),
-        Map {
-            key_type,
-            value_type,
-        } => {
-            let (k, v) = (nested(key_type)?, nested(value_type)?);
-            pair(&format!("[{k}: {v}]"), &format!("Map<{k}, {v}>"))
-        }
-    })
-}
-
+/// A query. The application's types are never spelled in the generated
+/// files: they are inferred from UniFFI's declarations of the Whit types.
 struct Model<'a> {
     name: &'a str,
-    key: &'a Type,
-    value: &'a Type,
-    error: &'a Type,
+    /// Whether the value is a list, so rows can be reconciled by key.
+    list: bool,
     paged: bool,
-    anchor: Option<&'a Type>,
     position: bool,
 }
 
@@ -82,7 +34,7 @@ fn models(group: &MetadataGroup) -> Result<Vec<Model<'_>>> {
             continue;
         };
         if m.name!="observe" || !group.items.iter().any(|i|matches!(i,Metadata::Method(f) if f.self_name==m.self_name && f.name=="take_changed")) {continue;}
-        let key = &m.inputs.first().context("missing observer key")?.ty;
+        m.inputs.first().context("missing observer key")?;
         let field = |record: &str, field: &str| {
             group
                 .items
@@ -95,8 +47,7 @@ fn models(group: &MetadataGroup) -> Result<Vec<Model<'_>>> {
                 })
                 .with_context(|| format!("missing {record}.{field}"))
         };
-        let Type::Optional { inner_type: error } = field(&format!("{name}Snapshot"), "error")?
-        else {
+        let Type::Optional { .. } = field(&format!("{name}Snapshot"), "error")? else {
             bail!("expected optional error for {name}")
         };
         let paged = group
@@ -124,35 +75,26 @@ fn models(group: &MetadataGroup) -> Result<Vec<Model<'_>>> {
                 })
                 .with_context(|| format!("missing {name}Payload.Updated"))?
         };
-        let anchor = if paged {
-            Some(
-                group
-                    .items
-                    .iter()
-                    .find_map(|i| match i {
-                        Metadata::Method(f)
-                            if f.self_name == m.self_name && f.name == "observe_at" =>
-                        {
-                            f.inputs.get(1).map(|p| &p.ty)
-                        }
-                        _ => None,
-                    })
-                    .context("missing observe_at anchor")?,
-            )
-        } else {
-            None
-        };
+        if paged {
+            group
+                .items
+                .iter()
+                .find_map(|i| match i {
+                    Metadata::Method(f) if f.self_name == m.self_name && f.name == "observe_at" => {
+                        f.inputs.get(1).map(|p| &p.ty)
+                    }
+                    _ => None,
+                })
+                .context("missing observe_at anchor")?;
+        }
         let position = group.items.iter().any(
             |i| matches!(i, Metadata::Method(f) if f.self_name == name && f.name == "position_at"),
         );
         result.push(Model {
-            anchor,
-            position,
             name,
-            key,
-            value,
-            error,
+            list: !paged && matches!(value, Type::Sequence { .. }),
             paged,
+            position,
         });
     }
     result.sort_by_key(|m| m.name);
@@ -179,48 +121,58 @@ fn position_blocks(mut template: &str, enabled: bool) -> String {
 
 impl Model<'_> {
     fn render(&self, view: &View, template: &str) -> Result<String> {
-        let list = match self.value {
-            Type::Sequence { inner_type } if !self.paged => Some(native(inner_type, view)?),
-            _ => None,
+        let name = self.name.to_upper_camel_case();
+        let swift = view.language == Language::Swift;
+        // Swift reads the types from associated types of the Whit protocols,
+        // Kotlin from type parameters inferred by the factory function.
+        let (types, key, anchor, value, error) = match (swift, self.paged) {
+            (true, false) => (
+                "",
+                "@NAME@Store.WhitKey",
+                "",
+                "@NAME@Payload.WhitValue",
+                "@NAME@Snapshot.WhitFailure",
+            ),
+            (true, true) => (
+                "",
+                "@NAME@Store.WhitFilter",
+                "@NAME@Store.WhitAnchor?",
+                "@NAME@Rows.WhitRow",
+                "@NAME@Snapshot.WhitFailure",
+            ),
+            (false, false) if self.list => ("K, R, E", "K", "", "List<R>", "E"),
+            (false, false) => ("K, V, E", "K", "", "V", "E"),
+            (false, true) => ("F, A, R, E", "F", "A?", "R", "E"),
         };
-        let item_key = list
-            .as_ref()
-            .map(|row| format!("itemKey: (({row}) -> Any)? = null,"))
-            .unwrap_or_default();
-        let reuse = if list.is_some() {
-            "itemKey?.let { payload.value.reuseRows(old?.data, it) } ?: payload.value"
+        let item_key = if self.list {
+            "itemKey: ((R) -> Any)? = null,"
         } else {
-            "payload.value"
+            ""
+        };
+        let updated = if self.list {
+            "itemKey?.let { updated(payload).reuseRows(old?.data, it) } ?: updated(payload)"
+        } else {
+            "updated(payload)"
         };
         Ok(position_blocks(template, self.position)
-            .replace(
-                "@ANCHOR@",
-                &self
-                    .anchor
-                    .map(|ty| native(ty, view))
-                    .transpose()?
-                    .unwrap_or_default(),
-            )
-            .replace("@ITEM_KEY@", &item_key)
-            .replace("@PASS_KEY@", if list.is_some() { ", itemKey" } else { "" })
-            .replace("@UPDATED@", reuse)
-            .replace("@NAME@", &self.name.to_upper_camel_case())
-            .replace("@KEY@", &native(self.key, view)?)
-            .replace(
-                "@PLACEHOLDER@",
-                &format!("{}?", native(self.value, view)?.trim_end_matches('?')),
-            )
-            .replace("@VALUE@", &native(self.value, view)?)
-            .replace("@ERROR@", &native(self.error, view)?))
+            .replace("@TYPES@", types)
+            .replace("@ANCHOR@", anchor)
+            .replace("@ITEM_KEY@", item_key)
+            .replace("@PASS_KEY@", if self.list { ", itemKey" } else { "" })
+            .replace("@UPDATED@", updated)
+            .replace("@KEY@", key)
+            .replace("@PLACEHOLDER@", &format!("{value}?"))
+            .replace("@VALUE@", value)
+            .replace("@ERROR@", error)
+            .replace("@NAME@", &name))
     }
 }
 
 struct Action<'a> {
     traced: bool,
     name: &'a str,
-    input: &'a Type,
-    output: Option<&'a Type>,
-    error: &'a Type,
+    /// Whether Success carries a value.
+    output: bool,
 }
 
 fn actions(group: &MetadataGroup) -> Result<Vec<Action<'_>>> {
@@ -252,14 +204,13 @@ fn actions(group: &MetadataGroup) -> Result<Vec<Action<'_>>> {
                 if method.self_name == m.self_name && method.name == "run_command_traced")
             }),
             name,
-            input: &m.inputs.first().context("missing command input")?.ty,
-            output: variant("Success")?.fields.first().map(|f| &f.ty),
-            error: &variant("Failed")?
-                .fields
-                .first()
-                .context("missing failure reason")?
-                .ty,
+            output: !variant("Success")?.fields.is_empty(),
         });
+        m.inputs.first().context("missing command input")?;
+        variant("Failed")?
+            .fields
+            .first()
+            .context("missing failure reason")?;
     }
     actions.sort_by_key(|a| a.name);
     Ok(actions)
@@ -267,40 +218,66 @@ fn actions(group: &MetadataGroup) -> Result<Vec<Action<'_>>> {
 
 impl Action<'_> {
     fn render(&self, view: &View, template: &str) -> Result<String> {
-        let (capture, call) = match (view.language, self.traced) {
-            (Language::Swift, false) => ("", "command.runCommand(⟨input: ⟩input)"),
-            (Language::Swift, true) => (
+        let swift = view.language == Language::Swift;
+        let (capture, call) = match (swift, self.traced) {
+            (true, false) => ("", "command.runCommand(⟨input: ⟩input)"),
+            (true, true) => (
                 "let parent = WhitTracing.current\n        ",
                 "parent.map { command.runCommandTraced(⟨input: ⟩input, ⟨parent: ⟩$0) } ?? command.runCommand(⟨input: ⟩input)",
             ),
-            (Language::Kotlin, false) => ("", "command.runCommand(input)"),
-            (Language::Kotlin, true) => (
+            (false, false) => ("", "run(input)"),
+            (false, true) => (
                 "val parent = currentCoroutineContext()[WhitTraceElement]?.span\n                ",
-                "if (parent == null) command.runCommand(input) else command.runCommandTraced(input, parent)",
+                "if (parent == null) run(input) else traced(input, parent)",
             ),
+        };
+        let (types, input, error, output) = if swift {
+            let output = if self.output {
+                "@NAME@Outcome.WhitOutput"
+            } else {
+                "Void"
+            };
+            (
+                "",
+                "@NAME@Command.WhitInput",
+                "@NAME@Outcome.WhitFailure",
+                output,
+            )
+        } else {
+            ("I, E", "I", "E", "")
+        };
+        let (traced_ref, traced_param) = if self.traced {
+            (
+                "command::runCommandTraced, ",
+                "    private val traced: (I, WhitTrace) -> @NAME@Outcome,\n",
+            )
+        } else {
+            ("", "")
+        };
+        let requirement = if self.output {
+            "    associatedtype WhitOutput\n    static func success(value: WhitOutput) -> Self\n"
+        } else {
+            ""
         };
         Ok(template
             .replace("@CAPTURE@", capture)
             .replace("@CALL@", call)
-            .replace("@NAME@", &self.name.to_upper_camel_case())
-            .replace("@INPUT@", &native(self.input, view)?)
-            .replace("@ERROR@", &native(self.error, view)?)
-            .replace(
-                "@OUTPUT@",
-                &self
-                    .output
-                    .map(|ty| native(ty, view))
-                    .transpose()?
-                    .unwrap_or_else(|| "Void".into()),
-            )
+            .replace("@TYPES@", types)
+            .replace("@TRACED_REF@", traced_ref)
+            .replace("@TRACED_PARAM@", traced_param)
+            .replace("@OUTPUT_REQUIREMENT@", requirement)
+            .replace("@INPUT@", input)
+            .replace("@ERROR@", error)
+            .replace("@OUTPUT@", output)
             .replace(
                 "@SUCCESS@",
-                if self.output.is_some() {
+                if self.output {
                     "case .success(let value): return value"
                 } else {
                     "case .success: return ()"
                 },
-            ))
+            )
+            .replace("@NAME@", &self.name.to_upper_camel_case()))
     }
 }
 
@@ -368,11 +345,11 @@ pub fn render(
             "warning: whit_tracing::export!() is in another crate. Move it next to the models to generate the native tracing helpers"
         );
     }
-    let settings = settings(&groups, config)?;
+    let settings = config::Settings::read(config(&group.namespace.crate_name).as_deref())?;
     let mut views = Vec::new();
     for &language in languages {
-        let view = View::new(&groups, &settings, &group.namespace.crate_name, language)?;
-        let problems = problems(&view, &found, &writes, trace)?;
+        let view = settings.view(language)?;
+        let problems = problems(group, &view, &found, &writes, trace)?;
         if !problems.is_empty() {
             bail!(
                 "uniffi.toml does not fit the generated Whit files:\n  {}",
@@ -381,7 +358,7 @@ pub fn render(
         }
         views.push(view);
     }
-    let files = sources(&views, &found, &writes, trace)?;
+    let files = sources(ns, &views, &found, &writes, trace)?;
     println!(
         "Generated {} query models and {} actions for {ns}",
         found.len(),
@@ -408,7 +385,7 @@ pub fn render_tracing(
     let (Some((_, group)), None) = (traced.next(), traced.next()) else {
         return Ok(Vec::new());
     };
-    let settings = match settings(&groups, config) {
+    let settings = match config::Settings::read(config(&group.namespace.crate_name).as_deref()) {
         Ok(settings) => settings,
         Err(error) => {
             eprintln!("warning: skipping the native tracing helpers: {error:#}");
@@ -417,8 +394,9 @@ pub fn render_tracing(
     };
     let mut views = Vec::new();
     for &language in languages {
-        let checked = View::new(&groups, &settings, &group.namespace.crate_name, language)
-            .and_then(|view| Ok((problems(&view, &[], &[], true)?, view)));
+        let checked = settings
+            .view(language)
+            .and_then(|view| Ok((problems(group, &view, &[], &[], true)?, view)));
         match checked {
             Ok((problems, view)) if problems.is_empty() => views.push(view),
             Ok((problems, _)) => eprintln!(
@@ -430,23 +408,7 @@ pub fn render_tracing(
             }
         }
     }
-    sources(&views, &[], &[], true)
-}
-
-/// Read uniffi.toml for every crate in the library, as UniFFI finds it.
-fn settings(
-    groups: &HashMap<String, MetadataGroup>,
-    config: &dyn Fn(&str) -> Option<Utf8PathBuf>,
-) -> Result<HashMap<String, config::Settings>> {
-    groups
-        .keys()
-        .map(|name| {
-            Ok((
-                name.clone(),
-                config::Settings::read(config(name).as_deref())?,
-            ))
-        })
-        .collect()
+    sources(&group.namespace.name, &views, &[], &[], true)
 }
 
 fn file_name(language: Language) -> &'static str {
@@ -456,28 +418,73 @@ fn file_name(language: Language) -> &'static str {
     }
 }
 
-/// Settings that would make the generated files fail to compile: keys
-/// Whit does not know, and renames or exclusions of what the files use.
+/// Settings that would break the generated file: keys Whit does not know,
+/// and renames or exclusions of what the file uses.
 fn problems(
+    group: &MetadataGroup,
     view: &View,
     models: &[Model<'_>],
     actions: &[Action<'_>],
     trace: bool,
 ) -> Result<Vec<String>> {
-    let file = file_name(view.language);
-    let uses = manifest::uses(&view.component, view.language, models, actions, trace);
-    config::ensure_present(view, &uses)?;
-    let mut found: Vec<String> = view
-        .unknown()
-        .into_iter()
-        .map(|key| {
-            format!(
-                "{key} is not a UniFFI 0.33 setting, so Whit cannot tell whether it changes what {file} calls. Remove it, or update Whit if a newer UniFFI added it"
-            )
+    let reserved = manifest::reserved(view.language, view.omit_labels(), models, actions, trace);
+    ensure_present(group, &reserved)?;
+    let types = group
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Metadata::Object(o) => Some(o.name.clone()),
+            Metadata::Record(r) => Some(r.name.clone()),
+            Metadata::Enum(e) => Some(e.name.clone()),
+            Metadata::CallbackInterface(c) => Some(c.name.clone()),
+            Metadata::CustomType(c) => Some(c.name.clone()),
+            _ => None,
         })
         .collect();
-    found.extend(view.conflicts(&uses, file));
-    Ok(found)
+    Ok(view.problems(&reserved, &types, file_name(view.language)))
+}
+
+/// Fail when the macros' metadata lacks something the manifest lists,
+/// which means the manifest and the templates have drifted apart.
+fn ensure_present(group: &MetadataGroup, reserved: &config::Reserved) -> Result<()> {
+    let exists = |ty: &str, path: &str| {
+        let (member, inner) = path.split_once('.').unwrap_or((path, ""));
+        let args = |inputs: &[uniffi_meta::FnParamMetadata]| {
+            inner.is_empty() || inputs.iter().any(|p| p.name == inner)
+        };
+        let fields = |fields: &[uniffi_meta::FieldMetadata]| {
+            inner.is_empty() || fields.iter().any(|f| f.name == inner)
+        };
+        group.items.iter().any(|item| match item {
+            _ if path.is_empty() => {
+                matches!(item,
+                Metadata::Object(o) if o.name == ty)
+                    || matches!(item, Metadata::Record(r) if r.name == ty)
+                    || matches!(item, Metadata::Enum(e) if e.name == ty)
+                    || matches!(item, Metadata::CallbackInterface(c) if c.name == ty)
+            }
+            Metadata::Method(m) => m.self_name == ty && m.name == member && args(&m.inputs),
+            Metadata::Constructor(c) => c.self_name == ty && c.name == member && args(&c.inputs),
+            Metadata::TraitMethod(m) => m.trait_name == ty && m.name == member && args(&m.inputs),
+            Metadata::Record(r) => r.name == ty && r.fields.iter().any(|f| f.name == path),
+            Metadata::Enum(e) => {
+                e.name == ty
+                    && e.variants
+                        .iter()
+                        .any(|v| v.name == member && fields(&v.fields))
+            }
+            _ => false,
+        })
+    };
+    for (ty, paths) in &reserved.types {
+        for path in std::iter::once("").chain(paths.iter().map(String::as_str)) {
+            ensure!(
+                exists(ty, path),
+                "Whit expected {ty} {path} in the component's API"
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Resolve the label markers in Swift templates. `⟨label: ⟩` is an
@@ -530,6 +537,7 @@ fn exports_whit_trace(group: &MetadataGroup) -> bool {
 }
 
 fn sources(
+    ns: &str,
     views: &[View],
     models: &[Model<'_>],
     actions: &[Action<'_>],
@@ -539,29 +547,13 @@ fn sources(
     let header = "// Generated by whit-query-bindgen. Regenerate after changing the Rust API.\n";
     // Without models or actions, skip the WhitQuery import and Compose file.
     let query = !models.is_empty() || !actions.is_empty();
-    // The application's own types, which may live in other crates or be
-    // custom types that need imports.
-    let mut types: Vec<&Type> = Vec::new();
-    for m in models {
-        types.extend([m.key, m.value, m.error]);
-        types.extend(m.anchor);
-    }
-    for a in actions {
-        types.extend([a.input, a.error]);
-        types.extend(a.output);
-    }
     // Helpers depend only on WhitTrace, so custom exports can use them too.
     let trace = trace || actions.iter().any(|action| action.traced);
     for view in views {
         let language = view.language;
-        let imports: String = view
-            .imports(&types)
-            .iter()
-            .map(|i| format!("{i}\n"))
-            .collect();
         match language {
             Language::Swift => {
-                let mut swift = format!("{header}import Foundation\n{imports}");
+                let mut swift = format!("{header}import Foundation\n");
                 if query {
                     swift += "#if canImport(SwiftUI) || WHIT_OBSERVATION\nimport Observation\n#endif\n#if canImport(WhitQuery)\nimport WhitQuery\n#endif\n";
                 }
@@ -583,13 +575,13 @@ fn sources(
                 files.push((language, file_name(language), swift));
             }
             Language::Kotlin => {
-                let package = view.package(&view.component);
+                let package = view.package(ns);
                 let mut kotlin = format!(
-                    "{header}package {package}\n\n{}import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n{imports}",
+                    "{header}package {package}\n\n{}import kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\n",
                     if query { "import whit.query.*\n" } else { "" }
                 );
                 let mut compose = format!(
-                    "{header}package {package}\n\nimport whit.query.*\nimport androidx.compose.runtime.*\nimport androidx.compose.foundation.lazy.LazyListState\nimport kotlinx.coroutines.flow.MutableStateFlow\n{imports}"
+                    "{header}package {package}\n\nimport whit.query.*\nimport androidx.compose.runtime.*\nimport androidx.compose.foundation.lazy.LazyListState\nimport kotlinx.coroutines.flow.MutableStateFlow\n"
                 );
                 if trace {
                     kotlin += include_str!("trace.kt");
@@ -624,16 +616,13 @@ mod tests {
     fn single_language_output_matches_the_combined_build() {
         let model = Model {
             name: "Find",
-            key: &Type::String,
-            value: &Type::UInt32,
-            error: &Type::String,
+            list: false,
             paged: false,
-            anchor: None,
             position: false,
         };
         let render = |languages: &[Language]| {
-            let views: Vec<_> = languages.iter().map(|&l| View::plain(l, "demo")).collect();
-            sources(&views, std::slice::from_ref(&model), &[], false)
+            let views: Vec<_> = languages.iter().map(|&l| View::plain(l)).collect();
+            sources("demo", &views, std::slice::from_ref(&model), &[], false)
                 .unwrap()
                 .into_iter()
                 .map(|(_, name, contents)| (name, contents))
@@ -844,11 +833,8 @@ mod tests {
     #[test]
     fn exported_trace_emits_helpers_without_traced_commands() {
         let helpers = |trace| {
-            let views = [
-                View::plain(Language::Swift, "demo"),
-                View::plain(Language::Kotlin, "demo"),
-            ];
-            sources(&views, &[], &[], trace)
+            let views = [View::plain(Language::Swift), View::plain(Language::Kotlin)];
+            sources("demo", &views, &[], &[], trace)
                 .unwrap()
                 .into_iter()
                 .map(|(_, _, contents)| {
@@ -862,103 +848,46 @@ mod tests {
     }
 
     #[test]
-    fn collections_get_language_specific_types() {
-        let rows = Type::Sequence {
-            inner_type: Box::new(Type::Optional {
-                inner_type: Box::new(Type::UInt32),
-            }),
-        };
-        assert_eq!(
-            native(&rows, &View::plain(Language::Swift, "demo")).unwrap(),
-            "[UInt32?]"
-        );
-        assert_eq!(
-            native(&rows, &View::plain(Language::Kotlin, "demo")).unwrap(),
-            "List<UInt?>"
-        );
-        let map = Type::Map {
-            key_type: Box::new(Type::String),
-            value_type: Box::new(rows),
-        };
-        assert_eq!(
-            native(&map, &View::plain(Language::Swift, "demo")).unwrap(),
-            "[String: [UInt32?]]"
-        );
-        assert_eq!(
-            native(&map, &View::plain(Language::Kotlin, "demo")).unwrap(),
-            "Map<String, List<UInt?>>"
-        );
-    }
-
-    #[test]
     fn only_list_queries_offer_row_reconciliation() {
-        let list = Type::Sequence {
-            inner_type: Box::new(Type::String),
-        };
-        for value in [&Type::UInt32, &list] {
+        for list in [false, true] {
             let model = Model {
                 name: "Find",
-                key: &Type::String,
-                value,
-                error: &Type::String,
+                list,
                 paged: false,
-                anchor: None,
                 position: false,
             };
             let flow = model
-                .render(
-                    &View::plain(Language::Kotlin, "demo"),
-                    include_str!("query.kt"),
-                )
+                .render(&View::plain(Language::Kotlin), include_str!("query.kt"))
                 .unwrap();
             let compose = model
-                .render(
-                    &View::plain(Language::Kotlin, "demo"),
-                    include_str!("state.kt"),
-                )
+                .render(&View::plain(Language::Kotlin), include_str!("state.kt"))
                 .unwrap();
-            let enabled = value == &list;
-            assert_eq!(flow.contains("reuseRows"), enabled);
-            assert_eq!(compose.contains("itemKey"), enabled);
+            assert_eq!(flow.contains("reuseRows"), list);
+            assert_eq!(compose.contains("itemKey"), list);
             assert!(!flow.contains('@'));
             assert!(!compose.contains("@ITEM_KEY@"));
         }
     }
     #[test]
     fn position_factories_are_generated_only_for_opted_in_pagers() {
-        let anchor = Type::Optional {
-            inner_type: Box::new(Type::UInt32),
-        };
         for position in [false, true] {
             let model = Model {
                 name: "Feed",
-                key: &Type::String,
-                value: &Type::UInt32,
-                error: &Type::String,
+                list: false,
                 paged: true,
-                anchor: Some(&anchor),
                 position,
             };
             let swift = model
-                .render(
-                    &View::plain(Language::Swift, "demo"),
-                    include_str!("pages.swift"),
-                )
+                .render(&View::plain(Language::Swift), include_str!("pages.swift"))
                 .unwrap();
             let kotlin = model
-                .render(
-                    &View::plain(Language::Kotlin, "demo"),
-                    include_str!("pages.kt"),
-                )
+                .render(&View::plain(Language::Kotlin), include_str!("pages.kt"))
                 .unwrap();
             let compose = model
-                .render(
-                    &View::plain(Language::Kotlin, "demo"),
-                    include_str!("lazy.kt"),
-                )
+                .render(&View::plain(Language::Kotlin), include_str!("lazy.kt"))
                 .unwrap();
             assert_eq!(swift.contains("store.positionAnchor"), position);
-            assert_eq!(kotlin.contains("store.positionAnchor"), position);
+            assert_eq!(kotlin.contains("store::positionAnchor"), position);
             assert_eq!(compose.contains("FeedPositionSaver"), position);
             for output in [swift, kotlin, compose] {
                 assert!(!output.contains("@IF_POSITION@"));

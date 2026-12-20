@@ -5,7 +5,7 @@ val @NAME@PositionSaver = queryPositionSaver
 @END_POSITION@
 
 @Composable
-fun @NAME@Queries.rememberQuery(
+fun <@TYPES@> @NAME@Queries<@TYPES@>.rememberQuery(
     filter: @KEY@,
     listState: LazyListState,
     itemKey: (@VALUE@) -> Any,

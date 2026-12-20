@@ -1,5 +1,16 @@
 
-class @NAME@Action(private val command: @NAME@Command) {
+/**
+ * Wrap [command]. The type arguments come from UniFFI's own declarations,
+ * so this file never spells the application's types.
+ */
+fun @NAME@Action(command: @NAME@Command) =
+    @NAME@Action(command, command::runCommand, @TRACED_REF@@NAME@Outcome.Failed::reason)
+
+class @NAME@Action<@TYPES@> internal constructor(
+    command: @NAME@Command,
+    private val run: (@INPUT@) -> @NAME@Outcome,
+@TRACED_PARAM@    private val reason: (@NAME@Outcome.Failed) -> @ERROR@,
+) {
     private val rejectsOverlap = command.rejectsOverlap()
     private val lock = Any()
     private var pending = 0
@@ -23,7 +34,7 @@ class @NAME@Action(private val command: @NAME@Command) {
             return withContext(Dispatchers.IO) {
                 @CAPTURE@val result = @CALL@
                 if (result is @NAME@Outcome.Failed) synchronized(lock) {
-                    if (generation == ticket) failure.value = result.reason
+                    if (generation == ticket) failure.value = reason(result)
                 }
                 result
             }

@@ -1,63 +1,70 @@
-//! What the templates call on the component's UniFFI API, per language.
-//! Keep this in step with the templates: a test renders every template
-//! against metadata from the macros and fails when an entry is missing.
-use crate::config::{Member, Use};
+//! What the generated files use of the types Whit's macros generate, per
+//! language. Keep this in step with the templates: a test checks every
+//! entry against metadata from the macros.
+use crate::config::Reserved;
 use crate::{Action, Language, Model};
+use std::collections::BTreeSet;
 
-struct Uses<'a> {
-    crate_name: &'a str,
-    list: Vec<Use>,
+struct Builder {
+    reserved: Reserved,
+    /// Whether Swift argument labels are part of the calls.
+    labels: bool,
 }
 
-impl Uses<'_> {
-    fn add(&mut self, type_name: &str, member: Member) {
-        self.list.push(Use {
-            crate_name: self.crate_name.to_owned(),
-            type_name: type_name.to_owned(),
-            member,
-        });
+impl Builder {
+    /// A type whose name the file spells.
+    fn named(&mut self, ty: &str) {
+        self.reserved.spelled.insert(ty.to_owned());
+        self.paths(ty);
     }
-    fn name(&mut self, ty: &str) {
-        self.add(ty, Member::Name);
+    fn paths(&mut self, ty: &str) -> &mut BTreeSet<String> {
+        self.reserved.types.entry(ty.to_owned()).or_default()
     }
-    fn call(&mut self, ty: &str, method: &str, labels: &[&str]) {
-        let labels = labels.iter().map(|l| (*l).to_owned()).collect();
-        self.add(ty, Member::Call(method.to_owned(), labels));
-    }
-    fn fields(&mut self, ty: &str, fields: &[&str]) {
-        for field in fields {
-            self.add(ty, Member::Field((*field).to_owned()));
+    fn call(&mut self, ty: &str, method: &str, args: &[&str]) {
+        let labels = self.labels;
+        let paths = self.paths(ty);
+        paths.insert(method.to_owned());
+        if labels {
+            paths.extend(args.iter().map(|a| format!("{method}.{a}")));
         }
     }
+    fn fields(&mut self, ty: &str, fields: &[&str]) {
+        self.paths(ty)
+            .extend(fields.iter().map(|f| (*f).to_owned()));
+    }
     fn variant(&mut self, ty: &str, variant: &str, fields: &[&str]) {
-        let fields = fields.iter().map(|f| (*f).to_owned()).collect();
-        self.add(ty, Member::Variant(variant.to_owned(), fields));
+        let paths = self.paths(ty);
+        paths.insert(variant.to_owned());
+        paths.extend(fields.iter().map(|f| format!("{variant}.{f}")));
+    }
+    fn declares<const N: usize>(&mut self, names: [String; N]) {
+        self.reserved.declared.extend(names);
     }
 }
 
-/// Every type, member and Swift argument label that the generated files
-/// spell. Application types (keys, values, errors) are named through
-/// `View::type_label`, so their renames are followed and not listed here.
-pub(crate) fn uses(
-    crate_name: &str,
+/// The Whit types, members, Swift argument labels and enum fields that the
+/// generated files use, and the type names they declare.
+pub(crate) fn reserved(
     language: Language,
+    omit_labels: bool,
     models: &[Model<'_>],
     actions: &[Action<'_>],
     trace: bool,
-) -> Vec<Use> {
-    let kotlin = language == Language::Kotlin;
-    let mut u = Uses {
-        crate_name,
-        list: Vec::new(),
+) -> Reserved {
+    let swift = language == Language::Swift;
+    let mut b = Builder {
+        reserved: Reserved::default(),
+        labels: swift && !omit_labels,
     };
     for m in models {
-        let store = format!("{}Store", m.name);
-        let wake = format!("{}Wake", m.name);
-        let handle = m.name;
-        let snapshot = format!("{}Snapshot", m.name);
-        u.name(&store);
-        u.name(&wake);
-        u.call(&wake, "wake", &[]);
+        let n = m.name;
+        let store = format!("{n}Store");
+        let wake = format!("{n}Wake");
+        let snapshot = format!("{n}Snapshot");
+        for ty in [n, &store, &wake, &snapshot] {
+            b.named(ty);
+        }
+        b.call(&wake, "wake", &[]);
         for method in [
             "default_debounce_ms",
             "default_keep_previous",
@@ -68,36 +75,47 @@ pub(crate) fn uses(
             "discard",
             "refresh",
         ] {
-            u.call(&store, method, &[]);
+            b.call(&store, method, &[]);
         }
-        u.call(&store, "set_waker", &["callback"]);
-        u.call(&store, "set_paused", &["paused"]);
-        if kotlin {
-            u.name(handle);
-            u.call(&store, "clear_waker", &[]);
+        b.call(&store, "set_waker", &["callback"]);
+        b.call(&store, "set_paused", &["paused"]);
+        if !swift {
+            b.call(&store, "clear_waker", &[]);
         }
-        u.call(handle, "token", &[]);
-        u.call(handle, "snapshot", &["applied"]);
-        u.call(handle, "unsubscribe", &[]);
-        u.fields(
+        b.call(n, "token", &[]);
+        b.call(n, "snapshot", &["applied"]);
+        b.call(n, "unsubscribe", &[]);
+        b.fields(
             &snapshot,
             &["revision", "error", "previous", "reader_panicked"],
         );
+        b.declares([format!("{n}Queries"), format!("{n}DriverWake")]);
+        if m.position {
+            b.declares([format!("{n}Position"), format!("{n}PositionSaver")]);
+        }
+        if swift {
+            b.declares([
+                format!("{n}Model"),
+                format!("Whit{n}Store"),
+                format!("Whit{n}Snapshot"),
+            ]);
+        }
         if m.paged {
-            let rows = format!("{}Rows", m.name);
-            u.call(&store, "observe_at", &["filter", "anchor"]);
-            u.call(
-                handle,
+            let rows = format!("{n}Rows");
+            b.named(&rows);
+            b.call(&store, "observe_at", &["filter", "anchor"]);
+            b.call(
+                n,
                 "switch_filter",
                 &["filter", "keep_previous", "debounce_ms"],
             );
-            u.call(handle, "visible", &["revision", "start", "end"]);
+            b.call(n, "visible", &["revision", "start", "end"]);
             if m.position {
-                u.call(&store, "position_anchor", &["filter", "token"]);
-                u.call(handle, "position_at", &["revision", "index"]);
+                b.call(&store, "position_anchor", &["filter", "token"]);
+                b.call(n, "position_at", &["revision", "index"]);
             }
-            u.fields(&snapshot, &["updated", "loading"]);
-            u.fields(
+            b.fields(&snapshot, &["updated", "loading"]);
+            b.fields(
                 &rows,
                 &[
                     "items",
@@ -107,52 +125,67 @@ pub(crate) fn uses(
                     "anchor_exact",
                 ],
             );
-        } else {
-            let payload = format!("{}Payload", m.name);
-            let phase = format!("{}Phase", m.name);
-            u.call(&store, "prefetch", &["key"]);
-            u.call(&store, "invalidate", &["key"]);
-            u.call(&store, "observe", &["key", "debounce_ms", "keep_previous"]);
-            u.call(handle, "set_key", &["key"]);
-            u.fields(&snapshot, &["payload", "phase"]);
-            if kotlin {
-                u.name(&payload);
-                u.name(&phase);
+            if swift {
+                b.declares([format!("Whit{n}Rows")]);
             }
-            u.variant(&payload, "Missing", &[]);
-            u.variant(&payload, "Unchanged", &[]);
-            // Swift binds the value by position, Kotlin reads the field.
-            u.variant(&payload, "Updated", if kotlin { &["value"] } else { &[] });
-            u.variant(&phase, "Queued", &[]);
-            u.variant(&phase, "Fetching", &[]);
+        } else {
+            let payload = format!("{n}Payload");
+            let phase = format!("{n}Phase");
+            b.named(&payload);
+            if !swift {
+                b.named(&phase);
+            }
+            b.call(&store, "prefetch", &["key"]);
+            b.call(&store, "invalidate", &["key"]);
+            b.call(&store, "observe", &["key", "debounce_ms", "keep_previous"]);
+            b.call(n, "set_key", &["key"]);
+            b.fields(&snapshot, &["payload", "phase"]);
+            b.variant(&payload, "Missing", &[]);
+            b.variant(&payload, "Unchanged", &[]);
+            // Swift matches `updated(value:)`, Kotlin reads `Updated::value`.
+            b.variant(&payload, "Updated", &["value"]);
+            b.variant(&phase, "Queued", &[]);
+            b.variant(&phase, "Fetching", &[]);
+            if swift {
+                b.declares([format!("Whit{n}Payload")]);
+            }
         }
     }
     for a in actions {
-        let command = format!("{}Command", a.name);
-        let outcome = format!("{}Outcome", a.name);
-        u.name(&command);
-        u.name(&outcome);
-        u.call(&command, "rejects_overlap", &[]);
-        u.call(&command, "run_command", &["input"]);
+        let n = a.name;
+        let command = format!("{n}Command");
+        let outcome = format!("{n}Outcome");
+        b.named(&command);
+        b.named(&outcome);
+        b.call(&command, "rejects_overlap", &[]);
+        b.call(&command, "run_command", &["input"]);
         if a.traced {
-            u.call(&command, "run_command_traced", &["input", "parent"]);
+            b.call(&command, "run_command_traced", &["input", "parent"]);
         }
-        u.variant(&outcome, "Busy", &[]);
-        u.variant(&outcome, "Failed", if kotlin { &["reason"] } else { &[] });
-        if !kotlin {
-            u.variant(&outcome, "Success", &[]);
+        b.variant(&outcome, "Busy", &[]);
+        b.variant(&outcome, "Failed", &["reason"]);
+        b.declares([format!("{n}Action")]);
+        if swift {
+            let value: &[&str] = if a.output { &["value"] } else { &[] };
+            b.variant(&outcome, "Success", value);
+            b.declares([
+                format!("Whit{n}Command"),
+                format!("Whit{n}Outcome"),
+                format!("{n}ActionError"),
+            ]);
         }
     }
     if trace || actions.iter().any(|a| a.traced) {
-        u.name("WhitTrace");
-        u.call("WhitTrace", "new", &["operation", "parent"]);
-        u.call("WhitTrace", "event", &["name"]);
-        if !kotlin {
-            u.name("WhitLogSink");
-            u.call("WhitLogSink", "write_line", &["line"]);
+        b.named("WhitTrace");
+        b.call("WhitTrace", "new", &["operation", "parent"]);
+        b.call("WhitTrace", "event", &["name"]);
+        if swift {
+            b.named("WhitLogSink");
+            b.call("WhitLogSink", "write_line", &["line"]);
+            b.declares(["WhitTracing".to_owned(), "WhitSystemLog".to_owned()]);
+        } else {
+            b.declares(["WhitTraceElement".to_owned()]);
         }
     }
-    u.list.sort();
-    u.list.dedup();
-    u.list
+    b.reserved
 }

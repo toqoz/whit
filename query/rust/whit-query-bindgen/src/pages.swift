@@ -9,6 +9,25 @@ private final class @NAME@DriverWake: @NAME@Wake, @unchecked Sendable {
 public typealias @NAME@Position = QueryPosition
 @ELSE_POSITION@
 @END_POSITION@
+/// Name the application's types through UniFFI's own declarations, so the
+/// file never spells them and follows any uniffi.toml rename.
+public protocol Whit@NAME@Store {
+    associatedtype WhitFilter
+    associatedtype WhitAnchor
+    func observeAt(⟪_ ⟫filter: WhitFilter, ⟪_ ⟫anchor: WhitAnchor?) -> @NAME@
+}
+public protocol Whit@NAME@Rows {
+    associatedtype WhitRow
+    var items: [WhitRow] { get }
+}
+public protocol Whit@NAME@Snapshot {
+    associatedtype WhitFailure
+    var error: WhitFailure? { get }
+}
+extension @NAME@Store: Whit@NAME@Store {}
+extension @NAME@Rows: Whit@NAME@Rows {}
+extension @NAME@Snapshot: Whit@NAME@Snapshot {}
+
 public typealias @NAME@Model = ObservedQuery<@KEY@, [@VALUE@], @ERROR@>
 
 @MainActor

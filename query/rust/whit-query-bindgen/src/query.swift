@@ -5,6 +5,24 @@ private final class @NAME@DriverWake: @NAME@Wake, @unchecked Sendable {
     func wake() { driver?.wake() }
 }
 
+/// Name the application's types through UniFFI's own declarations, so the
+/// file never spells them and follows any uniffi.toml rename.
+public protocol Whit@NAME@Store {
+    associatedtype WhitKey
+    func observe(⟪_ ⟫key: WhitKey, ⟪_ ⟫debounceMs: UInt32, ⟪_ ⟫keepPrevious: Bool) -> @NAME@
+}
+public protocol Whit@NAME@Payload {
+    associatedtype WhitValue
+    static func updated(value: WhitValue) -> Self
+}
+public protocol Whit@NAME@Snapshot {
+    associatedtype WhitFailure
+    var error: WhitFailure? { get }
+}
+extension @NAME@Store: Whit@NAME@Store {}
+extension @NAME@Payload: Whit@NAME@Payload {}
+extension @NAME@Snapshot: Whit@NAME@Snapshot {}
+
 public typealias @NAME@Model = ObservedQuery<@KEY@, @VALUE@, @ERROR@>
 
 /// Share one source per store. Each observed model has independent display state.
