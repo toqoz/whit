@@ -35,6 +35,68 @@ Run the [host checks](../examples/catalog) to exercise both drivers without a mo
 
 The caller owns the store. Scope the Queries instance to the view model or session, outside composition. A collector owns its observer handle, and its finally block unsubscribes and closes that handle. Stop collectors, call the generated stop method to join the worker, then close the store. Other views sharing a store continue to run if a single view stops.
 
+## Buffered input
+
+Keep the text field and its IME selection in the native view. An editor can
+accept a field change in memory and defer its local write. Use one
+[`whit_query::input::Autosave`](rust/whit-query/src/input.rs) per editor.
+It tracks progress and deadlines. The editor owns the fields, timer and writer.
+
+- Under the fields lock, update the fields and call `edit(now, delay)`. Wake
+  the writer if necessary. A zero delay requests immediate service. Typing
+  cannot move an already due write back into the future.
+- Serialize writes. After acquiring the writer, recheck admission under the
+  fields lock. Call `begin_due(now)` for a timer or `begin()` for a flush.
+  If it returns true, take a snapshot under this lock and release the fields
+  lock before I/O.
+- Pair each start with `saved()` or `failed(retry_at)`. A newer edit keeps its
+  own deadline. With `failed(None)`, retain the pending buffer for an explicit
+  retry. The owner decides which errors can be retried and for how long.
+- An accepted command can suspend the timer, use the same writer and call
+  `replace()` when it commits a replacement or discard. Recheck `deadline()`
+  when releasing the command, including cancellation before execution.
+
+Memory only protects input for the lifetime of its owner. A successful local
+transaction is the durability boundary. Use queries for stored values and
+record any required outbox work in that transaction.
+
+### Observing an editor
+
+Use [Swift](swift/SnapshotObserver.swift) or
+[Kotlin](kotlin/src/main/kotlin/whit/query/SnapshotObserver.kt)
+`SnapshotObserver` for an editor that returns complete snapshots both directly
+and through a listener. Create one observer per source, subscribe before the
+initial read with `start`, and pass immediate replies to `accept`. The source
+must give each newer snapshot a higher sequence. Callbacks may arrive on any
+thread. Rendering runs on the main actor or the supplied UI scope and skips
+stale and duplicate snapshots. Keep local text and selection on an echo.
+
+```swift
+let observer = SnapshotObserver<EditorState>(sequence: { $0.sequence }) {
+    [weak self] state in self?.render(state)
+}
+observer.start(read: editor.state) { send in
+    let id = editor.addListener(listener: Listener(send))
+    return { editor.removeListener(id: id) }
+}
+observer.accept(editor.edit(text: text))
+```
+
+```kotlin
+val observer = SnapshotObserver<EditorState>(uiScope, { it.sequence }, ::render)
+observer.start(read = editor::state) { send ->
+    val id = editor.addListener(Listener(send))
+    return@start { editor.removeListener(id) }
+}
+observer.accept(editor.edit(text))
+```
+
+Here `Listener` forwards the application's callback to `send`. Keep the
+observer on the model. Call `close()` before releasing the source. Swift also
+unsubscribes on deinitialization. See the executable
+[Swift](../examples/catalog/swift/Snapshots.swift) and
+[Kotlin](../examples/catalog/kotlin/Snapshots.kt) examples.
+
 ## Generated Compose lists
 
 Pass the same stable key to the query and the list. Keep this key function stable for the lifetime of the query. Reconciliation runs on the driver's background dispatcher. A new row reuses an old object only when both its key and Kotlin equality match. Use immutable rows with equality covering everything rendered. Ordinary list queries can omit itemKey to skip reconciliation. Paging requires it. Supply a dedicated LazyListState and do not interleave headers with data rows.
