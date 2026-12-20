@@ -36,10 +36,10 @@ fn empty(code: u16) -> Reply {
 }
 
 fn read_frame(src: &mut impl Read) -> io::Result<Bytes> {
-    let mut header = [0; 8];
+    let mut header = [0; 12];
     src.read_exact(&mut header)?;
     let width = u32::from_le_bytes(header[..4].try_into().unwrap());
-    let height = u32::from_le_bytes(header[4..].try_into().unwrap());
+    let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
     // A full display frame must never reach the page.
     if (width, height) != (960, 576) {
         return Err(io::Error::new(
@@ -47,7 +47,14 @@ fn read_frame(src: &mut impl Read) -> io::Result<Bytes> {
             format!("unexpected crop {width} x {height}"),
         ));
     }
-    let mut pixels = vec![0; (width * height * 4) as usize];
+    let size = u32::from_le_bytes(header[8..].try_into().unwrap());
+    if size == 0 || size > 3 * 1024 * 1024 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid deflate size",
+        ));
+    }
+    let mut pixels = vec![0; size as usize];
     src.read_exact(&mut pixels)?;
     Ok(pixels.into())
 }
@@ -72,6 +79,9 @@ impl Session {
     async fn handle(&self, req: Request<Incoming>) -> Reply {
         if req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(&self.host) {
             return empty(403);
+        }
+        if req.method() == Method::GET && req.uri().path() == "/favicon.ico" {
+            return empty(204);
         }
         let Some(path) = req.uri().path().strip_prefix(&self.prefix) else {
             return empty(404);
@@ -104,6 +114,10 @@ impl Session {
                     Ok(Ok(frame)) => {
                         let mut res = reply(200, "application/octet-stream", frame.1.clone());
                         res.headers_mut().insert("X-Frame", frame.0.into());
+                        res.headers_mut().insert(
+                            "Content-Encoding",
+                            hyper::header::HeaderValue::from_static("deflate"),
+                        );
                         res
                     }
                 }
@@ -214,9 +228,24 @@ mod tests {
         }
     }
     #[test]
+    fn packet_boundaries() {
+        let mut data = [960_u32, 576, 3].map(u32::to_le_bytes).concat();
+        data.extend([1, 2, 3, 4]);
+        let mut src = data.as_slice();
+        assert_eq!(read_frame(&mut src).unwrap().as_ref(), &[1, 2, 3]);
+        assert_eq!(src, &[4]);
+    }
+
+    #[test]
     fn reject_uncropped_or_incomplete_images() {
-        for (w, h) in [(1206u32, 2622u32), (960, 576)] {
-            let data = [w.to_le_bytes(), h.to_le_bytes()].concat();
+        for (w, h, size) in [
+            (1206u32, 2622u32, 3u32),
+            (960, 576, 4),
+            (960, 576, u32::MAX),
+            (960, 576, 0),
+        ] {
+            let mut data = [w.to_le_bytes(), h.to_le_bytes(), size.to_le_bytes()].concat();
+            data.extend([1, 2, 3]);
             assert!(read_frame(&mut data.as_slice()).is_err());
         }
     }

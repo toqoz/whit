@@ -82,6 +82,7 @@
       if (res.status === 204) continue;
       if (!res.ok) throw Error('Frame ' + res.status);
       seq = Number(res.headers.get('X-Frame'));
+      const bytes = Number(res.headers.get('Content-Length'));
       const rgba = new Uint8ClampedArray(await res.arrayBuffer());
       const image = new ImageData(rgba, canvas.width, canvas.height);
       await new Promise(resolve => requestAnimationFrame(resolve));
@@ -89,7 +90,7 @@
       const drawn = performance.now();
       if (!frames) el('status').textContent = 'Live';
       el('frames').textContent = String(++frames);
-      canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: {seq, drawn}}));
+      canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: {seq, drawn, bytes}}));
     }
   }
   display().catch(fail);

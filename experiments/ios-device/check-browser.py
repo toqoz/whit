@@ -20,7 +20,20 @@ for phase, x, y in points:
         gestures.append([])
     gestures[-1].append((phase, x, y))
 
-modes = ['paced-320', 'paced-480', 'outside', 'lost-capture', 'continuous']
+def check_diagonal(samples):
+    # Require progress through both halves while contact is still down.
+    first = False
+    for x, y in samples:
+        t = (x - .15) / .7
+        assert abs(y - (.28 + .47 * t)) < .015, (x, y)
+        if .08 < t < .48:
+            first = True
+        if first and .52 < t < .92:
+            return
+    raise AssertionError("Missing one or both intermediate sections")
+
+
+modes = ['paced-320', 'paced-480', 'outside', 'outside-corner', 'lost-capture', 'continuous']
 assert len(gestures) == len(modes), [len(g) for g in gestures]
 for mode, touches in zip(modes, gestures):
     inputs = [i for i in trace['inputs'] if i['mode'] == mode]
@@ -28,6 +41,9 @@ for mode, touches in zip(modes, gestures):
     assert phases == 'B' + 'M'*(len(touches)-2) + 'E', (mode, phases)
     if mode == 'continuous':
         assert len(touches) >= 4, touches
+        check_diagonal([(x, y) for _, x, y in touches[1:-1]])
+        check_diagonal([(f['x'], f['y']) for f in trace['pixels']
+                        if f['mode'] == mode and f['color'] == 1 and f['drawn'] < inputs[-1]['at']])
         pairs = [(touches[0], inputs[0]), (touches[-1], inputs[-1])]
     else:
         assert len(inputs) == len(touches), (mode, phases, inputs)

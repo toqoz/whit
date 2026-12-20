@@ -66,7 +66,7 @@ PLIST
 codesign --force --sign - "$app"
 if [[ "$backend" != serve-sim ]]; then
     xcrun --sdk macosx clang "-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
-        -framework IOSurface -framework CoreGraphics -framework CoreImage Host.m -o "$tmp/host"
+        -framework IOSurface -framework CoreGraphics -framework CoreImage -lz Host.m -o "$tmp/host"
 fi
 runtime=$("${sim[@]}" list runtimes --json | python3 -c '
 import json, re, sys

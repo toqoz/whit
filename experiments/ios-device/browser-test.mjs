@@ -13,16 +13,25 @@ page.on('pageerror', error => console.error(error.message));
 page.on('console', msg => { if (msg.type() === 'error') console.error(msg.text()); });
 
 await page.addInitScript(() => {
-  const p = window.probe = { inputs: [], pixels: [], events: [], magenta: 0, mode: 'ready' };
+  const p = window.probe = { inputs: [], pixels: [], captures: 0, lost: 0, magenta: 0, mode: 'ready' };
   window.addEventListener('pointerdown', e => {p.pointer = e.pointerId;}, true);
+  window.addEventListener('gotpointercapture', () => {p.captures++;}, true);
+  window.addEventListener('lostpointercapture', () => {p.lost++;}, true);
   window.addEventListener('whit-input', e => {
     p.inputs.push({...e.detail, mode: p.mode});
   }, true);
   window.addEventListener('whit-frame', e => {
-    const {seq, drawn} = e.detail;
+    const {seq, drawn, bytes} = e.detail;
     const canvas = e.target;
     const {width:w,height:h} = canvas;
     const data = canvas.getContext('2d').getImageData(0,0,w,h).data;
+    // Also inspect every border pixel for leakage from the magenta surround.
+    function edge(x,y) {
+      const i=(w*y+x)*4;
+      if (data[i]>240 && data[i+1]<20 && data[i+2]>240) p.magenta++;
+    }
+    for(let u=0;u<w;u++) {edge(u,0); edge(u,h-1);}
+    for(let v=0;v<h;v++) {edge(0,v); edge(w-1,v);}
     const colors = [[101,159,255],[69,240,175],[255,146,92]];
     const totals = colors.map(()=>[0,0,0]);
     for (let y=0;y<h;y+=4) for (let x=0;x<w;x+=4) {
@@ -41,7 +50,7 @@ await page.addInitScript(() => {
     if (color === -1) return;
     const [n,sx,sy]=totals[color];
     const x=sx/n/w, y=sy/n/h;
-    const frame={seq,drawn,x,y,color,mode:p.mode};
+    const frame={seq,drawn,bytes,x,y,color,mode:p.mode};
     p.pixels.push(frame);
     const input=p.inputs.at(-1);
     if (!input || input.drawn !== undefined || color !== (input.phase===2?2:1)) return;
@@ -56,16 +65,20 @@ await page.addInitScript(() => {
 });
 
 async function mode(name) { await page.evaluate(value=>{window.probe.mode=value},name); }
-let expected=0;
-async function matched(phase) {
+let expected=0, requested;
+async function matched(phase, target=requested) {
   expected++;
   await page.waitForFunction(n => window.probe.inputs[n-1]?.nextMs !== undefined, expected, {timeout:12000});
   const last = await page.evaluate(i => window.probe.inputs[i-1],expected);
   assert.equal(last.phase,phase);
+  // The expected position comes from the driver, independent of the DOM transform.
+  assert(Math.abs(last.x-target.x)*rect.width<1.1 && Math.abs(last.y-target.y)*rect.height<1.1,
+    'Unexpected browser coordinates: '+JSON.stringify({last,target}));
   assert(last.canvasMs >= 0 && last.nextMs >= last.canvasMs);
 }
 let rect;
 async function move(x,y) {
+  requested = {x:Math.max(0,Math.min(1,x)),y:Math.max(0,Math.min(1,y))};
   await page.mouse.move(rect.x+rect.width*x, rect.y+rect.height*y);
 }
 async function press(x,y) {
@@ -104,11 +117,27 @@ try {
   await move(-.08,.35);
   await matched(1);
   await release();
+  await mode('outside-corner');
+  await press(.25,.3);
+  await move(1.07,1.08);
+  await matched(1);
+  await release();
   await mode('lost-capture');
   await press(.32,.62);
-  await page.evaluate(()=>document.querySelector('#screen').releasePointerCapture(window.probe.pointer));
+  // A pending capture may be withdrawn before gotpointercapture fires.
+  await move(.38,.57);
+  await matched(1);
+  const beforeLoss = requested;
+  const previous = await page.evaluate(()=>{
+    const c=document.querySelector('#screen');
+    if (!c.hasPointerCapture(window.probe.pointer)) throw Error('No capture to release');
+    const count=window.probe.lost;
+    c.releasePointerCapture(window.probe.pointer);
+    return count;
+  });
   await move(.43,.52);
-  await matched(2);
+  await matched(2,beforeLoss);
+  assert.equal(await page.evaluate(()=>window.probe.lost),previous+1);
   await page.mouse.up();
 
   // Open-loop drag after both boundary cases. Each waypoint advances without
@@ -130,7 +159,10 @@ try {
   const live=trace.pixels.filter(f=>f.mode==='continuous' && f.color===1 &&
     f.drawn < trace.inputs.at(-1).at && f.x>.2 && f.x<.8);
   assert(live.length>=2, 'Missing in-flight movement');
+  assert.deepEqual(trace.inputs.filter(i=>i.mode==='continuous' && i.phase!==1).map(i=>i.phase),[0,2]);
   console.log('Continuous drag, intermediate frames before lift:', live.length);
+  const sizes=trace.pixels.map(f=>f.bytes).sort((a,b)=>a-b);
+  console.log('Median bytes per frame', sizes[Math.floor(sizes.length/2)]);
   const samples=trace.inputs.filter(i=>i.mode.startsWith('paced-') && i.phase===1);
   assert.equal(samples.length,32);
   for (const field of ['canvasMs','nextMs']) {

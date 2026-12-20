@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <unistd.h>
+#include <zlib.h>
 
 typedef struct { int screenW, screenH, left, top, w, h; } LiveCrop;
 
@@ -49,8 +50,19 @@ static BOOL livePixels(LiveCrop g, id object, uint8_t *rgba) {
 }
 
 static int writePacket(NSData *packet) {
-    const uint8_t *p = packet.bytes;
-    size_t remaining = packet.length;
+    // zlib framing is also HTTP deflate. The bridge can serve the exact same
+    // bytes without touching RGBA or encoding the crop again for another tab.
+    const uint8_t *src = packet.bytes;
+    uLong length = packet.length - 8;
+    uLongf encoded = compressBound(length);
+    NSMutableData *buffer = [NSMutableData dataWithLength:12 + encoded];
+    uint8_t *dst = buffer.mutableBytes;
+    if (compress2(dst+12, &encoded, src+8, length, Z_BEST_SPEED) != Z_OK) return EIO;
+    memcpy(dst, src, 8);
+    uint32_t size = (uint32_t)encoded;
+    memcpy(dst+8, &size, sizeof(size));
+    const uint8_t *p = dst;
+    size_t remaining = encoded + 12;
     while (remaining) {
         ssize_t n = write(STDOUT_FILENO, p, remaining);
         if (n < 0 && errno == EINTR) continue;
@@ -97,9 +109,12 @@ static int liveStream(Contact send, const char *path) {
             BOOL valid = used < sizeof(line) && sscanf(line, "%d%lf%lf %c", &phase, &u, &v, &extra) == 3;
             used = 0;
             if (!valid || !(u >= 0 && u <= 1 && v >= 0 && v <= 1) ||
-                (down ? phase != 1 && phase != 2 : phase != 0)) continue;
-            x = (g.left + u * g.w) / g.screenW;
-            y = (g.top + v * g.h) / g.screenH;
+                phase < 0 || phase > 2 || (!down && phase != 0)) continue;
+            // A lost tab can leave a contact down. Start the next drag cleanly.
+            if (down && phase == 0) { send(2, x, y); pump(.02); }
+            // A pointer captured outside the pad still targets its last pixel.
+            x = (g.left + MIN(u * g.w, g.w - 1)) / g.screenW;
+            y = (g.top + MIN(v * g.h, g.h - 1)) / g.screenH;
             send(phase, x, y);
             down = phase != 2;
         }
@@ -116,7 +131,9 @@ static int liveStream(Contact send, const char *path) {
         NSMutableData *reuse = last;
         last = next;
         next = reuse ?: [last mutableCopy];
-        dispatch_group_async(flight, writer, ^{ writeError = writePacket(last); });
+        dispatch_group_async(flight, writer, ^{
+            @autoreleasepool { writeError = writePacket(last); }
+        });
     }
     if (down) { send(2, x, y); pump(.05); }
     // Give an active receiver the final packet. A stalled reader cannot keep

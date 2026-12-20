@@ -74,7 +74,7 @@ static UIColor *padColor(unsigned rgb) {
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     // Log the contact itself. Only the drawn marker has a 10 pt inset.
     fprintf(_trace, "%c,%.6f,%.6f,%.6f\n", phase, touch.timestamp,
-            MIN(1, MAX(0, p.x / w)), MIN(1, MAX(0, p.y / h)));
+            p.x / w, p.y / h);
     fflush(_trace);
     _point = CGPointMake(MIN(w - 10, MAX(10, p.x)), MIN(h - 10, MAX(10, p.y)));
     _color = padColor((phase == 'E' || phase == 'C') ? 0xFF925C : 0x45F0AF);
