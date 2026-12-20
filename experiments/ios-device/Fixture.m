@@ -1,4 +1,7 @@
 #import <UIKit/UIKit.h>
+#ifdef PROBE_browser
+#import "LivePad.h"
+#endif
 
 // The only source of motion is a real UIKit touch. Log before rendering so the
 // observed pixels and the input receiver can be checked independently.
@@ -61,8 +64,12 @@
 - (void)scene:(UIScene *)scene willConnectToSession:(UISceneSession *)session
       options:(UISceneConnectionOptions *)options {
     self.window = [[UIWindow alloc] initWithWindowScene:(UIWindowScene *)scene];
+#ifdef PROBE_browser
+    UIViewController *controller = [LiveController new];
+#else
     UIViewController *controller = [UIViewController new];
     controller.view = [[Pad alloc] initWithFrame:self.window.bounds];
+#endif
     self.window.rootViewController = controller;
     [self.window makeKeyAndVisible];
 }

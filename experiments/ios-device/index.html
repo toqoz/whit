@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Position pad · Whit Stories</title>
+  <script src="app.js" defer></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: white;
+      color: #101725;
+      font: 15px/1.5 system-ui, sans-serif;
+      --rule: 1px solid #e0e5eb;
+      --secondary: #596478;
+    }
+    header { border-bottom: var(--rule); }
+    .masthead, .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 14px;
+      font-weight: 500;
+    }
+    .masthead, main { width: min(864px, 92%); margin: auto; }
+    .masthead { height: 72px; }
+    .brand, .connection, .device, button {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+    }
+    .brand { letter-spacing: -.035em; font-size: 18px; }
+    .brand strong { font-weight: 750; }
+    .connection { color: var(--secondary); }
+    .connection svg { color: #08785e; }
+    svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+
+    main { padding: clamp(28px, 6vh, 56px) 0 32px; }
+    h1 { margin: 0; font-size: clamp(30px, 4vw, 40px); letter-spacing: -.045em; line-height: 1.2; }
+    p { margin: 10px 0 26px; color: var(--secondary); }
+    section { border: var(--rule); border-radius: 16px; }
+    .toolbar { padding: 14px 20px; }
+    .device span { color: var(--secondary); font-weight: 400; }
+    button {
+      border: 1px solid #ccd3dd;
+      padding: 7px 12px;
+      color: inherit;
+      background: white;
+      font: 550 13px/20px system-ui, sans-serif;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:hover { background: #f4f6f9; }
+    button:focus-visible { outline: 3px solid #3163da; outline-offset: 2px; }
+    #size[aria-pressed="false"] .expanded, #size[aria-pressed="true"] .native { display: none; }
+
+    .stage {
+      display: grid;
+      place-items: center;
+      grid-template-columns: minmax(0, 1fr);
+      min-height: clamp(264px, 44vh, 368px);
+      padding: 24px 12px;
+      background: #f5f7fa;
+      border-block: var(--rule);
+    }
+    #screen {
+      display: block;
+      width: min(320px, 100%);
+      aspect-ratio: 5 / 3;
+      height: auto;
+      background: #101725;
+      border-radius: 5px;
+      touch-action: none;
+      user-select: none;
+      cursor: crosshair;
+    }
+    section:has(#size[aria-pressed="true"]) #screen { width: min(480px, 100%); }
+    dl { display: grid; grid-template-columns: repeat(3, 1fr); margin: 22px 0; }
+    dl div { padding-left: clamp(12px, 3.4vw, 40px); }
+    dl div + div { border-left: var(--rule); }
+    dt { color: var(--secondary); font-size: 13px; }
+    dd { margin: 5px 0 0; font: 500 16px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+    @media (max-width: 540px) {
+      .masthead { height: 58px; }
+      .toolbar { padding: 10px 12px; }
+      .device span { display: none; }
+      dl { grid-template-columns: 1.5fr 1fr .85fr; margin: 16px 0; }
+      dd { font-size: clamp(11px, 3.3vw, 14px); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="masthead">
+      <div class="brand">
+        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+          <path d="M3 18l11 6 11-6M3 13.5l11 6 11-6"/>
+          <path d="M3 9l11 6 11-6-11-6z" fill="#45f0af"/>
+        </svg>
+        <span><strong>Whit</strong> Stories</span>
+      </div>
+      <div class="connection">
+        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
+          <path d="M1 10h4l3-7 4 14 3-7h4"/>
+        </svg>
+        <span id="status" role="status">Connecting</span>
+      </div>
+    </div>
+  </header>
+  <main>
+    <h1>Position pad</h1>
+    <p id="guide">Drag anywhere on the pad to move the dot and follow its coordinates.</p>
+    <section aria-label="iOS preview">
+      <div class="toolbar">
+        <div class="device">
+          <svg width="16" height="20" viewBox="0 0 16 22" aria-hidden="true">
+            <rect x="1.5" y="1" width="13" height="20" rx="3"/>
+            <path d="M6.5 4h3M6 18h4"/>
+          </svg>
+          iOS Simulator <span>· UIKit</span>
+        </div>
+        <button type="button" id="size" aria-pressed="false" aria-controls="screen" aria-label="Expanded view">
+          <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true">
+            <path class="native" d="M11 3h6v6M17 3l-5 5M9 17H3v-6M3 17l5-5"/>
+            <path class="expanded" d="M12 2v6h6M12 8l5-5M8 18v-6H2M8 12l-5 5"/>
+          </svg>
+          <span class="native">Native · 1×</span>
+          <span class="expanded">Expanded · 1.5×</span>
+        </button>
+      </div>
+      <div class="stage">
+        <canvas id="screen" width="960" height="576" aria-label="Position pad" aria-describedby="guide"></canvas>
+      </div>
+      <dl>
+        <div><dt>Position (x, y)</dt><dd id="xy">—</dd></div>
+        <div><dt>Touch</dt><dd id="phase">Ready</dd></div>
+        <div><dt>Frames</dt><dd id="frames">0</dd></div>
+      </dl>
+    </section>
+  </main>
+</body>
+</html>

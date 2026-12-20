@@ -237,14 +237,22 @@ static void expect(char color, double x, double y, int step) {
     exit(1);
 }
 
+#ifdef PROBE_browser
+#include "Live.h"
+#endif
+
 int main(int argc, char **argv) {
     @autoreleasepool {
+#ifdef PROBE_browser
+        CHECK(argc == 3, @"Expected a simulator UDID and geometry file");
+#else
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 65*NSEC_PER_SEC),
                        dispatch_get_global_queue(QOS_CLASS_DEFAULT, 0), ^{
             fprintf(stderr, "Simulator host timed out\n");
             _Exit(2);
         });
         CHECK(argc == 2, @"Expected a simulator UDID");
+#endif
         NSLog(@"Host started");
         id phone = findPhone(@(argv[1]));
         CHECK(phone, @"Device not found");
@@ -274,6 +282,13 @@ int main(int argc, char **argv) {
               frameCallback:^{ callbacks++; } surfacesChangedCallback:^(id a, id b) {}
               propertiesChangedCallback:^(id properties) {}];
         NSLog(@"Registered screen callbacks");
+#ifdef PROBE_browser
+        Contact send = modern ? deviceInput(phone) : legacyInput(phone);
+        pump(2);
+        int result = liveStream(send, argv[2]);
+        [panel unregisterScreenCallbacksWithUUID:token];
+        return result;
+#else
         frames = fopen("frames.csv","w");
         CHECK(frames, @"Cannot write frames.csv");
         pixels = [CIContext contextWithOptions:@{kCIContextCacheIntermediates:@NO}];
@@ -297,5 +312,6 @@ int main(int argc, char **argv) {
         [panel unregisterScreenCallbacksWithUUID:token];
         fclose(frames);
         return 0;
+#endif
     }
 }

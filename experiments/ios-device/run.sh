@@ -13,14 +13,19 @@ tmp=$(mktemp -d)
 udid=
 backend=${BACKEND:-native}
 sim=(xcrun simctl)
+bridge_pid=
 if [[ "$backend" == serve-sim ]]; then
     mkdir "$tmp/devices"
     sim+=(--set "$tmp/devices")
-elif [[ "$backend" != native ]]; then
+elif [[ "$backend" != native && "$backend" != browser ]]; then
     echo "Unknown backend: $backend" >&2
     exit 1
 fi
 cleanup() {
+    if [[ -n "$bridge_pid" ]]; then
+        kill "$bridge_pid" 2>/dev/null || true
+        wait "$bridge_pid" 2>/dev/null || true
+    fi
     if [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1 || true
         "${sim[@]}" delete "$udid"
@@ -28,9 +33,13 @@ cleanup() {
     rm -rf "$tmp"
 }
 trap cleanup EXIT
+if [[ "$backend" == browser ]]; then
+    export CARGO_TARGET_DIR="$tmp/target"
+    cargo build --locked --release --manifest-path bridge/Cargo.toml
+fi
 app="$tmp/Pad.app"
 mkdir "$app"
-xcrun --sdk iphonesimulator clang -target "$(uname -m)-apple-ios18.0-simulator" \
+xcrun --sdk iphonesimulator clang "-DPROBE_${backend//-/_}" -target "$(uname -m)-apple-ios18.0-simulator" \
     -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation Fixture.m -o "$app/Pad"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -55,8 +64,8 @@ cat > "$app/Info.plist" <<'PLIST'
 </dict></plist>
 PLIST
 codesign --force --sign - "$app"
-if [[ "$backend" == native ]]; then
-    xcrun --sdk macosx clang -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
+if [[ "$backend" != serve-sim ]]; then
+    xcrun --sdk macosx clang "-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation \
         -framework IOSurface -framework CoreGraphics -framework CoreImage Host.m -o "$tmp/host"
 fi
 runtime=$("${sim[@]}" list runtimes --json | python3 -c '
@@ -88,6 +97,28 @@ if [[ "$backend" == serve-sim ]]; then
     npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts \
         serve-sim@0.1.50 ws@8.18.3 sharp@0.34.5
     (cd "$out" && node "$here/compare.mjs" "$tmp" "$udid") || status=$?
+elif [[ "$backend" == browser ]]; then
+    bridge="$tmp/target/release/whit-ios-probe"
+    geometry="$data/Documents/geometry.txt"
+    "$bridge" "$tmp/host" "$udid" "$geometry" > "$tmp/url" &
+    bridge_pid=$!
+    for i in {1..100}; do
+        if [[ -s "$tmp/url" ]]; then break; fi
+        kill -0 "$bridge_pid"
+        sleep .1
+    done
+    test -s "$tmp/url"
+    if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
+        npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+        node browser-test.mjs "$tmp" "$out" || status=$?
+    else
+        echo "Open this URL in one browser tab. Stop with Ctrl+C."
+        cat "$tmp/url"
+        wait "$bridge_pid"
+        exit
+    fi
+    cp "$geometry" "$out/geometry.txt"
+    cat "$out/geometry.txt"
 else
     (cd "$out" && "$tmp/host" "$udid") || status=$?
 fi
@@ -101,4 +132,8 @@ else
     exit 1
 fi
 if ((status)); then exit "$status"; fi
-python3 verify.py "$out"
+if [[ "$backend" == browser ]]; then
+    python3 check-browser.py "$out"
+else
+    python3 verify.py "$out"
+fi
