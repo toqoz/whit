@@ -243,13 +243,13 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
     let execute_traced = args.trace.as_ref().map(|trace| {
         quote! {
             pub fn execute_traced(&self, parent: ::std::sync::Arc<#trace>) -> #outcome {
-                parent.in_scope(|| self.execute())
+                self.execute_with(|call| parent.in_scope(|| Self::run(call)))
             }
         }
     });
     let traced = args.trace.map(|trace| quote! {
         pub fn run_command_traced(&self, input: #input, parent: ::std::sync::Arc<#trace>) -> #outcome {
-            parent.in_scope(|| self.run_command(input))
+            Self::guard(|| parent.in_scope(|| self.run(input)))
         }
     });
     Ok(quote! {
@@ -260,6 +260,8 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             #success,
             Failed { reason: #error },
             Busy,
+            /// Rust unwound. The write may already have committed.
+            Indeterminate,
         }
 
         #[derive(::uniffi::Object)]
@@ -272,6 +274,18 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
         }
         #constructor
         impl #command {
+            // The native methods are infallible to UniFFI. Contain unwinds
+            // outside tracing, notification and release, including failures
+            // after the writer committed. Never expose a panic payload.
+            fn guard(work: impl FnOnce() -> #outcome) -> #outcome {
+                ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(work))
+                    .unwrap_or(#outcome::Indeterminate)
+            }
+            fn run(&self, input: #input) -> #outcome {
+                Self::outcome(::whit_query::__private::command(
+                    stringify!(#command), || self.inner.execute(input),
+                ))
+            }
             fn outcome(result: ::std::result::Result<#output, ::whit_query::command::CommandError<#error>>) -> #outcome {
                 match result {
                     #ok,
@@ -281,21 +295,39 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
             }
         }
 
-        // Arc handles can alias. Move the work out before calling the writer
-        // or its listeners, including the release callback.
         #[derive(::uniffi::Object)]
         pub struct #invocation {
-            pending: ::std::sync::Mutex<Option<::whit_query::command::Invocation<#output, #error>>>,
+            // None means consumed. An admission unwind carries only its
+            // terminal outcome through the same one-shot native handoff.
+            pending: ::std::sync::Mutex<Option<::std::result::Result<
+                ::whit_query::command::Invocation<#output, #error>, ()
+            >>>,
+        }
+
+        impl #invocation {
+            // Claim before entering even the parent span. A panic there must
+            // release the invocation and leave every alias consumed.
+            fn execute_with(
+                &self,
+                run: impl FnOnce(::whit_query::command::Invocation<#output, #error>) -> #outcome,
+            ) -> #outcome {
+                let pending = self.pending.lock().unwrap().take();
+                match pending {
+                    Some(Ok(call)) => #command::guard(|| run(call)),
+                    Some(Err(())) => #outcome::Indeterminate,
+                    None => #outcome::Busy,
+                }
+            }
+            fn run(call: ::whit_query::command::Invocation<#output, #error>) -> #outcome {
+                #command::outcome(::whit_query::__private::command(stringify!(#command), || call.execute()))
+            }
         }
 
         #[::uniffi::export]
         impl #invocation {
             #execute_traced
             pub fn execute(&self) -> #outcome {
-                let pending = self.pending.lock().unwrap().take();
-                #command::outcome(::whit_query::__private::command(stringify!(#command), || {
-                    pending.ok_or(::whit_query::command::CommandError::Busy)?.execute()
-                }))
+                self.execute_with(Self::run)
             }
         }
 
@@ -307,7 +339,9 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
 
             /// Synchronous admission. Execute on a worker or release the handle.
             pub fn begin(&self, input: #input) -> Option<::std::sync::Arc<#invocation>> {
-                let pending = self.inner.begin(input)?;
+                let pending = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(
+                    || self.inner.begin(input)
+                )).map_err(|_| ()).transpose()?;
                 Some(::std::sync::Arc::new(#invocation {
                     pending: ::std::sync::Mutex::new(Some(pending)),
                 }))
@@ -315,9 +349,7 @@ pub fn expand(args: Args, function: ItemFn) -> syn::Result<TokenStream> {
 
             /// Blocking call. Native applications should use the generated action.
             pub fn run_command(&self, input: #input) -> #outcome {
-                Self::outcome(::whit_query::__private::command(
-                    stringify!(#command), || self.inner.execute(input),
-                ))
+                Self::guard(|| self.run(input))
             }
         }
     })

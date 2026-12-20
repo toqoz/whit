@@ -216,6 +216,7 @@ fn actions(group: &MetadataGroup) -> Result<Vec<Action<'_>>> {
             output: !variant("Success")?.fields.is_empty(),
         });
         m.inputs.first().context("missing command input")?;
+        variant("Indeterminate")?;
         variant("Failed")?
             .fields
             .first()

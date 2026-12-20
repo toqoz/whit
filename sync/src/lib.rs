@@ -15,7 +15,7 @@ pub use driver::{
     SystemClock,
 };
 pub use pull::Pull;
-pub use worker::{Engine, Handle, Handler, Options, PullOutcome, Worker};
+pub use worker::{Engine, Handle, Handler, Options, PullOutcome, RefreshOutcome, Worker};
 
 use serde::{Serialize, de::DeserializeOwned};
 use std::{

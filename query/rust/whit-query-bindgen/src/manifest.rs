@@ -156,6 +156,7 @@ pub(crate) fn reserved(
         if swift {
             let value: &[&str] = if a.output { &["value"] } else { &[] };
             b.variant(&outcome, "Success", value);
+            b.variant(&outcome, "Indeterminate", &[]);
         }
     }
     if trace || actions.iter().any(|a| a.traced) {

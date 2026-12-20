@@ -143,7 +143,7 @@ let add = AddProductAction(session.add())
 let saved = try await add("Rust")
 ```
 
-Swift generates an observable main-actor action with `isRunning`, `error`, and typed throws (`.busy` or `.failed(reason)`). Keep the action in view state or a longer-lived owner.
+Swift generates an observable main-actor action with `isRunning`, `error`, and typed throws (`.busy`, `.failed(reason)`, or `.indeterminate`). Keep the action in view state or a longer-lived owner.
 
 ```kotlin
 val add = command.rememberAction()
@@ -158,7 +158,9 @@ Kotlin actions expose `isRunning` and `error` as StateFlows and return a sealed 
 
 ### Accept a tap before dispatch
 
-Call `add.submit("Rust") { outcome in ... }` on Swift or `add.submit(scope, "Rust") { outcome -> ... }` on Kotlin to capture input in the tap handler. The return value tells you whether the operation was accepted. A refusal returns false and skips the callback. Accepted work runs on a worker and delivers its outcome on the main actor or the supplied coroutine scope. Use a scope that outlives the screen when a write should survive navigation. Cancelling a Kotlin job may skip delivery of its result. The generated action releases even an invocation cancelled before its coroutine starts.
+Call `add.submit("Rust") { outcome in ... }` on Swift or `add.submit(scope, "Rust") { outcome -> ... }` on Kotlin to capture input in the tap handler. A refusal returns false and skips the callback. A true return schedules delivery of one outcome on the main actor or the supplied coroutine scope. Use a scope that outlives the screen when a write should survive navigation. Cancelling a Kotlin job may skip delivery of its result. The generated action releases even an invocation cancelled before its coroutine starts.
+
+When Rust unwinds during admission or execution, the generated command reports `Indeterminate`. Admission returns a one-shot handle carrying that outcome. Execution may already have committed before publication failed. Read durable state before offering a retry. The action's `error` property holds only domain errors from `Failed`, so handle `Indeterminate` in the result or completion. This requires `panic = "unwind"`. A process abort cannot deliver a result.
 
 A Rust `Command` supports immediate `execute(input)` and split `begin(input)` followed by `invocation.execute()`. Capture owned values, including text copied from mutable fields. Keep key selection and admission short and free of I/O. Acceptance is in memory until the writer commits. Dropping an unstarted invocation cancels it. The generated native handle allows only one execution even if two callers share it.
 
@@ -197,7 +199,7 @@ drop(call);
 assert_eq!(save.execute(()), Ok(5));
 ```
 
-`None` declines the call. `on_release` runs once on success, failure, unwind or cancellation. It can run on the thread dropping the last handle. Publish editor notifications after releasing locks. Reserve durable effects for the database transaction.
+`None` declines the call. `on_release` runs once on success, failure, unwind or cancellation. It can run on the thread dropping the last handle and must never panic. Publish editor notifications after releasing locks. Reserve durable effects for the database transaction.
 
 See the [session implementation](examples/catalog/src/writes.rs) and the [Swift](examples/catalog/swift/Commands.swift) and [Kotlin](examples/catalog/kotlin/Commands.kt) checks for both value and unit results.
 
