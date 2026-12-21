@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::Duration;
 
-const BUDGET: Duration = Duration::from_millis(20);
+const BUDGET: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 enum State {
