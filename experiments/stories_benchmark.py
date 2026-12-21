@@ -19,7 +19,7 @@ def complete(name, trial, times):
     if not {'boot_start', 'boot_end', 'ready', 'frame', 'press'} <= times.keys():
         return False
     if name == 'android':
-        return trial != 'prepared' or 'built' not in times
+        return trial not in ('prepared', 'apksim') or 'built' not in times
     if 'launched' not in times or ('container' in times) != (trial != 'direct'):
         return False
     expected = 'reused' if trial in ('prepared', 'direct') else 'installed'

@@ -41,7 +41,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-26]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 8
+    timeout-minutes: 18
     steps:
       - uses: actions/checkout@v4
         with:
@@ -68,3 +68,36 @@ jobs:
           sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri
       - name: Exercise the existing viewer and measure startup
         run: python3 experiments/stories.py doctor --only android --apksim --smoke --benchmark
+
+      - name: Exercise UIKit and Compose in the same browser
+        if: runner.os == 'macOS'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
+        run: caffeinate -du python3 experiments/stories.py doctor --apksim --smoke
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'macOS'
+        with:
+          name: paired-stories
+          path: ${{ runner.temp }}/screens/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify the default path with a fresh Android 15 AVD
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;x86_64" > /dev/null
+          python3 experiments/stories.py doctor --only android --smoke

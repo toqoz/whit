@@ -12,8 +12,8 @@ import tempfile
 import time
 
 import emulator
+from android_tools import APK
 
-APK = Path(__file__).resolve().parent / 'app/build/outputs/apk/debug/app-debug.apk'
 PROFILE = dict(name='whit', width=1080, height=1920, densityDpi=480, locale='en-US',
                night=False, fontScale=1.0, refreshRate=60, apiLevel=37, systemBars=False)
 
@@ -38,7 +38,8 @@ def mac_socket(table, root):
 
 def endpoint(proc, root):
     bounds = root/'data/data/dev.whit.stories/files/bounds'
-    deadline = time.monotonic() + 45
+    # Allow the CLI to fetch its pack on first use.
+    deadline = time.monotonic() + 180
     while not bounds.is_file():
         if emulator.stopping:
             raise SystemExit(128 + emulator.stopping)
@@ -79,6 +80,7 @@ def launch(out, root, cleanup):
         raise ValueError('Expected WHIT_CAPTURE=layer or pixel')
     command = ['android', '--no-metrics', 'apksim', '--', str(APK),
                '--instance', root.name, '--profile', str(profile), '--headless', '--no-webview',
+               '--renderer', 'gpu',
                '--activity', 'dev.whit.stories.StoryActivity',
                '--', '--es', 'session', token, '--es', 'capture', capture,
                '--ez', 'portableColors', 'true']

@@ -110,6 +110,50 @@ Regular viewer and smoke runs still use disposable devices. A push with
 `[stories-startup]` in the commit message on the experiment branch selects
 the comparison in the Stories viewer workflow.
 
+## Try the Android CLI simulator
+
+The default Android preview still uses the Android 15 emulator. On an
+Apple silicon Mac or x86_64 Linux host, `--apksim` runs the same prebuilt
+Compose fixture headlessly in a fresh Android 17 (API 37) process. The
+experiment targets [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
+1.1.17205650 with the apksim pack. Put `android` on PATH. macOS also
+needs `lsof`. Linux needs EGL/GLES with a working GPU renderer (Mesa
+llvmpipe works on the hosted runner).
+
+Prepare the pack and build the trusted fixture from this branch once.
+Rebuild after editing Android code. The launcher uses the debug APK on
+disk and skips Gradle, ADB and AVD creation entirely.
+
+```sh
+ANDROID_CLI_APKSIM=1 android --no-metrics apksim -- version
+experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug
+python3 experiments/stories.py doctor --apksim --only android
+python3 experiments/stories.py --apksim
+```
+
+Add `--only android` to run just Compose. Omit `--apksim` to return
+to the emulator. There is no automatic switch between renderers.
+Doctor checks the host, command paths and APK without downloading the
+pack. Use the existing browser smoke test to verify the runtime.
+
+```sh
+python3 experiments/stories.py doctor --apksim --smoke --only android --benchmark
+```
+
+Each of the three trials starts a new process and private instance.
+The `press` time includes launch, discovery of the app socket and the
+round trip to the browser. It excludes APK and bridge builds and driver
+installation. Compare it with the emulator's `prepared` trials on the
+same host. The first run may also initialize graphics caches.
+
+This probe uses a 480 dpi profile, Compose layer capture and explicit RGBA
+packing. It skips WebView, which the pad does not use. It depends on
+experimental details of apksim, including its instance layout and the way
+macOS maps an abstract Android socket to a temporary file. The fixture
+session argument is visible to local process inspection. Use this only
+on a trusted development machine. Keep using the emulator for Android 15,
+system services, the device lifecycle and PixelCopy checks.
+
 ## Start
 
 For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator

@@ -52,6 +52,18 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(self.cli('--smoke').returncode, 2)
         self.assertEqual(self.cli('doctor', '--benchmark').returncode, 2)
 
+    def test_only_explicit_flag_selects_apksim(self):
+        self.env.update(WHIT_STORIES_APKSIM='1')
+        normal = self.cli('doctor', '--only', 'android')
+        self.assertEqual(normal.returncode, 0, normal.stdout)
+        self.assertIn('Hardware acceleration', normal.stdout)
+        probe = self.cli('doctor', '--only', 'android', '--apksim')
+        self.assertEqual(probe.returncode, 1, probe.stdout)
+        self.assertIn('Android CLI on PATH', probe.stdout)
+        self.assertNotIn('Hardware acceleration', probe.stdout)
+        self.assertEqual(self.cli('--only', 'ios', '--apksim').returncode, 2)
+        self.assertFalse((self.root/'started').exists())
+
     def test_all_missing_tools_reported_before_smoke(self):
         self.env.update(WHIT_BRIDGE='/missing', JAVA_HOME='/missing',
                         ANDROID_HOME='/missing', CHROMIUM_PATH='/missing')

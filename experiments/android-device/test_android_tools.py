@@ -64,6 +64,18 @@ class AndroidToolsTest(unittest.TestCase):
         self.assertIn('WHIT_ABI', results['Emulator settings'])
         self.assertIn('WHIT_GPU', results['Emulator settings'])
 
+    def test_apksim_only_checks_the_prebuilt_path_and_host_commands(self):
+        self.env.update(WHIT_STORIES_APKSIM='1', PATH=str(self.sdk))
+        for tool in ('android', 'lsof'):
+            (self.sdk/tool).touch(mode=0o755)
+        with patch.object(tools, 'APK', self.sdk/'fixture.apk'), patch.object(sys, 'platform', 'darwin'):
+            results = self.checks()
+            self.assertEqual([k for k, error in results.items() if error], ['Prebuilt Android Stories APK'])
+            tools.APK.touch()
+            self.assertFalse(any(self.checks().values()))
+            (self.sdk/'lsof').unlink()
+            self.assertTrue(self.checks()['lsof'])
+
     def test_missing_wrapper(self):
         with patch.object(tools, 'HERE', self.sdk):
             self.assertTrue(self.checks()['Gradle 9.3.1 wrapper'])

@@ -4,10 +4,13 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
+import sys
 import zipfile
 
 
 HERE = Path(__file__).resolve().parent
+APK = HERE/'app/build/outputs/apk/debug/app-debug.apk'
 
 
 def executable(path):
@@ -51,6 +54,17 @@ def system_image(api, abi):
 
 def check(env, report):
     from stories_probe import probe
+
+    if env.get('WHIT_STORIES_APKSIM') == '1':
+        supported = (sys.platform, platform.machine()) in (('linux', 'x86_64'), ('darwin', 'arm64'))
+        report(supported, 'apksim host', 'Use Linux x86_64 or macOS arm64.')
+        report(shutil.which('android', path=env.get('PATH')), 'Android CLI on PATH',
+               'Install Android CLI and prepare its apksim pack as described in experiments/viewer.md.')
+        if sys.platform == 'darwin':
+            report(shutil.which('lsof', path=env.get('PATH')), 'lsof', 'Include /usr/sbin on PATH.')
+        report(APK.is_file(), 'Prebuilt Android Stories APK',
+               'Run experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug')
+        return
 
     # Follow gradlew's JAVA_HOME precedence. Running the wrapper itself can
     # download Gradle and populate a local cache, even for --version.

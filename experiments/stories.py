@@ -81,7 +81,6 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
     build = commands is None and not env.get('WHIT_BRIDGE')
     if commands is None:
         commands = {p: ['bash', HERE / (p + '-device/run.sh'), work / p] for p in platforms}
-
         if 'android' in commands and env.get('WHIT_STORIES_APKSIM') == '1':
             commands['android'] = [sys.executable, HERE/'android-device/apksim.py', work/'android']
 
