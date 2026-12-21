@@ -36,7 +36,15 @@ pub fn synchronous<T>(call: impl FnOnce() -> T) -> T {
     if let Ok(State::Report(done)) = CALL.try_with(Cell::take) {
         // Each admitted record owns a sender until its sink returns. No
         // values are sent. Disconnect also covers a stopped sink or a drop.
-        let _ = done.recv_timeout(BUDGET);
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        let begin = crate::timing::now();
+        let _result = done.recv_timeout(BUDGET);
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        crate::timing::finish(
+            begin,
+            crate::timing::now(),
+            matches!(_result, Err(mpsc::RecvTimeoutError::Timeout)),
+        );
     }
     result
 }
@@ -52,6 +60,8 @@ pub fn begin_report() -> Option<Sender<()>> {
         if matches!(slot.take(), State::Outside) {
             return None;
         }
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        crate::timing::start();
         let (ticket, done) = mpsc::channel();
         slot.set(State::Report(done));
         Some(ticket)

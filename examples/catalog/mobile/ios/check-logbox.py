@@ -46,17 +46,25 @@ def crash(device, env):
     if not probe or "try!" not in result.stdout:
         raise RuntimeError(f"Missing Swift try! termination (simctl {result.returncode}): "
                            f"{result.stdout[-1500:]}")
-    return int(probe[1])
+    pid = int(probe[1])
+    stamps = re.findall(rf"WHIT_NS pid={pid} .*?lines=\[.*?\](?=\r?$)", result.stdout, re.MULTILINE)
+    if len(stamps) != 1:
+        raise RuntimeError(f"Expected one wait measurement for pid={pid}, got {len(stamps)}")
+    print(stamps[0])
+    return pid
 
 
 def read_meter(directory, token, pid):
     path = directory / f"{token}-{pid}"
     try:
-        owner, locations, frames = struct.unpack("<III", path.read_bytes())
+        owner, locations, frames, count, *writes = struct.unpack("<133I", path.read_bytes())
     finally:
         path.unlink(missing_ok=True)
     if owner != pid or locations > 1 or frames > 128:
         raise RuntimeError(f"Invalid Catalog sink counters for pid={pid}")
+    if count > 129 or locations + frames > count:
+        raise RuntimeError(f"Invalid line count for pid={pid}")
+    print(f"SWIFT_NS pid={pid} writes={writes[:count]}")
     return locations, frames
 
 

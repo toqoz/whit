@@ -111,6 +111,8 @@ struct Report {
 
 impl Report {
     fn deliver(self, sink: &mut impl FnMut(String) -> bool) -> bool {
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        let sink = &mut |line| whit_uniffi::timing::write(|| sink(line));
         let mut line = String::from("rust.panic");
         if let Some((file, line_no, column)) = self.location {
             line.push_str(&format!(" file={file} line={line_no} column={column}"));

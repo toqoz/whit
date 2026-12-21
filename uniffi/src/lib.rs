@@ -4,6 +4,9 @@
 #[doc(hidden)]
 pub mod boundary;
 
+#[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+pub mod timing;
+
 /// Declare a component-local error for a fallible UniFFI callback.
 ///
 /// Use it as the error in a callback method's `Result`. UniFFI can then

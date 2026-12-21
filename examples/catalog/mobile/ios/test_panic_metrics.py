@@ -20,11 +20,11 @@ class Metrics(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "trial-17"
             read = probe["read_meter"]
-            path.write_bytes(struct.pack("<III", 17, 0, 0))
+            path.write_bytes(struct.pack("<133I", 17, *([0] * 132)))
             self.assertEqual(read(path.parent, "trial", 17), (0, 0))
             self.assertFalse(path.exists())
             for owner in (0, 18):
-                path.write_bytes(struct.pack("<III", owner, 0, 0))
+                path.write_bytes(struct.pack("<133I", owner, *([0] * 132)))
                 with self.assertRaises(RuntimeError):
                     read(path.parent, "trial", 17)
 
