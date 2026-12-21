@@ -1,0 +1,35 @@
+name: Stories input isolation
+on:
+  push:
+    branches: [codex/android-stories]
+    paths:
+      - 'experiments/test_viewer_pair.py'
+      - 'experiments/stories*'
+      - 'experiments/ios-device/bridge/**'
+      - 'experiments/ios-device/app.js'
+      - 'experiments/ios-device/index.html'
+      - '.github/workflows/viewer-pair.yml'
+permissions:
+  contents: read
+jobs:
+  pair:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Test parallel contacts and independent resets over two sockets without devices
+        run: |
+          tmp=$(mktemp -d)
+          npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cargo build --locked --release --manifest-path experiments/ios-device/bridge/Cargo.toml
+          python3 experiments/test_viewer_pair.py > "$tmp/url" &
+          viewer=$!
+          trap 'kill -TERM "$viewer" || true; wait "$viewer" || true' EXIT
+          for i in {1..120}; do
+            [[ -s "$tmp/url" ]] && break
+            kill -0 "$viewer"
+            sleep .1
+          done
+          node experiments/stories-test.mjs "$tmp" "$tmp/screens" "$(cat "$tmp/url")" both
