@@ -79,7 +79,6 @@ def preview(tmp, out, capture, compare):
         else:
             raise RuntimeError('No 960x576 Compose view: ' + bounds)
         print('Compose bounds', bounds, flush=True)
-        (out/'bounds').write_text(bounds+'\n')
         socket = tmp/('pad-'+secrets.token_hex(4)+'.sock')
         adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:'+endpoint)
         forward = 'localfilesystem:'+str(socket)
@@ -93,6 +92,12 @@ def preview(tmp, out, capture, compare):
         if testing:
             sp.run(['node', '../ios-device/browser-test.mjs', tmp, out], timeout=180, check=True)
             verify(out, 0, 0)
+            # Activity recreation can shift the pad after the bridge connects.
+            # Use the new screen coordinates for the OS swipe and reference crop.
+            current, _, owner = guest('bounds').rpartition(' ')
+            if owner != endpoint or current.split()[2:] != ['960', '576']:
+                raise RuntimeError('Lost the original Compose session: ' + current)
+            (out/'bounds').write_text(current+'\n')
             sp.run(['node', 'session.mjs', tmp, out], timeout=120, check=True)
             rows = list(csv.reader(guest('contacts.csv').splitlines()))
             assert [row[1] + row[5] for row in rows[-30:]] == [
