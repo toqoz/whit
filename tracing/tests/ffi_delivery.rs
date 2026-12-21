@@ -60,6 +60,55 @@ fn delivered_before_return() -> bool {
     late.is_empty()
 }
 
+fn reentrant_sink(tracked: bool) {
+    let (fixed_tx, fixed_rx) = channel();
+    let (detail_tx, detail_rx) = channel();
+    let (event_tx, event_rx) = channel();
+    let events = LogQueue::start(move |event| event_tx.send(event).is_ok()).unwrap();
+    let mut first = true;
+    let fixed = LogQueue::start(move |()| {
+        // Simulate a sink that reenters a failing export and keeps running.
+        // Limit reentry to one attempt even if the hook feeds this queue.
+        if first {
+            first = false;
+            let _ = call(|| panic!("sink"));
+            events.try_send("event");
+        }
+        fixed_tx.send(()).is_ok()
+    })
+    .unwrap();
+    let reporter = PanicReporter::start(
+        PanicOptions {
+            location: false,
+            message: true,
+            backtrace: false,
+        },
+        move |line| detail_tx.send(line).is_ok(),
+    )
+    .unwrap();
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        let delivery = PanicDelivery::begin();
+        if tracked {
+            fixed.try_send_tracked((), &delivery);
+        } else {
+            fixed.try_send(());
+        }
+        reporter.report_tracked(info, &delivery);
+    }));
+    // A panic outside UniFFI must still reach both queues.
+    let _ = panic::catch_unwind(|| panic!("original"));
+    let delivered = fixed_rx.recv_timeout(Duration::from_secs(5));
+    panic::set_hook(previous);
+    delivered.unwrap();
+    assert!(fixed_rx.recv().is_err());
+    assert_eq!(
+        detail_rx.iter().collect::<Vec<_>>(),
+        ["rust.panic message=original"]
+    );
+    assert_eq!(event_rx.iter().collect::<Vec<_>>(), ["event"]);
+}
+
 fn blocked_sink() {
     let (release, gate) = channel();
     let reporter = PanicReporter::start(
@@ -115,5 +164,7 @@ fn blocked_sink() {
 fn synchronous_unwind_delivery() {
     // Cold debug symbol resolution can legitimately exceed the budget.
     assert!((0..4).any(|_| delivered_before_return()));
+    reentrant_sink(true);
+    reentrant_sink(false);
     blocked_sink();
 }

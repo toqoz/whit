@@ -69,6 +69,10 @@ thread_local! {
     static LOG_WORKER: Cell<bool> = const { Cell::new(false) };
 }
 
+fn on_log_worker() -> bool {
+    LOG_WORKER.try_with(Cell::get).unwrap_or(true)
+}
+
 /// Start once per panic hook invocation when reporting to multiple queues.
 /// The synchronous Whit UniFFI adapter gives them one shared deadline.
 /// Outside such a call this is inert. Drop it before leaving the hook.
@@ -76,7 +80,7 @@ pub struct PanicDelivery(Option<Sender<()>>);
 
 impl PanicDelivery {
     pub fn begin() -> Self {
-        if LOG_WORKER.try_with(Cell::get).unwrap_or(true) {
+        if on_log_worker() {
             return Self(None);
         }
         Self(whit_uniffi::boundary::begin_report())
@@ -139,6 +143,11 @@ impl<T: Send + 'static> LogQueue<T> {
     /// As `try_send`, but let the synchronous FFI boundary observe the
     /// completion of this sink call. The producer never waits for delivery.
     pub fn try_send_tracked(&self, record: T, delivery: &PanicDelivery) {
+        // A sink can recover from a panic and keep consuming its own
+        // reports forever. Ordinary sends from a worker remain valid.
+        if on_log_worker() && std::thread::panicking() {
+            return;
+        }
         thread_local! { static SENDING: Cell<bool> = const { Cell::new(false) }; }
         struct Reset<'a>(&'a Cell<bool>);
         impl Drop for Reset<'_> {

@@ -180,6 +180,8 @@ interrupt a subscriber holding a lock. Use the queue directly with a plain
 record, for example `queue.try_send("rust.panic")`. Never call tracing,
 format the payload or call a foreign sink inside the hook. A queue holds
 256 records. Full, disconnected or reentrant sends drop the report.
+If a sink panics, Whit drops both fixed and detailed panic reports from
+that log worker so a recovering sink cannot keep reporting its own failure.
 A sink returning false ends the log thread. There is no flush guarantee on
 process termination.
 

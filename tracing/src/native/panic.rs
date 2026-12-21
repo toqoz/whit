@@ -1,5 +1,4 @@
-use super::{LogQueue, PanicDelivery};
-use std::cell::Cell;
+use super::{LogQueue, PanicDelivery, on_log_worker};
 use std::io;
 use std::panic::PanicHookInfo;
 
@@ -37,10 +36,6 @@ pub struct PanicReporter {
     queue: Option<LogQueue<Report>>,
 }
 
-thread_local! {
-    static REPORTER_THREAD: Cell<bool> = const { Cell::new(false) };
-}
-
 impl PanicReporter {
     /// The sink receives single lines on a worker thread. Returning false
     /// stops delivery. Disabling all fields starts no thread.
@@ -50,9 +45,6 @@ impl PanicReporter {
     ) -> io::Result<Self> {
         let queue = if options.location || options.message || options.backtrace {
             Some(LogQueue::start(move |report: Report| {
-                // This thread belongs to this sink for its entire lifetime.
-                // A panic during symbolization or logging must not feed it again.
-                REPORTER_THREAD.set(true);
                 report.deliver(&mut sink)
             })?)
         } else {
@@ -70,7 +62,7 @@ impl PanicReporter {
     /// Share completion with another record from this same hook invocation.
     pub fn report_tracked(&self, info: &PanicHookInfo<'_>, delivery: &PanicDelivery) {
         let Some(queue) = &self.queue else { return };
-        if REPORTER_THREAD.try_with(Cell::get).unwrap_or(true) {
+        if on_log_worker() {
             return;
         }
         let location = info
