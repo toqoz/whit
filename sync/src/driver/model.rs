@@ -92,24 +92,28 @@ impl World {
             sync,
             refresh,
             deliveries: Alarm(deliveries),
-            push_retry: JobRetry {
-                failures: Failures(push_failures),
-                alarm: Alarm(push_alarm),
-            },
-            sync_retry: JobRetry {
-                failures: Failures(failures),
-                alarm: Alarm(alarm),
-            },
-            outage: Outage {
-                failures: Failures(outages),
-                until,
-            },
+            push_retry,
+            sync_retry,
+            outage,
             running,
             next_job,
             credentials,
             connection,
             unauthorized,
         } = self.driver;
+
+        let JobRetry {
+            failures: Failures(failures),
+            alarm: Alarm(alarm),
+        } = sync_retry;
+        let JobRetry {
+            failures: Failures(push_failures),
+            alarm: Alarm(push_alarm),
+        } = push_retry;
+        let Outage {
+            failures: Failures(outages),
+            until,
+        } = outage;
 
         // Successful pushes, no delivery failures, outage or credential events.
         assert_eq!((deliveries, push_failures, push_alarm), (None, 0, None));
