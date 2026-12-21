@@ -5,7 +5,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 
 // The marker is useful offline but can take several lines on a phone.
-private val markedFrame = Regex("""(\d+: )(\[whit:v[12] [^\]]+\])(?: (.*))?""")
+private val markedFrame = Regex("""(\d+: )(\[whit:v2 [^\]]+\])(?: (.*))?""")
+private val panicLocation = Regex("""rust\.panic file=(.+) line=([0-9]+) column=([0-9]+)""")
 
 internal fun displayFrame(line: String): String {
     val text = line.removePrefix("rust.backtrace ")
@@ -22,10 +23,22 @@ class WhitLogBox {
         val frames: List<String> = emptyList(),
     ) {
         val message get() = if (title == PANIC) line.substringAfter(" message=", PANIC) else line
-        val location get() = if (title == PANIC && line.startsWith("rust.panic file=")) {
-            line.substringBefore(" message=").removePrefix("rust.panic file=")
-                .replace(" line=", ":").replace(" column=", ":")
-        } else ""
+        private val site get() = if (title == PANIC) {
+            panicLocation.matchEntire(line.substringBefore(" message="))?.destructured
+        } else null
+        val location get() = site?.let { (file, row, column) -> "$file:$row:$column" }.orEmpty()
+
+        // Symbols can be inlined. Only fold when exactly one frame matches
+        // the panic site, including after more frames arrive from the worker.
+        val leadingFrameCount: Int get() {
+            val (file, row) = site ?: return 0
+            val suffix = " at $file:$row"
+            val inline = "$suffix <- "
+            return frames.indices.singleOrNull {
+                frames[it].endsWith(suffix) || frames[it].contains(inline)
+            } ?: 0
+        }
+
         fun text() = (listOf(line) + frames).joinToString("\n")
     }
 

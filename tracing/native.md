@@ -212,7 +212,10 @@ To retain just the location, use
 Disable all three to skip the worker entirely.
 
 String payloads can include application data. Keep these messages on a
-developer sink. The hook copies up to 768 message bytes and collects up to
+developer sink. For example, [Catalog](../examples/catalog/src/diagnostics.rs)
+sets `message: cfg!(debug_assertions)` and calls the previous hook only in
+Debug. Release still records the location and stack. The hook copies up to
+768 message bytes when enabled and collects up to
 128 return addresses before unwinding. It never acquires the symbol resolver's
 mutex. The small [capture crate](stack-capture/) isolates the audited stack
 walk for Android, Linux, macOS and 64-bit iOS. Other platforms report an
@@ -231,7 +234,8 @@ the build's symbols for [offline symbolication](../cli/README.md#symbolize-a-pan
 
 In the Swift callback dedicated to this reporter, call
 `system.writePanicLine(line)` on a `WhitSystemLog`. The logger records the
-fixed panic header at error level and keeps the details private. Validated
+panic header at error level, including a validated Rust source basename,
+line and column. The message and unrecognized locations stay private. Validated
 Mach-O markers are public at notice level, with any symbol text private.
 Ordinary `writeLine` output stays private at info level. Use that path if
 you also want to hide the markers. See the [Catalog sink](../examples/catalog/mobile/ios/CatalogApp.swift).
@@ -253,7 +257,9 @@ appears in a banner. Tap to inspect its location and stack, copy a report,
 or clear the in-memory history. A box accepts explicit app warnings and errors
 and ignores ordinary trace lines. Keep one box per reporter and forward the
 lines in order. The [Catalog demo](../examples/catalog/mobile/#debug-logbox)
-shows how to turn off the overlay independently of the system log. Release
+shows how to turn off the overlay independently of the system log. When a
+single frame matches the source basename and line, LogBox shows that frame
+first. Expand the earlier frames or copy the full report to inspect them. Release
 clients omit the overlay. A terminating process can exit before the UI updates.
 
 ## Keep the same diagnostics in development

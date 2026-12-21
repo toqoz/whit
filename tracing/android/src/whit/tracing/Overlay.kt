@@ -59,6 +59,7 @@ fun WhitLogBox.Overlay() {
     val index = entries.indexOfFirst { it.id == id }.takeIf { it >= 0 } ?: entries.lastIndex
     val event = entries[index]
     var expanded by remember(event.id) { mutableStateOf(false) }
+    var showEarlier by remember(event.id) { mutableStateOf(false) }
     var copied by remember(event.id, event.frames.size) { mutableStateOf(false) }
     val close = { selected = null }
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false)) {
@@ -90,7 +91,16 @@ fun WhitLogBox.Overlay() {
                                 }
                             }
                             if (expanded) {
-                                items(event.frames) { frame ->
+                                val earlier = event.leadingFrameCount
+                                if (earlier > 0) {
+                                    item {
+                                        TextButton(onClick = { showEarlier = !showEarlier }) {
+                                            val action = if (showEarlier) "Hide" else "Show"
+                                            Text("$action earlier frames ($earlier)")
+                                        }
+                                    }
+                                }
+                                items(if (showEarlier) event.frames else event.frames.drop(earlier)) { frame ->
                                     Text(
                                         displayFrame(frame),
                                         fontFamily = FontFamily.Monospace,

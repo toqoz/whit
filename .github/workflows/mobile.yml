@@ -76,6 +76,7 @@ jobs:
             test "$build_id" = "$(readelf -n "$symbols" | awk '/Build ID:/ { print $3 }')"
             readelf -SW "$symbols" | grep -F ' .debug_line '
             if readelf -SW "$lib" | grep -F ' .debug_line '; then exit 1; fi
+            if grep -aqF 'Catalog release probe' "$lib"; then exit 1; fi
           done
           # Studio builds can place the APK in intermediates. This is the only app build so far.
           apk=$(find build -type f -name '*.apk' -print -quit)
@@ -86,6 +87,8 @@ jobs:
           test -f "$generated/debug/jniLibs/arm64-v8a/libwhit_catalog.so"
           test ! -e "$generated/debug/jniLibs/x86_64"
       - name: Restore the full ABI list without cleaning
+        env:
+          WHIT_CATALOG_CI_PANIC: "1"
         run: gradle -p examples/catalog/mobile/android :assembleDebug :testDebugUnitTest :assembleRelease :core:assembleRelease
       - name: Verify both native libraries and the generated client
         working-directory: examples/catalog/mobile/android
@@ -105,10 +108,17 @@ jobs:
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'whit/query/QueryPosition.class'
       - name: Reject incompatible UniFFI exports across ABIs
         run: python3 tools/test_build.py --android
-      - name: Check Catalog restoration and LogBox on the emulator
+      - name: Check restoration, Debug LogBox and Release panic logs on the emulator
         timeout-minutes: 12
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          # Sign only a temporary copy of the probe APK for this emulator.
+          signer=$(find "$sdk/build-tools" -name apksigner | sort -V | tail -1)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.p12" -storepass android \
+            -keypass android -alias catalog -keyalg RSA -dname CN=Catalog -validity 1
+          "$signer" sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:android \
+            --out "$RUNNER_TEMP/probe.apk" examples/catalog/mobile/android/build/outputs/apk/release/*.apk
+          cargo build --locked -p whit-build
           manager=$(find -L "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)
           test -x "$manager"
           export PATH="$(dirname "$manager"):$sdk/platform-tools:$PATH"
@@ -139,7 +149,7 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
           python3 examples/catalog/mobile/android/check-restore.py
-          python3 examples/catalog/mobile/android/check-logbox.py
+          python3 examples/catalog/mobile/android/check-logbox.py "$RUNNER_TEMP/probe.apk"
   android-direct:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -213,12 +223,12 @@ jobs:
           test -f "$framework/Info.plist"
           test -f "$framework/ios-arm64/Headers/module.modulemap"
           xcrun lipo "$framework"/ios-*-simulator/libwhit_catalog.a -verify_arch arm64 x86_64
-      - name: Check Rust line tables in the linked Release app dSYM
+      - name: Build the Release panic fixture and check its linked dSYM
         working-directory: examples/catalog/mobile
         run: |
           xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/release" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            -derivedDataPath "$RUNNER_TEMP/release" ARCHS=arm64 WHIT_CATALOG_CI_PANIC=1 \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
           products="$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator"
           app="$products/Catalog.app/Catalog"
@@ -227,3 +237,6 @@ jobs:
           test -n "$uuid"
           xcrun dwarfdump --uuid "$symbols" | grep -F "$uuid"
           xcrun dwarfdump --debug-line "$symbols" | grep -F '.rs"' | sed -n '1,5p'
+      - name: Recover the Release panic from public simulator logs
+        timeout-minutes: 6
+        run: python3 examples/catalog/mobile/ios/check-logbox.py "$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator" --release

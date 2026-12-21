@@ -7,6 +7,31 @@ scheduled, how long the database took and whether the result was applied.
 [Debug LogBox](native.md#debug-logbox) · [HTTP and local previews](inspection.md) ·
 [OpenTelemetry](../examples/otlp) · [Design](design.md)
 
+## Design principles
+
+- **Make Rust panics as easy to inspect as native failures.** In Debug,
+  [LogBox](native.md#debug-logbox) shows the panic site and stack in the app,
+  even when Rust catches the panic and the app keeps running.
+- **Capture useful details by default.** The app installs the
+  [panic reporter](native.md#local-panic-details) in its own hook. In both
+  Debug and Release, `PanicOptions` enables the location, message and
+  backtrace by default. The app can disable each independently.
+- **Keep reports local.** The reporter sends nothing over the network.
+  The app chooses the destination and controls any remote export.
+- **Separate capture from disclosure.** Panic messages can contain user
+  data. [Catalog](../examples/catalog/mobile/README.md#release-panic-logs)
+  opts out of message capture in Release while keeping the location and
+  stack. On Apple platforms, [`writePanicLine`](native.md#apple-system-logs)
+  publishes validated locations and frame markers while keeping any panic
+  message private.
+- **Keep Release builds diagnosable.** Save the logged frame markers and
+  archive symbols from the exact build you ship.
+  [`whit symbolize`](../cli/README.md#symbolize-a-panic) checks the build
+  identity and resolves frames offline. A full queue or immediate process
+  exit can prevent delivery.
+
+## Setup
+
 Enable instrumentation on the Rust components you use.
 
 ```toml

@@ -6,7 +6,8 @@ On a subsequent launch the apps can display up to 40 cached IDs from the initial
 
 ## Debug LogBox
 
-The Debug apps install a [local panic reporter](../../../tracing/native.md#local-panic-details).
+Both apps install a [local panic reporter](../../../tracing/native.md#local-panic-details).
+Debug also forwards the original report to LogBox.
 Use a fresh launch to trigger a caught Rust panic. Tap the banner, expand
 the backtrace, copy the report or clear it and keep using Catalog.
 
@@ -15,9 +16,22 @@ the backtrace, copy the report or clear it and keep using Catalog.
 | [Android](../../../tracing/android/) | `adb shell am start -S -n dev.whit.catalog/.MainActivity --ez logbox true` | Append `--ez logboxOff true` |
 | [iOS](../../../tracing/swift/) | Add the Xcode launch argument `-whit-logbox-demo` | Add `-whit-logbox-off` |
 
-The Release sample skips the hook and compiles out the UI and history.
-Apps that use the reporter in Release can [decode saved logs](../../../cli/README.md#symbolize-a-panic)
-on another machine.
+When exactly one frame matches the panic location, **Show earlier frames**
+expands the calls before it. Copying always includes the complete stack.
+
+## Release panic logs
+
+Release omits LogBox, its history and the demo launch controls. The
+[Catalog hook](../src/diagnostics.rs) disables message capture before queuing
+the report and skips the previous hook. Logcat and OSLog retain the source
+location and image markers for [offline decoding](../../../cli/README.md#symbolize-a-panic).
+Keep the matching Android symbols or Xcode archive with each build.
+
+The mobile workflow sets `WHIT_CATALOG_CI_PANIC=1` **at build time** for
+its Release test apps only. Those builds trigger one caught panic when
+installing the hook. Both checks recover the panic line from the markers
+and reject the test payload in the system log. Leave the variable unset
+for ordinary builds.
 
 ## Build
 

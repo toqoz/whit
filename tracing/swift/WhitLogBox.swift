@@ -68,20 +68,37 @@ struct Entry: Identifiable, Sendable {
         return String(header[marker.upperBound...])
     }
 
-    var location: String? {
-        let prefix = "rust.panic file="
-        guard kind == .panic, header.hasPrefix(prefix) else { return nil }
+    private var site: (file: Substring, line: Substring, column: Substring)? {
+        guard kind == .panic else { return nil }
         let end = header.range(of: " message=")?.lowerBound ?? header.endIndex
-        return header[..<end].dropFirst(prefix.count)
-            .replacingOccurrences(of: " line=", with: ":")
-            .replacingOccurrences(of: " column=", with: ":")
+        guard let match = header[..<end].wholeMatch(of: /rust\.panic file=(.+) line=([0-9]+) column=([0-9]+)/)
+        else { return nil }
+        return (match.1, match.2, match.3)
+    }
+
+    var location: String? {
+        guard let site else { return nil }
+        return "\(site.file):\(site.line):\(site.column)"
+    }
+
+    // Match inlined symbols too. A later frame can make the site ambiguous.
+    var leadingFrameCount: Int {
+        guard let site else { return 0 }
+        let suffix = " at \(site.file):\(site.line)"
+        let inline = suffix + " <- "
+        var match: Int?
+        for (index, frame) in frames.enumerated() where frame.hasSuffix(suffix) || frame.contains(inline) {
+            guard match == nil else { return 0 }
+            match = index
+        }
+        return match ?? 0
     }
 
     // Put resolved names first in the narrow sheet. Keep the entire marker
     // for unresolved frames and always copy the original, unmodified lines.
     func displayFrame(at index: Int) -> String {
         let raw = frames[index].dropFirst("rust.backtrace ".count)
-        guard let marker = raw.range(of: ": [whit:v"),
+        guard let marker = raw.range(of: ": [whit:v2 "),
               let end = raw[marker.upperBound...].firstIndex(of: "]") else { return String(raw) }
         let symbol = raw[end...].dropFirst(2)
         guard !symbol.isEmpty, symbol != "<unknown>" else { return String(raw[...end]) }

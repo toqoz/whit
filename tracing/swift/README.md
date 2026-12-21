@@ -53,10 +53,12 @@ ordered panic stream, since stack lines belong to its most recent panic.
 
 Use `writePanicLine` only for lines from the Rust panic reporter. In Console,
 filter by your subsystem and the `whit` category. In Catalog, use
-`dev.whit.catalog`. The error entry identifies the panic. Notice entries
+`dev.whit.catalog`. The error entry identifies the panic and publishes the
+source line and column for a validated ASCII Rust basename. Other locations
+and the payload stay private. Notice entries
 include the frame number, component or external classification, Mach-O UUID,
 CPU architecture and unslid address. These fields remain visible when the
-system redacts the message, filenames and symbol names. Save those entries
+system redacts the message and symbol details. Save those entries
 and the matching app dSYM for [offline symbolication](../../cli/README.md#symbolize-a-panic).
 
 To mark the entire line private, use `system.writeLine(line: line)` instead.
