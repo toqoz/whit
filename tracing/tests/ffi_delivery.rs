@@ -169,9 +169,14 @@ fn blocked_sink() {
     release.send(()).expect("worker watchdog expired");
     assert_eq!(result, (Code::UnexpectedError, 0, b"escaped".to_vec()));
     // Check a lower bound only. Busy hosts can overshoot a deadline.
-    let budget = Duration::from_millis(20);
+    let budget = Duration::from_millis(250);
     assert!(elapsed >= budget, "{elapsed:?}");
-    assert!(fastest.iter().all(|&time| time < budget), "{fastest:?}");
+    // Caught panics must stay fast even if the delivery budget grows.
+    let caught_limit = Duration::from_millis(20);
+    assert!(
+        fastest.iter().all(|&time| time < caught_limit),
+        "{fastest:?}"
+    );
 }
 
 #[test]
