@@ -9,6 +9,10 @@ use whit_tracing::native::{LogQueue, PanicDelivery, PanicOptions, PanicReporter}
 fn call(f: impl FnOnce() -> Result<i32, RustCallError> + UnwindSafe) -> (Code, i32, Vec<u8>) {
     let mut status = RustCallStatus::default();
     let value = runtime::rust_call(&mut status, f);
+    outcome(status, value)
+}
+
+fn outcome(status: RustCallStatus, value: i32) -> (Code, i32, Vec<u8>) {
     let bytes = ManuallyDrop::into_inner(status.error_buf).destroy_into_vec();
     (status.code, value, bytes)
 }
@@ -23,7 +27,7 @@ fn delivered_before_return() -> bool {
         let tx = tx.clone();
         move |line: String| {
             let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
-            tx.send(line).is_ok()
+            tx.send(Some(line)).is_ok()
         }
     };
     let fixed = LogQueue::start(sink()).unwrap();
@@ -35,20 +39,29 @@ fn delivered_before_return() -> bool {
         sink(),
     )
     .unwrap();
-    drop(tx);
     let previous = panic::take_hook();
     panic::set_hook(Box::new(move |info| {
         let delivery = PanicDelivery::begin();
         fixed.try_send_tracked("fixed".into(), &delivery);
         reporter.report_tracked(info, &delivery);
     }));
-    let result = call(|| {
+    let mut status = RustCallStatus::default();
+    let value = runtime::rust_call(&mut status, || {
         let _guard = lock.lock().unwrap();
         panic!("test payload")
     });
-    let early: Vec<_> = rx.try_iter().collect();
+    // Mark return on the same channel before decoding the error or draining
+    // any lines. A worker can still send frames while the test reads them.
+    tx.send(None).unwrap();
+    drop(tx);
     panic::set_hook(previous);
-    let late: Vec<_> = rx.iter().collect();
+    let mut received = rx.into_iter();
+    let early: Vec<_> = received
+        .by_ref()
+        .map_while(std::convert::identity)
+        .collect();
+    let late: Vec<_> = received.flatten().collect();
+    let result = outcome(status, value);
     // The transparent runtime preserves the exception even though the
     // reporter was expressly configured to omit the message.
     assert_eq!(result, (Code::UnexpectedError, 0, b"test payload".to_vec()));

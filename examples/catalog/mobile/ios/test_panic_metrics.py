@@ -45,6 +45,7 @@ class Metrics(unittest.TestCase):
         summary = output.getvalue()
         self.assertIn("| Sink returned | 3 | 3 | 10 |", summary)
         self.assertIn("| OSLog after exit | 2 | 1 | 1 |", summary)
+        self.assertIn("Both checks passed in 1/4 exits", summary)
         self.assertIn("Decoded the panic site from frames in 1/4 exits", summary)
         self.assertIn("neither location nor component frames in 2/4 exits", summary)
 

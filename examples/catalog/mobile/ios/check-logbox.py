@@ -100,6 +100,7 @@ def measure(meters, logs, symbols, image):
                "| --- | ---: | ---: | ---: |\n"
                f"| Sink returned | {sink_locations} | {sink_stacks} | {sink_frames} |\n"
                f"| OSLog after exit | {locations} | {stacks} | {logged_frames} |\n\n"
+               f"Both checks passed in {usable}/{len(meters)} exits. "
                f"Decoded the panic site from frames in {recovered}/{len(meters)} exits. "
                f"OSLog had neither location nor component frames in {empty}/{len(meters)} exits.")
     print(summary)
