@@ -5,31 +5,9 @@ on:
     paths: ['.github/workflows/stories-apksim.yml', 'experiments/**']
 permissions:
   contents: read
+  actions: read
 jobs:
-  fixture:
-    runs-on: ubuntu-latest
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - uses: actions/setup-java@v5
-        with:
-          distribution: temurin
-          java-version: '21'
-      - uses: gradle/actions/setup-gradle@v4
-      - name: Build the unmodified Stories APK
-        run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
-          experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: stories-apksim
-          path: experiments/android-device/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 1
-          if-no-files-found: error
   probe:
-    needs: fixture
     strategy:
       fail-fast: false
       matrix:
@@ -43,6 +21,8 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: stories-apksim
+          github-token: ${{ github.token }}
+          run-id: 50805653191
       - name: Install Android CLI and its apksim pack
         env:
           ANDROID_CLI_APKSIM: '1'
@@ -54,30 +34,8 @@ jobs:
           "$RUNNER_TEMP/android" --no-metrics --version
           "$RUNNER_TEMP/android" --no-metrics apksim -- version
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Exercise StoryActivity in an isolated instance
-        env:
-          ANDROID_CLI_APKSIM: '1'
+      - name: Exercise StoryActivity in three isolated instances
         run: |
-          sim() { android --no-metrics apksim -- "$@"; }
-          instance="whit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          root=$(sim path "$instance")
-          echo '{"name":"whit","width":1080,"height":1920,"densityDpi":480,"locale":"en-US","night":false,"fontScale":1.0,"refreshRate":60,"apiLevel":37,"systemBars":false}' > phone.json
-          sim "$PWD/app-debug.apk" --profile "$PWD/phone.json" --instance "$instance" --headless \
-            --activity dev.whit.stories.StoryActivity --timeout 40 -- --es session "$(openssl rand -hex 16)" > app.log 2>&1 &
-          launch=$!
-          trap 'sim ctl "$instance" quit || true; wait "$launch" || true; grep -v "setting boot class path" app.log | tail -60 | cut -c1-340' EXIT
-          for i in {1..80}; do
-            if ! kill -0 "$launch" 2>/dev/null; then wait "$launch"; exit 1; fi
-            if [[ -n $(find "$root" -name bounds -print -quit 2>/dev/null) ]]; then break; fi
-            sleep .1
-          done
-          find "$root" \( -name bounds -o -name contacts.csv -o -type s \) -print
-          sim input "$instance" state
-          if [[ -e /proc/net/unix ]]; then grep whit_ /proc/net/unix || true; fi
-          sim input "$instance" down 300 816
-          sim input "$instance" move 780 1104
-          sim input "$instance" up 780 1104
-          sim screenshot "$instance" "$RUNNER_TEMP/after.png"
-          sim logcat "$instance" | grep -E 'WhitStory|AndroidRuntime|Exception|FATAL' | tail -25 || true
-          find "$root" \( -name bounds -o -name contacts.csv \) -exec cat {} \;
-          test -n "$(find "$root" -name bounds -print -quit)"
+          python3 -m venv "$RUNNER_TEMP/driver"
+          "$RUNNER_TEMP/driver/bin/pip" install -q Pillow
+          "$RUNNER_TEMP/driver/bin/python" experiments/android-device/apksim.py
