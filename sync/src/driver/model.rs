@@ -84,23 +84,67 @@ impl World {
     }
 
     fn key(&self) -> Key {
-        let d = &self.driver;
-        Key {
-            job: match d.running.map(|r| r.kind) {
-                None => JobState::Idle,
-                Some(JobKind::Push) => JobState::Push,
-                Some(JobKind::Sync) => JobState::Sync,
+        // Exhaustive patterns force a decision about every new field, even
+        // when an omitted distinction would only matter several steps later.
+        let Driver {
+            backoff: Backoff { initial, max },
+            push,
+            sync,
+            refresh,
+            deliveries: Alarm(deliveries),
+            push_retry: JobRetry {
+                failures: Failures(push_failures),
+                alarm: Alarm(push_alarm),
             },
-            push: d.push,
-            sync: d.sync,
-            refresh: d.refresh,
-            alarm: d
-                .sync_retry
-                .alarm
-                .at()
-                .map(|at| at.saturating_duration_since(self.now)),
-            // The second failure already reaches the four-second cap.
-            failed: d.sync_retry.failures.0 != 0,
+            sync_retry: JobRetry {
+                failures: Failures(failures),
+                alarm: Alarm(alarm),
+            },
+            outage: Outage {
+                failures: Failures(outages),
+                until,
+            },
+            running,
+            next_job,
+            credentials,
+            connection,
+            unauthorized,
+        } = self.driver;
+
+        // Successful pushes, no delivery failures, outage or credential events.
+        assert_eq!((deliveries, push_failures, push_alarm), (None, 0, None));
+        assert_eq!((outages, until), (0, None));
+        assert_eq!((credentials, unauthorized), (0, false));
+
+        // Only the running job can complete. Connection generations matter
+        // only to outage reports, which this scenario never sends.
+        let job = match running {
+            None => JobState::Idle,
+            Some(Running {
+                job: Job(id),
+                kind,
+                credentials: started_with,
+                connection: started_on,
+            }) => {
+                assert_eq!(id, next_job);
+                assert_eq!(started_with, credentials);
+                assert!(started_on <= connection);
+                match kind {
+                    JobKind::Push => JobState::Push,
+                    JobKind::Sync => JobState::Sync,
+                }
+            }
+        };
+        // One prior failure suffices to reach the cap on the next failure.
+        assert_eq!((initial, max), (2 * SECOND, 4 * SECOND));
+        Key {
+            job,
+            push,
+            sync,
+            refresh,
+            // Only time remaining affects poll. All expired alarms are due.
+            alarm: alarm.map(|at| at.saturating_duration_since(self.now)),
+            failed: failures != 0,
             parity: self.parity,
             history: self.history,
             poll_ok: self.poll_ok(),
