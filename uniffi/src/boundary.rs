@@ -45,6 +45,8 @@ impl Drop for Ticket {
 }
 
 fn wait(done: Receiver<Weak<Ticket>>, budget: Duration) {
+    #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+    let begin = crate::timing::now();
     let start = Instant::now();
     let mut tickets = Vec::new();
     // All registrations come from the hook. Even if preempted past the
@@ -52,10 +54,16 @@ fn wait(done: Receiver<Weak<Ticket>>, budget: Duration) {
     loop {
         match done.recv_timeout(budget.saturating_sub(start.elapsed())) {
             Ok(ticket) => tickets.push(ticket),
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+                crate::timing::finish(begin, crate::timing::now(), false);
+                return;
+            }
             Err(RecvTimeoutError::Timeout) => break,
         }
     }
+    #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+    crate::timing::finish(begin, crate::timing::now(), true);
     // Only queued or in-flight entries still own their ticket. Upgrading
     // keeps Drop from racing the increment if a sink returns right now.
     for ticket in tickets.into_iter().filter_map(|ticket| ticket.upgrade()) {
@@ -109,6 +117,8 @@ pub fn begin_report() -> Option<Report> {
         if matches!(slot.take(), State::Outside) {
             return None;
         }
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        crate::timing::start();
         let (ticket, done) = mpsc::channel();
         slot.set(State::Report(done));
         Some(ticket)

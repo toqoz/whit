@@ -51,7 +51,12 @@ def terminal(directory, token, output):
     launched = re.findall(rf"{re.escape(BUNDLE)}: (\d+)", output)
     if path.name != f"{token}-{probe[1]}.stderr" or (launched and launched != [probe[1]]):
         raise RuntimeError("Simulator launch and fatal probe PIDs disagree")
-    return int(probe[1])
+    pid = int(probe[1])
+    stamps = re.findall(rf"WHIT_NS pid={pid} .*?lines=\[.*?\](?=\r?$)", diagnostic, re.MULTILINE)
+    if len(stamps) != 1:
+        raise RuntimeError(f"Expected one wait measurement for pid={pid}")
+    print(stamps[0])
+    return pid
 
 
 def crash(device, env, directory, token):
@@ -64,14 +69,17 @@ def crash(device, env, directory, token):
     return terminal(directory, token, result.stdout)
 
 
-def read_meter(directory, token, pid):
+def read_meter(directory, token, pid, warm=False):
     path = directory / f"{token}-{pid}"
     try:
-        owner, locations, frames = struct.unpack("<III", path.read_bytes())
+        owner, locations, frames, n, setup, *writes = struct.unpack("<134I", path.read_bytes())
     finally:
         path.unlink(missing_ok=True)
     if owner != pid or locations > 1 or frames > 128:
         raise RuntimeError(f"Invalid Catalog sink counters for pid={pid}")
+    if n > 129 or locations + frames > n or bool(setup) != warm:
+        raise RuntimeError(f"Invalid setup or line counters for pid={pid}")
+    print(f"SWIFT_NS pid={pid} setup={setup} writes={writes[:n]}")
     return locations, frames
 
 
@@ -140,17 +148,22 @@ def check(products, *, release, trials):
     xcrun("simctl", "bootstatus", device, "-b")
     xcrun("simctl", "install", device, app)
     meters = {}
+    arms = {False: {}, True: {}}
     env = os.environ.copy()
     if trials:
         directory = Path(xcrun("simctl", "get_app_container", device, BUNDLE, "data").strip()) / "tmp"
         directory.mkdir(exist_ok=True)
         token = str(uuid4())
         env["SIMCTL_CHILD_WHIT_CATALOG_CI_METER"] = token
-        for _ in range(trials):
-            pid = crash(device, env, directory, token)
-            if pid in meters:
-                raise RuntimeError("Duplicate Catalog process ID during measurement")
-            meters[pid] = read_meter(directory, token, pid)
+        for pair in range(trials):
+            # Counterbalance launch order on one runner with one binary.
+            for warm in ((False, True) if pair % 2 == 0 else (True, False)):
+                run = {**env, "SIMCTL_CHILD_WHIT_WARM": str(int(warm))}
+                pid = crash(device, run, directory, token)
+                if pid in meters:
+                    raise RuntimeError("Duplicate Catalog process ID during measurement")
+                print(f"PAIR pair={pair} warm={int(warm)} pid={pid}")
+                meters[pid] = arms[warm][pid] = read_meter(directory, token, pid, warm)
     # Run the caught control last. Require a successful round trip through
     # the same log query before counting any missing reports as data.
     args = [] if release else ["-whit-logbox-demo"]
@@ -172,7 +185,9 @@ def check(products, *, release, trials):
         if locations != 1 or frames == 0:
             raise RuntimeError("Caught panic did not reach the sink counters")
         print(f"Caught control pid={control} sink_location=True sink_component_frames={frames}")
-        check_delivery(measure(meters, logs, dsym, image), trials)
+        for warm, group in arms.items():
+            print(f"Warmup enabled={warm}")
+            check_delivery(measure(group, logs, dsym, image), trials)
 
 
 if __name__ == "__main__":

@@ -19,7 +19,7 @@ class Metrics(unittest.TestCase):
     def test_pid_only_console_requires_a_matching_terminal_diagnostic(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "trial-17.stderr"
-            diagnostic = "Catalog fatal probe pid=17\nFatal error: 'try!'"
+            diagnostic = "Catalog fatal probe pid=17\nWHIT_NS pid=17 test lines=[]\nFatal error: 'try!'"
             terminal = probe["terminal"]
             with self.assertRaises(RuntimeError):
                 terminal(path.parent, "trial", "dev.whit.catalog: 17")
@@ -38,11 +38,11 @@ class Metrics(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "trial-17"
             read = probe["read_meter"]
-            path.write_bytes(struct.pack("<III", 17, 0, 0))
+            path.write_bytes(struct.pack("<134I", 17, *([0]*133)))
             self.assertEqual(read(path.parent, "trial", 17), (0, 0))
             self.assertFalse(path.exists())
             for owner in (0, 18):
-                path.write_bytes(struct.pack("<III", owner, 0, 0))
+                path.write_bytes(struct.pack("<134I", owner, *([0]*133)))
                 with self.assertRaises(RuntimeError):
                     read(path.parent, "trial", 17)
 

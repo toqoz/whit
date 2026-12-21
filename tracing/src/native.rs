@@ -124,6 +124,11 @@ impl<T: Send + 'static> LogQueue<T> {
             .spawn(move || {
                 LOG_WORKER.set(true);
                 for Entry { record, ticket } in rx {
+                    #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+                    if ticket.is_some() {
+                        use whit_uniffi::timing;
+                        timing::stamp(&timing::PICKUP);
+                    }
                     let keep = sink(record);
                     drop(ticket);
                     if !keep {
@@ -172,6 +177,11 @@ impl<T: Send + 'static> LogQueue<T> {
         let _ = SENDING.try_with(|busy| {
             if !busy.replace(true) {
                 let _reset = Reset(busy);
+                #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+                if delivery.0.is_some() {
+                    use whit_uniffi::timing;
+                    timing::stamp(&timing::SUBMIT);
+                }
                 let _ = self.0.tx.try_send(Entry {
                     record,
                     ticket: delivery.0.as_ref().and_then(|r| self.0.guard.track(r)),

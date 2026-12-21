@@ -13,7 +13,8 @@ import Darwin
 // Only the reporter worker updates this mapping. The test reads it after
 // process exit, or after the caught control has published its stack.
 private final class ProbeMeter: @unchecked Sendable {
-    private static let size = 3 * MemoryLayout<UInt32>.stride
+    private static let words = 5 + 129
+    private static let size = words * MemoryLayout<UInt32>.stride
     private let counts: UnsafeMutablePointer<UInt32>
 
     init?() {
@@ -35,14 +36,23 @@ private final class ProbeMeter: @unchecked Sendable {
         guard ftruncate(fd, off_t(Self.size)) == 0,
               let mapping = mmap(nil, Self.size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0),
               mapping != MAP_FAILED else { return nil }
-        counts = mapping.bindMemory(to: UInt32.self, capacity: 3)
-        counts.initialize(repeating: 0, count: 3)
+        counts = mapping.bindMemory(to: UInt32.self, capacity: Self.words)
+        counts.initialize(repeating: 0, count: Self.words)
         counts[0] = UInt32(pid) // Setup sentinel even when no line reaches the sink.
     }
 
     deinit { munmap(counts, Self.size) }
 
-    func completed(_ line: String) {
+    func setup(_ duration: UInt64) {
+        counts[4] = UInt32(clamping: duration)
+    }
+
+    func completed(_ line: String, writeNS: UInt64) {
+        let index = Int(counts[3])
+        if index < 129 {
+            counts[5 + index] = UInt32(clamping: writeNS)
+            counts[3] &+= 1
+        }
         if line.hasPrefix("rust.panic file=") {
             counts[1] &+= 1
         } else if line.utf8.drop(while: { $0 != UInt8(ascii: "[") }).starts(with: "[whit:v2 component ".utf8) {
@@ -56,6 +66,16 @@ private final class CatalogPanicLog: WhitLogSink, Sendable {
     private let system = WhitSystemLog(subsystem: "dev.whit.catalog")
     #if WHIT_CATALOG_CI_PANIC && targetEnvironment(simulator) && !DEBUG
     private let meter = ProbeMeter()
+
+    init() {
+        if ProcessInfo.processInfo.environment["WHIT_WARM"] == "1" {
+            let start = DispatchTime.now().uptimeNanoseconds
+            // A synthetic location exercises the same public error path,
+            // but cannot match the probe in diagnostics.rs or its meter.
+            system.writePanicLine("rust.panic file=warmup.rs line=1 column=1")
+            meter?.setup(DispatchTime.now().uptimeNanoseconds &- start)
+        }
+    }
     #endif
     #if DEBUG
     private let box: WhitLogBox?
@@ -64,9 +84,12 @@ private final class CatalogPanicLog: WhitLogSink, Sendable {
     #endif
 
     func writeLine(line: String) {
+        #if WHIT_CATALOG_CI_PANIC && targetEnvironment(simulator) && !DEBUG
+        let start = DispatchTime.now().uptimeNanoseconds
+        #endif
         system.writePanicLine(line)
         #if WHIT_CATALOG_CI_PANIC && targetEnvironment(simulator) && !DEBUG
-        meter?.completed(line)
+        meter?.completed(line, writeNS: DispatchTime.now().uptimeNanoseconds &- start)
         #endif
         #if DEBUG
         box?.report(line)

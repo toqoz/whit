@@ -9,7 +9,13 @@ pub(super) fn deliver(ips: &[usize], sink: &mut impl FnMut(String) -> bool) -> b
         target_os = "macos",
         target_os = "ios"
     ))]
-    images::annotate(ips, &mut markers);
+    {
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        whit_uniffi::timing::stamp(&whit_uniffi::timing::SCAN);
+        images::annotate(ips, &mut markers);
+        #[cfg(all(target_os = "ios", target_env = "sim", not(debug_assertions)))]
+        whit_uniffi::timing::stamp(&whit_uniffi::timing::SCANNED);
+    }
 
     for (n, marker) in markers.iter_mut().enumerate() {
         if marker.is_empty() {
