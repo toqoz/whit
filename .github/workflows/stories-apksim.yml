@@ -61,11 +61,11 @@ jobs:
           sim() { android --no-metrics apksim -- "$@"; }
           instance="whit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           root=$(sim path "$instance")
-          echo '{"name":"whit","width":1080,"height":1920,"densityDpi":480}' > phone.json
+          echo '{"name":"whit","width":1080,"height":1920,"densityDpi":480,"locale":"en-US","night":false,"fontScale":1.0,"refreshRate":60,"apiLevel":37,"systemBars":false}' > phone.json
           sim "$PWD/app-debug.apk" --profile "$PWD/phone.json" --instance "$instance" --headless \
             --activity dev.whit.stories.StoryActivity --timeout 40 -- --es session "$(openssl rand -hex 16)" > app.log 2>&1 &
           launch=$!
-          trap 'sim ctl "$instance" quit || true; wait "$launch" || true; tail -60 app.log' EXIT
+          trap 'sim ctl "$instance" quit || true; wait "$launch" || true; grep -v "setting boot class path" app.log | tail -60 | cut -c1-340' EXIT
           for i in {1..80}; do
             if ! kill -0 "$launch" 2>/dev/null; then wait "$launch"; exit 1; fi
             if [[ -n $(find "$root" -name bounds -print -quit 2>/dev/null) ]]; then break; fi
@@ -73,6 +73,7 @@ jobs:
           done
           find "$root" \( -name bounds -o -name contacts.csv -o -type s \) -print
           sim input "$instance" state
+          if [[ -e /proc/net/unix ]]; then grep whit_ /proc/net/unix || true; fi
           sim input "$instance" down 300 816
           sim input "$instance" move 780 1104
           sim input "$instance" up 780 1104
