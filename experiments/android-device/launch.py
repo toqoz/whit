@@ -83,7 +83,8 @@ def preview(tmp, out, capture, compare):
         socket = tmp/('pad-'+secrets.token_hex(4)+'.sock')
         adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:'+endpoint)
         forward = 'localfilesystem:'+str(socket)
-        bridge = sp.Popen([tmp/'target/release/whit-ios-probe', '--android', socket],
+        binary = os.environ.get('WHIT_BRIDGE') or tmp/'target/release/whit-ios-probe'
+        bridge = sp.Popen([binary, '--android', socket],
                           env=dict(os.environ, WHIT_SOCKET_TOKEN=token), stdout=sp.PIPE, text=True)
         url = bridge.stdout.readline().strip()
         if not url.startswith('http://127.0.0.1:'):

@@ -157,11 +157,13 @@ fn touch(value: &str) -> Option<Input> {
 struct Session {
     prefix: String,
     host: String,
+    origin: String,
     frames: watch::Receiver<Frame>,
     input: mpsc::Sender<Input>,
     history: History,
     baseline: bool,
-    android: bool,
+    platform: &'static str,
+    can_reset: bool,
 }
 
 impl Session {
@@ -196,7 +198,7 @@ impl Session {
                 }
                 received = socket.next() => match received {
                     Some(Ok(Message::Text(line))) if line.as_str() == "ack" && pending => pending = false,
-                    Some(Ok(Message::Text(line))) if self.android && line.as_str() == "reset" => {
+                    Some(Ok(Message::Text(line))) if self.can_reset && line.as_str() == "reset" => {
                         if down.is_none() && self.input.try_send((3, 0., 0., 0)).is_err() { break; }
                     }
                     Some(Ok(Message::Text(line))) => {
@@ -228,18 +230,10 @@ impl Session {
             (&Method::GET, "") => reply(
                 200,
                 "text/html; charset=utf-8",
-                if self.android {
-                    include_str!("../index.html")
-                        .replace("iOS Simulator", "Android Emulator")
-                        .replace("UIKit", "Jetpack Compose")
-                        .replace("iOS preview", "Android preview")
-                        .replace(
-                            "<!-- story controls -->",
-                            r#"<button type="button" id="reset">Reset</button>"#,
-                        )
-                } else {
-                    include_str!("../index.html").to_owned()
-                },
+                include_str!("../index.html").replace(
+                    "<body>",
+                    &format!(r#"<body data-standalone="{}">"#, self.platform),
+                ),
             ),
             (&Method::GET, "app.js") => reply(
                 200,
@@ -253,7 +247,7 @@ impl Session {
             (&Method::GET, "live") if !self.baseline => {
                 let headers = req.headers();
                 if headers.get("origin").and_then(|h| h.to_str().ok())
-                    != Some(&format!("http://{}", self.host))
+                    != Some(self.origin.as_str())
                 {
                     return empty(403);
                 }
@@ -367,6 +361,24 @@ async fn run() -> io::Result<()> {
         controls = Box::new(child.stdin.take().unwrap());
         helper = Some(child);
     }
+    // A paired viewer has one dedicated loopback origin for both streams.
+    // Only the supervisor can configure it, never a browser request.
+    let origin = env::var("WHIT_VIEWER_ORIGIN").unwrap_or_else(|_| format!("http://{host}"));
+    if !origin
+        .strip_prefix("http://127.0.0.1:")
+        .and_then(|port| port.parse::<u16>().ok())
+        .is_some_and(|port| port != 0)
+    {
+        return Err(io::Error::other("expected a loopback viewer origin"));
+    }
+    let mut reset = if android {
+        None
+    } else {
+        env::var_os("WHIT_RESET_FIFO")
+            .map(|path| File::options().write(true).open(path))
+            .transpose()?
+    };
+    let can_reset = android || reset.is_some();
     let (publish, frames) = watch::channel(Frame::default());
     let history: History = Arc::new(Mutex::new([(0, 0.); 256]));
     let timestamps = Arc::clone(&history);
@@ -398,7 +410,13 @@ async fn run() -> io::Result<()> {
     });
     std::thread::spawn(move || {
         while let Some((phase, x, y, id)) = events.blocking_recv() {
-            let line = if android && phase == 3 {
+            let line = if phase == 3 {
+                if let Some(fifo) = reset.as_mut() {
+                    if fifo.write_all(b"+").is_err() {
+                        break;
+                    }
+                    continue;
+                }
                 "reset\n".to_owned()
             } else {
                 format!("{phase} {x} {y} {id}\n")
@@ -421,11 +439,13 @@ async fn run() -> io::Result<()> {
     io::stdout().flush()?;
     let session = Arc::new(Session {
         host,
+        origin,
         prefix,
         frames,
         input,
         history,
-        android,
+        platform: if android { "android" } else { "ios" },
+        can_reset,
         baseline: !android && env::var("WHIT_BASELINE").as_deref() == Ok("1"),
     });
     loop {

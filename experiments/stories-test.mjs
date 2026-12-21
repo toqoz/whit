@@ -1,0 +1,117 @@
+// A browser driver for the shared viewer. Observe the streamed pixels without
+// drawing on either canvas or consulting the guest's input acknowledgements.
+import assert from 'node:assert/strict';
+import {mkdirSync} from 'node:fs';
+import {createRequire} from 'node:module';
+import {resolve} from 'node:path';
+
+const [tmp, out, url, mode = 'both'] = process.argv.slice(2);
+const {chromium} = createRequire(resolve(tmp, 'package.json'))('playwright-core');
+const platforms = ['ios', 'android'];
+assert.ok(mode === 'both' || platforms.includes(mode));
+const live = mode === 'both' ? platforms : [mode];
+mkdirSync(out, {recursive:true});
+const executablePath = process.env.CHROMIUM_PATH;
+const browser = await chromium.launch(executablePath ? {executablePath} : {channel:'chrome'});
+const page = await browser.newPage({viewport:{width:1280,height:840},hasTouch:true});
+const card = name => page.locator('section[data-platform="'+name+'"]');
+const canvas = name => card(name).locator('canvas');
+const blue = 0x659fff, mint = 0x45f0af, orange = 0xff925c;
+
+async function marker(name, x, y, rgb) {
+  await page.waitForFunction(([name,x,y,rgb]) => {
+    const c = document.querySelector('section[data-platform="'+name+'"] canvas');
+    if (c.width !== 960 || c.height !== 576) return false;
+    const [r,g,b] = c.getContext('2d').getImageData(x*960,y*576,1,1).data;
+    return Math.max(Math.abs(r-(rgb>>16)),Math.abs(g-((rgb>>8)&255)),Math.abs(b-(rgb&255))) < 6;
+  }, [name,x,y,rgb], {timeout:12000}).catch(() => {
+    throw Error(name+' did not render '+rgb.toString(16)+' at '+x+', '+y);
+  });
+}
+
+async function drag(name, width) {
+  const pad = canvas(name);
+  await pad.scrollIntoViewIfNeeded();
+  const box = await pad.boundingBox();
+  if (width) assert.equal(box.width,width);
+  const direction = name === 'ios' ? 1 : -1;
+  let x, y;
+  for (let i=0; i<=4; i++) {
+    x = .5 + direction*(i-2)*.125;
+    y = .5 - direction*(i-2)*.1;
+    await page.mouse.move(box.x+x*box.width,box.y+y*box.height);
+    if (!i) await page.mouse.down();
+    await marker(name,x,y,mint);
+  }
+  await page.mouse.up();
+  await marker(name,x,y,orange);
+}
+
+// Check that an interaction on one side leaves every pixel of its peer alone.
+async function isolated(name, action) {
+  const other = live.find(platform => platform !== name);
+  if (other) await canvas(other).evaluate(c => {window.peer = c.toDataURL();});
+  await action();
+  if (other) assert.ok(await canvas(other).evaluate(c => c.toDataURL() === window.peer),
+    name+' changed '+other);
+}
+
+async function reset(name) {
+  await card(name).locator('[data-field=reset]').click();
+  await marker(name,.5,.5,blue);
+}
+
+async function twoFingers() {
+  const cdp = await page.context().newCDPSession(page);
+  const boxes = await Promise.all(platforms.map(name => canvas(name).boundingBox()));
+  const check = (points, color) => Promise.all(points.map(([x,y],id) =>
+    marker(platforms[id],x,y,color)));
+  async function send(type, points) {
+    const touchPoints = points.map(([x,y],id) => ({
+      id,x:boxes[id].x+x*boxes[id].width,y:boxes[id].y+y*boxes[id].height,
+    }));
+    await cdp.send('Input.dispatchTouchEvent',{type,touchPoints});
+    await check(points,mint);
+  }
+  await send('touchStart',[[.2,.75],[.8,.25]]);
+  await send('touchMove',[[.4,.5],[.8,.25]]);
+  const end = [[.7,.3],[.25,.65]];
+  await send('touchMove',end);
+  await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+  await check(end,orange);
+  await cdp.detach();
+  console.log('Verified overlapping contacts across both canvases');
+}
+
+try {
+  await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
+  await page.waitForFunction(() => {
+    const labels = document.querySelectorAll('section[data-platform] [data-field=status]');
+    return labels.length === 2 && [...labels].every(el =>
+      ['Live','Unavailable','Disconnected'].includes(el.textContent.trim()));
+  }, null, {timeout:600000});
+  for (const name of platforms) {
+    const status = await card(name).locator('[data-field=status]').innerText();
+    assert.equal(status.trim(),live.includes(name) ? 'Live' : 'Unavailable',name+' is '+status);
+    if (live.includes(name)) await marker(name,.5,.5,blue);
+  }
+  for (const width of [320,480]) {
+    if (width === 480) await page.click('#size');
+    const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
+    assert.ok(a.x+a.width <= b.x && Math.abs(a.y-b.y)<2, 'Expected side-by-side previews');
+    for (const name of live) await isolated(name, () => drag(name,width));
+    if (width === 480) await page.screenshot({path:resolve(out,'viewer.png'),fullPage:true});
+    for (const name of live) await isolated(name, () => reset(name));
+    console.log(mode, width, 'px, verified drag, release and reset');
+  }
+  if (mode === 'both') await twoFingers();
+  await page.setViewportSize({width:390,height:844});
+  const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
+  assert.ok(a.y+a.height <= b.y, 'Expected stacked previews');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  for (const name of live) await isolated(name, () => drag(name));
+  await page.screenshot({path:resolve(out,'narrow.png'),fullPage:true});
+  console.log(mode, 'verified narrow layout and input');
+} finally {
+  await browser.close();
+}

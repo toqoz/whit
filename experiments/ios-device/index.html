@@ -9,84 +9,97 @@
     * { box-sizing: border-box; }
     body {
       margin: 0;
-      background: white;
-      color: #101725;
-      font: 15px/1.5 system-ui, sans-serif;
-      --rule: 1px solid #e0e5eb;
-      --secondary: #596478;
+      background: #fafbfc;
+      color: #151c2b;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --line: 1px solid #dfe3ea;
+      --muted: #606c7e;
+      --width: min(1136px, 94%);
     }
-    header { border-bottom: var(--rule); }
-    .masthead, .toolbar {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-size: 14px;
-      font-weight: 500;
-    }
-    .masthead, main { width: min(864px, 92%); margin: auto; }
-    .masthead { height: 72px; }
-    .brand, .connection, .device, button {
-      display: inline-flex;
-      align-items: center;
-      gap: 9px;
-    }
-    .brand { letter-spacing: -.035em; font-size: 18px; }
-    .brand strong { font-weight: 750; }
-    .connection { color: var(--secondary); }
-    .connection svg { color: #08785e; }
-    svg { fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
-
-    main { padding: clamp(28px, 6vh, 56px) 0 32px; }
-    h1 { margin: 0; font-size: clamp(30px, 4vw, 40px); letter-spacing: -.045em; line-height: 1.2; }
-    p { margin: 10px 0 26px; color: var(--secondary); }
-    section { border: var(--rule); border-radius: 16px; }
-    .toolbar { padding: 14px 20px; }
-    .device span { color: var(--secondary); font-weight: 400; }
+    body[data-standalone] { --width: min(864px, 94%); }
+    header { background: white; border-bottom: var(--line); }
+    .masthead, main { width: var(--width); margin: auto; }
+    .masthead, .title, .toolbar, .platform, .brand, button, .status { display: flex; align-items: center; }
+    .masthead, .title { justify-content: space-between; gap: 12px; }
+    .masthead { height: 68px; }
+    .brand { font-size: 19px; gap: 10px; letter-spacing: -.04em; }
+    .brand strong { font-weight: 740; }
+    .brand svg { color: #132336; }
+    .spec { font: 500 13px ui-monospace, Menlo, monospace; color: var(--muted); }
+    svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    main { padding: clamp(26px, 6vh, 62px) 0 38px; }
+    h1 { margin: 0; line-height: 1.2; letter-spacing: -.045em; font-size: clamp(30px, 4vw, 40px); font-weight: 675; }
+    p { color: var(--muted); margin: 9px 0 0; }
+    .title { margin-bottom: 28px; }
     button {
-      border: 1px solid #ccd3dd;
-      padding: 7px 12px;
-      color: inherit;
-      background: white;
-      font: 550 13px/20px system-ui, sans-serif;
-      border-radius: 8px;
+      background: #fff;
       cursor: pointer;
+      color: inherit;
+      border: var(--line);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font: 550 13px/20px system-ui, sans-serif;
+      gap: 7px;
     }
-    #reset { margin-left: auto; margin-right: 10px; }
-    button:hover { background: #f4f6f9; }
+    button:enabled:hover { background: #f1f4f8; }
+    button:disabled { cursor: default; color: #9099a7; }
     button:focus-visible { outline: 3px solid #3163da; outline-offset: 2px; }
-    #size[aria-pressed="false"] .expanded, #size[aria-pressed="true"] .native { display: none; }
-
+    #size { padding: 3px; border-radius: 10px; gap: 1px; align-self: end; }
+    #size span { border-radius: 7px; padding: 5px 11px; min-width: 48px; color: var(--muted); }
+    #size[aria-pressed="false"] .native, #size[aria-pressed="true"] .expanded { color: white; background: #1b2639; }
+    .previews { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px; }
+    body[data-standalone] .previews { grid-template-columns: minmax(0,1fr); }
+    section { background: white; border: var(--line); border-radius: 16px; box-shadow: 0 2px 4px #15263c05; }
+    .toolbar { gap: 14px; padding: 17px 20px; }
+    .platform { margin-right: auto; gap: 9px; font-weight: 650; letter-spacing: -.025em; }
+    .framework { color: var(--muted); font-size: 13px; font-weight: 450; letter-spacing: normal; }
+    .status { color: var(--muted); font: 500 13px system-ui,sans-serif; gap: 7px; }
+    .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #a3adbe; }
+    [data-state="Live"] .status { color: #157352; }
+    [data-state="Live"] .status::before { background: #12a46c; }
+    [data-platform="ios"] .android, [data-platform="android"] .ios, [hidden] { display: none; }
     .stage {
       display: grid;
+      grid-template-columns: minmax(0,1fr);
       place-items: center;
-      grid-template-columns: minmax(0, 1fr);
-      min-height: clamp(264px, 44vh, 368px);
-      padding: 24px 12px;
-      background: #f5f7fa;
-      border-block: var(--rule);
+      padding: 22px 12px;
+      min-height: 356px;
+      border-block: var(--line);
+      background: radial-gradient(#d9dee6 .78px, transparent 1px) center/16px 16px #f4f6f9;
     }
-    #screen {
+    canvas {
       display: block;
       width: min(320px, 100%);
-      aspect-ratio: 5 / 3;
+      aspect-ratio: 5/3;
       height: auto;
-      background: #101725;
-      border-radius: 5px;
       touch-action: none;
       user-select: none;
       cursor: crosshair;
+      border-radius: 6px;
+      box-shadow: 0 4px 10px #10213b12;
     }
-    section:has(#size[aria-pressed="true"]) #screen { width: min(480px, 100%); }
-    dl { display: grid; grid-template-columns: repeat(3, 1fr); margin: 22px 0; }
-    dl div { padding-left: clamp(12px, 3.4vw, 40px); }
-    dl div + div { border-left: var(--rule); }
-    dt { color: var(--secondary); font-size: 13px; }
-    dd { margin: 5px 0 0; font: 500 16px/1.4 ui-monospace, Menlo, Consolas, monospace; }
+    body:has(#size[aria-pressed="true"]) canvas { width: min(480px, 100%); }
+    section:not([data-state="Live"]) canvas, [data-state="Live"] .placeholder { display: none; }
+    .placeholder { font-size: 14px; color: var(--muted); text-align: center; text-wrap: balance; }
+    dl { display: grid; grid-template-columns: 1.5fr 1.15fr .84fr; margin: 20px 0; }
+    dl div { padding-left: clamp(12px, 2vw, 26px); }
+    dl div + div { border-left: var(--line); }
+    dt { color: var(--muted); font-size: 13px; }
+    dd { margin: 4px 0 0; font: 500 15px/1.5 ui-monospace, Menlo, monospace; }
+    @media (max-width: 940px) { .toolbar { gap: 10px; padding: 14px; } .platform { gap: 6px; } }
+    @media (max-width: 819px) {
+      .previews { grid-template-columns: minmax(0,1fr); gap: 18px; }
+      .stage { min-height: 250px; }
+    }
     @media (max-width: 540px) {
-      .masthead { height: 58px; }
-      .toolbar { padding: 10px 12px; }
-      .device span { display: none; }
-      dl { grid-template-columns: 1.5fr 1fr .85fr; margin: 16px 0; }
+      .masthead { height: 56px; }
+      .title { margin-bottom: 18px; display: grid; grid-template-columns: 1fr auto; }
+      .title div { display: contents; }
+      .title p { grid-area: 2/1/3/3; margin: 0; font-size: 14px; }
+      #size span { min-width: 38px; padding: 4px 6px; }
+      .framework { display: none; }
+      .spec { font-size: 11px; }
+      dl { margin: 14px 0; }
       dd { font-size: clamp(11px, 3.3vw, 14px); }
     }
   </style>
@@ -101,45 +114,53 @@
         </svg>
         <span><strong>Whit</strong> Stories</span>
       </div>
-      <div class="connection">
-        <svg width="18" height="18" viewBox="0 0 20 20" aria-hidden="true">
-          <path d="M1 10h4l3-7 4 14 3-7h4"/>
-        </svg>
-        <span id="status" role="status">Connecting</span>
-      </div>
+      <span class="spec">320 × 192 · @3×</span>
     </div>
   </header>
   <main>
-    <h1>Position pad</h1>
-    <p id="guide">Drag anywhere on the pad to move the dot and follow its coordinates.</p>
-    <section aria-label="iOS preview">
-      <div class="toolbar">
-        <div class="device">
-          <svg width="16" height="20" viewBox="0 0 16 22" aria-hidden="true">
-            <rect x="1.5" y="1" width="13" height="20" rx="3"/>
-            <path d="M6.5 4h3M6 18h4"/>
-          </svg>
-          iOS Simulator <span>· UIKit</span>
+    <div class="title">
+      <div>
+        <h1>Position pad</h1>
+        <p id="guide">Drag on either pad to move its marker. Each platform keeps its own state.</p>
+      </div>
+      <button type="button" id="size" aria-pressed="false" aria-label="Expanded view">
+        <span class="native">1×</span><span class="expanded">1.5×</span>
+      </button>
+    </div>
+    <div class="previews"></div>
+    <template id="preview">
+      <section data-state="Starting">
+        <div class="toolbar">
+          <div class="platform">
+            <svg class="ios" width="19" height="22" viewBox="0 0 18 22" aria-hidden="true">
+              <rect x="2.5" y="1" width="13" height="20" rx="3"/>
+              <path d="M7.5 4h3M7 18h4"/>
+            </svg>
+            <svg class="android" width="20" height="22" viewBox="0 0 22 22" aria-hidden="true">
+              <path d="M2 15a9 9 0 0 1 18 0H2ZM6 7 4 4m12 3 2-3"/>
+              <path d="M7 11h.1m7.8 0h.1" stroke-width="2.4"/>
+            </svg>
+            <span data-field="name"></span>
+            <span class="framework ios">UIKit</span>
+            <span class="framework android">Jetpack Compose</span>
+          </div>
+          <span class="status" data-field="status" role="status">Starting</span>
+          <button type="button" data-field="reset" disabled>
+            <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4v5h5M3 9a7 7 0 1 1 1 5"/></svg>
+            Reset
+          </button>
         </div>
-        <!-- story controls -->
-        <button type="button" id="size" aria-pressed="false" aria-controls="screen" aria-label="Expanded view">
-          <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true">
-            <path class="native" d="M11 3h6v6M17 3l-5 5M9 17H3v-6M3 17l5-5"/>
-            <path class="expanded" d="M12 2v6h6M12 8l5-5M8 18v-6H2M8 12l-5 5"/>
-          </svg>
-          <span class="native">Native · 1×</span>
-          <span class="expanded">Expanded · 1.5×</span>
-        </button>
-      </div>
-      <div class="stage">
-        <canvas id="screen" width="960" height="576" aria-label="Position pad" aria-describedby="guide"></canvas>
-      </div>
-      <dl>
-        <div><dt>Position (x, y)</dt><dd id="xy">—</dd></div>
-        <div><dt>Touch</dt><dd id="phase">Ready</dd></div>
-        <div><dt>Frames</dt><dd id="frames">0</dd></div>
-      </dl>
-    </section>
+        <div class="stage">
+          <div class="placeholder"></div>
+          <canvas data-field="screen" width="960" height="576" aria-describedby="guide"></canvas>
+        </div>
+        <dl>
+          <div><dt>Position (x, y)</dt><dd data-field="xy">—</dd></div>
+          <div><dt>Touch</dt><dd data-field="phase">Ready</dd></div>
+          <div><dt>Frames</dt><dd data-field="frames">0</dd></div>
+        </dl>
+      </section>
+    </template>
   </main>
 </body>
 </html>

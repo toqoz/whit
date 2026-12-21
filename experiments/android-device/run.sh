@@ -6,9 +6,14 @@ out=$(cd "$out" && pwd)
 cd "$(dirname "$0")"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
 gradle :app:assembleDebug --no-daemon
-export CARGO_TARGET_DIR="$tmp/target"
-cargo build --locked --release --manifest-path ../ios-device/bridge/Cargo.toml
+if [[ -z "${WHIT_BRIDGE:-}" ]]; then
+    export CARGO_TARGET_DIR="$tmp/target"
+    cargo build --locked --release --manifest-path ../ios-device/bridge/Cargo.toml
+fi
 if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
     npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0 pngjs@7.0.0
 fi

@@ -13,7 +13,13 @@ tmp=$(mktemp -d)
 udid=
 backend=${BACKEND:-native}
 session=0
+viewer=0
 driver_pid=
+if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_ORIGIN:-}" ]]; then
+    viewer=1
+    WHIT_MODE=fast
+    unset WHIT_TEST_STALE
+fi
 if [[ "$backend" == session ]]; then
     session=1
     backend=browser
@@ -100,9 +106,15 @@ if [[ "$backend" == browser ]]; then
         esac
     done
 fi
+bridge="$tmp/target/release/whit-ios-probe"
 if ((web)); then
-    export CARGO_TARGET_DIR="$tmp/target"
-    cargo build --locked --release --manifest-path bridge/Cargo.toml
+    if ((viewer)) && [[ -n "${WHIT_BRIDGE:-}" ]]; then
+        bridge=$WHIT_BRIDGE
+        [[ "$bridge" == /* && -x "$bridge" && -f "$bridge" ]] || { echo "Invalid WHIT_BRIDGE executable" >&2; exit 1; }
+    else
+        export CARGO_TARGET_DIR="$tmp/target"
+        cargo build --locked --release --manifest-path bridge/Cargo.toml
+    fi
     if [[ "${TEST_BROWSER:-0}" == 1 ]]; then
         npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
     fi
@@ -110,9 +122,9 @@ fi
 app="$tmp/Pad.app"
 mkdir "$app"
 fixture_flags=("-DPROBE_${backend//-/_}")
+if ((session || viewer)); then fixture_flags+=(-DWHIT_SESSION); fi
 if ((session)); then
     [[ ! -e "$out/owned.json" && ! -e "$out/session.json" ]] || { echo "Use a fresh output directory"; exit 1; }
-    fixture_flags+=(-DWHIT_SESSION)
     xcrun --sdk macosx clang -O2 -Wall Usage.c -o "$tmp/usage"
 fi
 xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$(uname -m)-apple-ios18.0-simulator" \
@@ -161,7 +173,8 @@ versions = [(tuple(map(int, x["version"].split("."))), x["identifier"])
 print(max(versions)[1])')
 echo "Runtime: $runtime"
 if ((session)); then "$tmp/usage" 3 > "$out/before.json"; fi
-udid=$("${sim[@]}" create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+# Let simctl finish returning the owned UDID even on a group-wide stop.
+udid=$(trap '' INT TERM HUP; "${sim[@]}" create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
 python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
 import subprocess, sys
 subprocess.run(sys.argv[1:], check=True, timeout=420)
@@ -174,6 +187,9 @@ if [[ "$backend" != browser ]]; then
     "${sim[@]}" launch "$udid" dev.whit.probe.pad
 fi
 check_ui() {
+    # The headless benchmark checks the entire host. The interactive viewer
+    # owns only the new device and can coexist with other Simulator windows.
+    if ((viewer)); then return 0; fi
     if pgrep -x Simulator >/dev/null || pgrep -x 'Device Hub|DeviceHub' >/dev/null; then
         echo "Simulator or Device Hub is running" >&2
         return 1
@@ -183,7 +199,7 @@ check_ui() {
 check_ui
 start_bridge() {
     rm -f "$tmp/url"
-    "$tmp/target/release/whit-ios-probe" "$tmp/host" "$udid" "$docs/geometry.txt" > "$tmp/url" 2> "$pass/host.log" &
+    "$bridge" "$tmp/host" "$udid" "$docs/geometry.txt" > "$tmp/url" 2> "$pass/host.log" &
     bridge_pid=$!
     for i in {1..100}; do
         kill -0 "$bridge_pid" 2>/dev/null || break
@@ -194,8 +210,9 @@ start_bridge() {
     return 1
 }
 status=0
+if ((session || viewer)); then mkfifo -m 600 "$docs/switch"; fi
+if ((viewer)); then export WHIT_RESET_FIFO="$docs/switch"; fi
 if ((session)); then
-    mkfifo -m 600 "$docs/switch"
     launch=$("${sim[@]}" launch "$udid" dev.whit.probe.pad)
     guest=${launch##*: }
     echo "Session fixture $guest"
@@ -284,7 +301,7 @@ elif [[ "$backend" == browser ]]; then
         fi
         if wait_geometry && start_bridge; then
             if [[ "${TEST_BROWSER:-0}" != 1 ]]; then
-                echo "Open this URL in one browser tab. Stop with Ctrl+C."
+                if ((!viewer)); then echo "Open this URL in one browser tab. Stop with Ctrl+C."; fi
                 cat "$tmp/url"
                 wait "$bridge_pid"
                 exit
@@ -293,6 +310,7 @@ elif [[ "$backend" == browser ]]; then
             if [[ "$mode" == web || "$mode" == plain ]]; then script=presentation.mjs; fi
             node "$script" "$tmp" "$pass" "$mode" 2>&1 | tee "$pass/browser.log" || status=$?
         else
+            if ((viewer)); then exit 1; fi
             status=1
         fi
         collect_traces

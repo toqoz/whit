@@ -1,0 +1,84 @@
+name: Stories viewer
+on:
+  push:
+    branches: [codex/android-stories]
+    paths:
+      - 'experiments/stories*'
+      - 'experiments/ios-device/**'
+      - 'experiments/android-device/**'
+      - '.github/workflows/stories.yml'
+permissions:
+  contents: read
+jobs:
+  viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-latest, mode: android }
+          - { runner: macos-26, mode: ios }
+          # Software graphics here. This is a joint functional check only.
+          - { runner: macos-26-intel, mode: both }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        if: matrix.mode != 'ios'
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.mode != 'ios'
+        with:
+          gradle-version: '8.14.3'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        if: matrix.mode == 'both'
+        with:
+          packages: 'platform-tools emulator'
+          log-accepted-android-sdk-licenses: false
+      - name: Prepare disposable AVD and fixture
+        if: matrix.mode != 'ios'
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo chgrp "$(id -gn)" /dev/kvm
+            sudo chmod g+rw /dev/kvm
+          fi
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;x86_64" > /dev/null
+          gradle -p experiments/android-device :app:assembleDebug --no-daemon
+      - name: Exercise real native canvases from one browser
+        env:
+          MODE: ${{ matrix.mode }}
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          fi
+          tmp=$(mktemp -d)
+          npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          set --
+          if [[ "$MODE" != both ]]; then set -- --only "$MODE"; fi
+          python3 experiments/stories.py "$@" > "$tmp/url" &
+          viewer=$!
+          cleanup() {
+            kill -TERM "$viewer" || true
+            wait "$viewer" || [[ $? == 143 ]]
+            rm -rf "$tmp"
+          }
+          trap cleanup EXIT
+          for i in {1..120}; do
+            [[ -s "$tmp/url" ]] && break
+            kill -0 "$viewer"
+            sleep .25
+          done
+          test -s "$tmp/url"
+          node experiments/stories-test.mjs "$tmp" "$RUNNER_TEMP/screens" "$(cat "$tmp/url")" "$MODE"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: viewer-${{ matrix.mode }}
+          path: ${{ runner.temp }}/screens/
+          retention-days: 7
+          if-no-files-found: ignore
