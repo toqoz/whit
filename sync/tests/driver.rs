@@ -306,6 +306,48 @@ fn resuming_during_a_pull_retry_resets_its_backoff() {
 }
 
 #[test]
+fn resuming_during_an_early_refresh_does_not_revive_the_previous_pull_retry() {
+    let t = Instant::now();
+    let transient = pull_failed(Failure::Transient);
+    let early_refresh = || {
+        let mut driver = Driver::default();
+        driver.on_event(Event::Refresh, t);
+        let job = sync(&mut driver, t);
+        driver.on_event(Event::Completed(job, transient), t);
+        assert_eq!(driver.poll(t), Next::WaitUntil(t + SECOND));
+        driver.on_event(Event::Refresh, t);
+        let job = sync(&mut driver, t);
+        (driver, job)
+    };
+
+    // Resume still requests a push. Only a new failure needs another pull.
+    for (report, expected) in [
+        (done(), Next::Idle),
+        (done().pulled(), Next::Idle),
+        (transient, Next::WaitUntil(t + SECOND)),
+    ] {
+        let (mut driver, job) = early_refresh();
+        driver.on_event(Event::Resumed, t);
+        driver.on_event(Event::Completed(job, report), t);
+        let job = push(&mut driver, t);
+        driver.on_event(Event::Completed(job, done()), t);
+        assert_eq!(driver.poll(t), expected);
+    }
+
+    // A real refresh requested during the job still gets a sync.
+    let (mut driver, job) = early_refresh();
+    driver.on_event(Event::Resumed, t);
+    driver.on_event(Event::Refresh, t);
+    driver.on_event(Event::Completed(job, done()), t);
+    sync(&mut driver, t);
+
+    // Without a resume the early refresh keeps the previous failure count.
+    let (mut driver, job) = early_refresh();
+    driver.on_event(Event::Completed(job, transient), t);
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + 2 * SECOND));
+}
+
+#[test]
 fn a_held_back_pull_waits_for_the_next_refresh() {
     let t = Instant::now();
     let mut driver = Driver::default();
