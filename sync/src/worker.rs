@@ -498,7 +498,7 @@ fn work(shared: &Shared, handler: &mut impl Handler) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Decision, Outbox, Push, Revision, SCHEMA};
+    use crate::{Decision, Outbox, Prepare, Push, Revision, SCHEMA};
     use whit_sqlite::{Config, Database, Error, Session};
 
     const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -509,8 +509,8 @@ mod tests {
         fn owner(&self) -> &str {
             "user"
         }
-        fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-            Ok(Some(key.clone()))
+        fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+            Ok(Prepare::Ready(key.clone()))
         }
         fn apply(
             &self,

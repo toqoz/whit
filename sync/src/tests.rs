@@ -6,9 +6,13 @@ use whit_sqlite::{Config, Database};
 const MESSAGES: Outbox<String, String> = Outbox::new("messages");
 const STATUS: Outbox<String, String> = Outbox::new("status");
 
+type PrepareFn = fn(&Session<'_>, &str) -> SqlResult<Prepare<String>>;
+
 #[derive(Default)]
 struct Sink {
+    prepare: Option<PrepareFn>,
     sent: RefCell<Vec<String>>,
+    rejections: RefCell<Vec<&'static str>>,
     fail_apply: Cell<bool>,
     retry: Cell<bool>,
     reschedule: Cell<bool>,
@@ -21,8 +25,14 @@ impl Push<String, String> for Sink {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> SqlResult<Option<String>> {
-        Ok(Some(format!("snapshot of {key}")))
+    fn prepare(&self, tx: &Session<'_>, key: &String) -> SqlResult<Prepare<String>> {
+        if let Some(prepare) = self.prepare {
+            return prepare(tx, key);
+        }
+        Ok(Prepare::Ready(format!("snapshot of {key}")))
+    }
+    fn on_prepare_rejected(&self, reason: &'static str) {
+        self.rejections.borrow_mut().push(reason);
     }
     fn apply(
         &self,
@@ -236,6 +246,113 @@ fn ambiguous_result_blocks_the_frozen_revision_even_if_a_newer_one_is_queued() {
     assert_eq!(sink.sent.borrow().len(), 1);
     let next = runner.run(|batch| STATUS.drain(&db, &sink, batch)).unwrap();
     assert_eq!(next.sent, 2);
+}
+
+#[test]
+fn local_rejection_commits_with_its_receipt_and_does_not_stop_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    db.write(|tx| {
+        for key in ["invalid", "gone", "valid"] {
+            STATUS.schedule(tx, key.into(), "user")?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let sink = Sink {
+        prepare: Some(|tx, key| match key {
+            "invalid" => {
+                tx.execute("INSERT INTO receipts VALUES('local failure')", [])?;
+                Ok(Prepare::Reject("edit.invalid"))
+            }
+            "gone" => Ok(Prepare::Skip),
+            _ => Ok(Prepare::Ready(key.into())),
+        }),
+        ..Sink::default()
+    };
+    let batch = runner()
+        .run(|batch| STATUS.drain(&db, &sink, batch))
+        .unwrap();
+    assert_eq!(
+        (batch.rejected, batch.sent, batch.retried, batch.quarantined),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(*sink.sent.borrow(), ["valid"]);
+    assert_eq!(*sink.rejections.borrow(), ["edit.invalid"]);
+    drop(db);
+    let db = open(&dir);
+    assert!(db.read(|tx| STATUS.keys(tx)).unwrap().is_empty());
+    let receipts: Vec<String> = db
+        .read(|tx| tx.query("SELECT id FROM receipts ORDER BY rowid", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(receipts, ["local failure", "valid"]);
+}
+
+#[test]
+fn preparation_error_rolls_back_and_stops_before_the_next_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    db.write(|tx| {
+        STATUS.schedule(tx, "a".into(), "user")?;
+        STATUS.schedule(tx, "b".into(), "user")
+    })
+    .unwrap();
+    let sink = Sink {
+        prepare: Some(|tx, key| {
+            assert_eq!(key, "a");
+            tx.execute("INSERT INTO receipts VALUES('rolled back')", [])?;
+            Err(Error::Invalid("store failure"))
+        }),
+        ..Sink::default()
+    };
+    let mut batch = Batch::default();
+    assert!(STATUS.drain(&db, &sink, &mut batch).is_err());
+    assert_eq!((batch.rejected, batch.sent), (0, 0));
+    assert_eq!(db.read(|tx| STATUS.keys(tx)).unwrap(), ["a", "b"]);
+    assert_eq!(
+        db.read(|tx| tx.one("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0)))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn preparation_consumes_only_its_own_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    let sink = Sink {
+        prepare: Some(|tx, key| {
+            let revision: i64 = tx.one(
+                "SELECT revision FROM sync_outbox WHERE target=?1",
+                [key],
+                |r| r.get(0),
+            )?;
+            if revision > 1 {
+                return Ok(Prepare::Ready(format!("new {key}")));
+            }
+            STATUS.schedule(tx, key.into(), "user")?;
+            Ok(match key {
+                "reject" => Prepare::Reject("edit.stale"),
+                "skip" => Prepare::Skip,
+                _ => Prepare::Ready("old ready".into()),
+            })
+        }),
+        ..Sink::default()
+    };
+    // No other delivery or wake should be needed to see the new edit.
+    let mut batch = Batch::default();
+    for key in ["reject", "skip", "ready"] {
+        db.write(|tx| STATUS.schedule(tx, key.into(), "user"))
+            .unwrap();
+        STATUS.drain(&db, &sink, &mut batch).unwrap();
+        assert!(db.read(|tx| STATUS.keys(tx)).unwrap().is_empty());
+    }
+    assert_eq!((batch.rejected, batch.sent), (1, 4));
+    assert_eq!(*sink.rejections.borrow(), ["edit.stale"]);
+    assert_eq!(
+        *sink.sent.borrow(),
+        ["new reject", "new skip", "old ready", "new ready"]
+    );
 }
 
 #[test]

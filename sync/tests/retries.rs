@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Backoff, Decision, Driver, Event, Failure, Next, Outbox, Pull, Push, Report, Revision, Runner,
-    SCHEMA, Step, StepFailure,
+    Backoff, Decision, Driver, Event, Failure, Next, Outbox, Prepare, Pull, Push, Report, Revision,
+    Runner, SCHEMA, Step, StepFailure,
 };
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -41,8 +41,8 @@ impl Push<String, String> for Remote {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,
