@@ -77,13 +77,28 @@ The [native jobs](../.github/workflows/stories.yml) run UIKit on a
 macOS host and Compose on a Linux host independently on ordinary viewer
 pushes. On `codex/android-stories`, include `[stories-both]` in the tip
 commit message of a push matching the workflow paths to run both on
-one Intel Mac instead. The `viewer-both` artifact includes `together.png`
-from the overlapping drag. The Android emulator uses software graphics.
+one Intel Mac instead. The Android emulator uses software graphics.
+Check `startup.png` in the `viewer-both` artifact for the state of both
+streams. The driver saves `together.png` only when it reaches the
+overlapping drag and verifies both pressed markers.
 
-The
-[input isolation job](../.github/workflows/viewer-pair.yml) runs both
+The [input isolation job](../.github/workflows/viewer-pair.yml) runs both
 real bridge processes together with [deterministic test frames](test_viewer_pair.py).
 It checks the browser and both connections without either device.
+
+### Verification on 2026-12-21
+
+| Run | What it established |
+| --- | --- |
+| [Separate native jobs](https://github.com/toqoz/whit/actions/runs/50714948644) | UIKit and Compose each passed drag, release and reset at 320 and 480 CSS pixels, plus input in a narrow window. |
+| [Two bridges in one browser](https://github.com/toqoz/whit/actions/runs/50716530534) | Overlapping touches and independent resets passed with test frames. At a window width of 720 px and 1.5× scale, connecting and disconnecting iOS during an Android drag no longer shifts the lower pad by 84 px. |
+| [Compose lifecycle](https://github.com/toqoz/whit/actions/runs/50716530507) | Four runs matched 139 browser contacts each. The gesture continued after Activity recreation. |
+| [Joint native run](https://github.com/toqoz/whit/actions/runs/50716530532) | On the hosted Intel Mac, UIKit delivered a frame. The Android 15 emulator missed its 600 s boot deadline. Its processes, ADB serial and temporary AVD were removed. The browser never reached the paired gesture. |
+
+Simultaneous interaction with both native devices still needs a run on
+a Mac that can boot both. The normal Android startup budget remains 300 s.
+
+### Check both live devices locally
 
 To exercise both live devices on a Mac, start the viewer above, then
 run the following in a second terminal at the repository root with
