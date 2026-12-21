@@ -257,9 +257,10 @@ appears in a banner. Tap to inspect its location and stack, copy a report,
 or clear the in-memory history. A box accepts explicit app warnings and errors
 and ignores ordinary trace lines. Keep one box per reporter and forward the
 lines in order. The [Catalog demo](../examples/catalog/mobile/#debug-logbox)
-shows how to turn off the overlay independently of the system log. When a
-single frame matches the source basename and line, LogBox shows that frame
-first. Expand the earlier frames or copy the full report to inspect them. Release
+shows how to turn off the overlay independently of the system log.
+LogBox starts at the first frame matching the panic's source basename and
+line, even when recursive calls repeat that location. Without a match it
+shows the whole stack. Expand earlier frames or copy the full report. Release
 clients omit the overlay. A terminating process can exit before the UI updates.
 
 ## Keep the same diagnostics in development

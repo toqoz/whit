@@ -35,20 +35,22 @@ struct LogBoxTests {
         #expect(box.banner?.kind == .warning)
     }
 
-    @Test func foldOnlyBeforeAUniquePanicSiteAndCopyTheFullStack() {
+    @Test func keepTheFirstMatchWhenCallersRepeatThePanicSite() {
         let panic = "rust.panic file=note.rs line=12 column=4 message=write failed"
         let first = "rust.backtrace 0: \(marker) <unknown>"
         let hook = "rust.backtrace 1: \(marker) app::hook at note.rs:123"
-        let origin = "rust.backtrace 2: \(marker) app::write at note.rs:12 <- app::run"
-        let caller = "rust.backtrace 3: \(marker) app::caller at other_note.rs:12"
-        var entry = Entry(kind: .panic, header: panic, frames: [first, hook])
+        let other = "rust.backtrace 2: \(marker) app::other at other_note.rs:12"
+        let origin = "rust.backtrace 3: \(marker) app::write at note.rs:12 <- app::run"
+        let caller = "rust.backtrace 4: \(marker) app::run at note.rs:12"
+        let recursive = "rust.backtrace 5: \(marker) app::run at note.rs:12"
+        var entry = Entry(kind: .panic, header: panic, frames: [first, hook, other])
         #expect(entry.leadingFrameCount == 0)
-        entry.frames += [origin, caller]
-        #expect(entry.leadingFrameCount == 2)
-        #expect(entry.displayFrame(at: entry.leadingFrameCount) == "2: app::write at note.rs:12 <- app::run")
-        #expect(entry.report == [panic, first, hook, origin, caller].joined(separator: "\n"))
-        entry.frames.append("rust.backtrace 4: \(marker) app::retry at note.rs:12")
-        #expect(entry.leadingFrameCount == 0)
+        entry.frames.append(origin)
+        #expect(entry.leadingFrameCount == 3)
+        entry.frames += [caller, recursive]
+        #expect(entry.leadingFrameCount == 3)
+        #expect(entry.displayFrame(at: entry.leadingFrameCount) == "3: app::write at note.rs:12 <- app::run")
+        #expect(entry.report == [panic, first, hook, other, origin, caller, recursive].joined(separator: "\n"))
     }
 
     @Test func missingOrIncompleteLocationKeepsAllFrames() {

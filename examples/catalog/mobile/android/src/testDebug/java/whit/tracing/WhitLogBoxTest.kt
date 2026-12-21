@@ -25,20 +25,22 @@ class WhitLogBoxTest {
         assertEquals("6: [whit:v2 truncated", displayFrame("rust.backtrace 6: [whit:v2 truncated"))
     }
 
-    @Test fun foldOnlyBeforeAUniquePanicSiteAndCopyTheFullStack() {
+    @Test fun keepTheFirstMatchWhenCallersRepeatThePanicSite() {
         val hook = "rust.backtrace 1: $marker app::hook at note.rs:123"
-        val origin = "rust.backtrace 2: $marker app::write at note.rs:12 <- app::run"
-        val caller = "rust.backtrace 3: $marker app::caller at other_note.rs:12"
-        listOf(report, frame, hook).forEach(box::report)
+        val other = "rust.backtrace 2: $marker app::other at other_note.rs:12"
+        val origin = "rust.backtrace 3: $marker app::write at note.rs:12 <- app::run"
+        val caller = "rust.backtrace 4: $marker app::run at note.rs:12"
+        val recursive = "rust.backtrace 5: $marker app::run at note.rs:12"
+        listOf(report, frame, hook, other).forEach(box::report)
         assertEquals(0, state.entries.single().leadingFrameCount)
         box.report(origin)
+        assertEquals(3, state.entries.single().leadingFrameCount)
         box.report(caller)
+        box.report(recursive)
         val entry = state.entries.single()
-        assertEquals(2, entry.leadingFrameCount)
-        assertEquals("2: app::write at note.rs:12 <- app::run", displayFrame(entry.frames[entry.leadingFrameCount]))
-        assertEquals("$report\n$frame\n$hook\n$origin\n$caller", entry.text())
-        box.report("rust.backtrace 4: $marker app::retry at note.rs:12")
-        assertEquals(0, state.entries.single().leadingFrameCount)
+        assertEquals(3, entry.leadingFrameCount)
+        assertEquals("3: app::write at note.rs:12 <- app::run", displayFrame(entry.frames[entry.leadingFrameCount]))
+        assertEquals("$report\n$frame\n$hook\n$other\n$origin\n$caller\n$recursive", entry.text())
     }
 
     @Test fun missingOrIncompleteLocationKeepsAllFrames() {

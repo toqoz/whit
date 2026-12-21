@@ -28,15 +28,12 @@ class WhitLogBox {
         } else null
         val location get() = site?.let { (file, row, column) -> "$file:$row:$column" }.orEmpty()
 
-        // Symbols can be inlined. Only fold when exactly one frame matches
-        // the panic site, including after more frames arrive from the worker.
+        // A recursive caller can repeat the site. Keep the first match visible.
         val leadingFrameCount: Int get() {
             val (file, row) = site ?: return 0
             val suffix = " at $file:$row"
             val inline = "$suffix <- "
-            return frames.indices.singleOrNull {
-                frames[it].endsWith(suffix) || frames[it].contains(inline)
-            } ?: 0
+            return frames.indexOfFirst { it.endsWith(suffix) || it.contains(inline) }.coerceAtLeast(0)
         }
 
         fun text() = (listOf(line) + frames).joinToString("\n")
