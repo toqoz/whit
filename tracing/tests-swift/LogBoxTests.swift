@@ -4,6 +4,8 @@ import Testing
 
 @MainActor
 struct LogBoxTests {
+    private let marker = "[whit:v2 component macho 00112233445566778899aabbccddeeff aarch64 0x147]"
+
     private func waitUntil(_ predicate: () -> Bool) async throws {
         let end = ContinuousClock.now + .seconds(5)
         while !predicate(), ContinuousClock.now < end {
@@ -15,7 +17,7 @@ struct LogBoxTests {
     @Test func workerReportsStayTogetherAndCopyKeepsFrameIdentity() async throws {
         let box = WhitLogBox()
         let panic = "rust.panic file=lib.rs line=7 column=13 message=invalid line=5 message=value"
-        let frame = "rust.backtrace 0: [whit:v1 macho abc123 aarch64 0x147] <unknown>"
+        let frame = "rust.backtrace 0: \(marker) <unknown>"
         await Task.detached {
             box.report("rust.backtrace 0: orphan")
             box.report("trace message=rust.panic")
@@ -31,6 +33,29 @@ struct LogBoxTests {
         #expect(first.location == "lib.rs:7:13")
         #expect(first.report == panic + "\n" + frame)
         #expect(box.banner?.kind == .warning)
+    }
+
+    @Test func foldOnlyBeforeAUniquePanicSiteAndCopyTheFullStack() {
+        let panic = "rust.panic file=note.rs line=12 column=4 message=write failed"
+        let first = "rust.backtrace 0: \(marker) <unknown>"
+        let hook = "rust.backtrace 1: \(marker) app::hook at note.rs:123"
+        let origin = "rust.backtrace 2: \(marker) app::write at note.rs:12 <- app::run"
+        let caller = "rust.backtrace 3: \(marker) app::caller at other_note.rs:12"
+        var entry = Entry(kind: .panic, header: panic, frames: [first, hook])
+        #expect(entry.leadingFrameCount == 0)
+        entry.frames += [origin, caller]
+        #expect(entry.leadingFrameCount == 2)
+        #expect(entry.displayFrame(at: entry.leadingFrameCount) == "2: app::write at note.rs:12 <- app::run")
+        #expect(entry.report == [panic, first, hook, origin, caller].joined(separator: "\n"))
+        entry.frames.append("rust.backtrace 4: \(marker) app::retry at note.rs:12")
+        #expect(entry.leadingFrameCount == 0)
+    }
+
+    @Test func missingOrIncompleteLocationKeepsAllFrames() {
+        let frames = ["rust.backtrace 0: \(marker)", "rust.backtrace 1: \(marker) app::write at note.rs:12"]
+        for header in ["rust.panic message=file=note.rs line=12 column=4", "rust.panic file=note.rs line=12"] {
+            #expect(Entry(kind: .panic, header: header, frames: frames).leadingFrameCount == 0)
+        }
     }
 
     @Test func hiddenBannerWaitsForAnotherIncident() async throws {

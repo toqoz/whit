@@ -96,6 +96,7 @@ private struct Reports: View {
 private struct ReportSection: View {
     let entry: Entry
     @State private var copiedFrames: Int?
+    @State private var showEarlier = false
 
     var body: some View {
         Section {
@@ -110,7 +111,14 @@ private struct ReportSection: View {
             .textSelection(.enabled)
             if !entry.frames.isEmpty {
                 DisclosureGroup("Rust backtrace (\(entry.frames.count))") {
-                    ForEach(entry.frames.indices, id: \.self) { index in
+                    let earlier = entry.leadingFrameCount
+                    if earlier > 0 {
+                        Button(showEarlier ? "Hide earlier frames (\(earlier))" : "Show earlier frames (\(earlier))") {
+                            showEarlier.toggle()
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    ForEach((showEarlier ? 0 : earlier)..<entry.frames.count, id: \.self) { index in
                         Text(verbatim: entry.displayFrame(at: index))
                             .font(.caption.monospaced())
                             .textSelection(.enabled)

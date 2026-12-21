@@ -7,22 +7,47 @@ class WhitLogBoxTest {
     private val box = WhitLogBox()
     private val state get() = box.state.value
     private val report = "rust.panic file=note.rs line=12 column=4 message=write failed"
-    private val frame = "rust.backtrace 0: [whit:v1 elf abcd aarch64 0x24] <unknown>"
+    private val marker = "[whit:v2 component elf abcd aarch64 0x24]"
+    private val frame = "rust.backtrace 0: $marker <unknown>"
 
     @Test fun showNamesFirstAndKeepMarkersForOfflineDecoding() {
-        val component = "[whit:v2 component elf abcd aarch64 0x24]"
         val external = "[whit:v2 external elf deab aarch64 0x40]"
         val name = "sample::write at note.rs:12 <- sample::run"
-        val named = "rust.backtrace 2: $component $name"
+        val named = "rust.backtrace 2: $marker $name"
         box.report(report)
         box.report(named)
         assertEquals("2: $name", displayFrame(state.entries.single().frames.single()))
         assertEquals("$report\n$named", state.entries.single().text())
         assertEquals("3: $external", displayFrame("rust.backtrace 3: $external <unknown>"))
-        assertEquals("4: $component", displayFrame("rust.backtrace 4: $component"))
-        assertEquals("0: [whit:v1 elf abcd aarch64 0x24]", displayFrame(frame))
+        assertEquals("4: $marker", displayFrame("rust.backtrace 4: $marker"))
+        assertEquals("0: $marker", displayFrame(frame))
         assertEquals("5: $name", displayFrame("rust.backtrace 5: $name"))
         assertEquals("6: [whit:v2 truncated", displayFrame("rust.backtrace 6: [whit:v2 truncated"))
+    }
+
+    @Test fun foldOnlyBeforeAUniquePanicSiteAndCopyTheFullStack() {
+        val hook = "rust.backtrace 1: $marker app::hook at note.rs:123"
+        val origin = "rust.backtrace 2: $marker app::write at note.rs:12 <- app::run"
+        val caller = "rust.backtrace 3: $marker app::caller at other_note.rs:12"
+        listOf(report, frame, hook).forEach(box::report)
+        assertEquals(0, state.entries.single().leadingFrameCount)
+        box.report(origin)
+        box.report(caller)
+        val entry = state.entries.single()
+        assertEquals(2, entry.leadingFrameCount)
+        assertEquals("2: app::write at note.rs:12 <- app::run", displayFrame(entry.frames[entry.leadingFrameCount]))
+        assertEquals("$report\n$frame\n$hook\n$origin\n$caller", entry.text())
+        box.report("rust.backtrace 4: $marker app::retry at note.rs:12")
+        assertEquals(0, state.entries.single().leadingFrameCount)
+    }
+
+    @Test fun missingOrIncompleteLocationKeepsAllFrames() {
+        for (header in listOf("rust.panic message=file=note.rs line=12 column=4", "rust.panic file=note.rs line=12")) {
+            box.report(header)
+            box.report(frame)
+            box.report("rust.backtrace 1: $marker app::write at note.rs:12")
+            assertEquals(0, state.entries.last().leadingFrameCount)
+        }
     }
 
     @Test fun retainRawFramesOnTheRightPanic() {
