@@ -53,19 +53,34 @@ def stop_group(proc):
         try:
             os.killpg(proc.pid, sig)
             until = time.monotonic()+seconds
+            confirmed = False
             while time.monotonic() < until:
                 proc.poll()
-                os.killpg(proc.pid, 0)
+                try:
+                    os.killpg(proc.pid, 0)
+                    confirmed = True
+                except PermissionError:
+                    # macOS can deny a probe after accepting SIGTERM. Recheck
+                    # until the deadline without assuming the group is gone.
+                    confirmed = False
                 time.sleep(.1)
+            if not confirmed:
+                return False
+        except PermissionError:
+            # A refused signal must not skip the other group's teardown.
+            return False
         except ProcessLookupError:
-            proc.wait(timeout=2)
+            try:
+                proc.wait(timeout=2)
+            except sp.TimeoutExpired:
+                return False
             return True
     return False
 
 
 def wait_for_boot(emulator, serial, name):
     target = ('-s', serial, 'shell')
-    deadline = time.monotonic()+300
+    deadline = time.monotonic() + int(os.environ.get('WHIT_ANDROID_BOOT_SECONDS', '300'))
     while time.monotonic() < deadline:
         if stopping:
             raise SystemExit(128+stopping)

@@ -134,11 +134,17 @@ async function changingPeer() {
 
 try {
   await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
-  await page.waitForFunction(() => {
-    const labels = document.querySelectorAll('section[data-platform] [data-field=status]');
-    return labels.length === 2 && [...labels].every(el =>
-      ['Live','Unavailable','Disconnected'].includes(el.textContent.trim()));
-  }, null, {timeout:600000});
+  await page.waitForFunction(expected => {
+    const cards = [...document.querySelectorAll('section[data-platform]')];
+    // A required stream that failed cannot recover without reloading.
+    return cards.some(c => expected.includes(c.dataset.platform) &&
+      ['Unavailable','Disconnected'].includes(c.dataset.state)) ||
+      (cards.length === 2 && cards.every(c => c.dataset.state !== 'Starting'));
+  }, live, {timeout:mode === 'both' ? 840000 : 600000}).finally(async () => {
+    console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
+      cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
+    await page.screenshot({path:resolve(out,'startup.png'),fullPage:true});
+  });
   for (const name of platforms) {
     const status = await card(name).locator('[data-field=status]').innerText();
     assert.equal(status.trim(),live.includes(name) ? 'Live' : 'Unavailable',name+' is '+status);

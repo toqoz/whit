@@ -28,6 +28,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 experiments/test_stories.py
+      - run: python3 experiments/android-device/test_emulator.py
+        if: matrix.mode != 'ios'
       - uses: actions/setup-java@v5
         if: matrix.mode != 'ios'
         with:
@@ -67,7 +69,12 @@ jobs:
           tmp=$(mktemp -d)
           npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
           set --
-          if [[ "$MODE" != both ]]; then set -- --only "$MODE"; fi
+          if [[ "$MODE" == both ]]; then
+            # Two cold boots contend for the virtual Intel Mac's CPU.
+            export WHIT_ANDROID_BOOT_SECONDS=600
+          else
+            set -- --only "$MODE"
+          fi
           python3 experiments/stories.py "$@" > "$tmp/url" &
           viewer=$!
           cleanup() {
