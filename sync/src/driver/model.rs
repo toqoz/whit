@@ -4,6 +4,8 @@ use super::*;
 use Action::*;
 use std::collections::BTreeSet;
 
+mod scenarios;
+
 const SECOND: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

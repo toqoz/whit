@@ -59,7 +59,7 @@ clock and a separate history of requests. Run the focused checks with
 
 ```sh
 cargo test --locked -p whit-machine
-cargo test --locked -p whit-sync --lib driver::model::check_driver -- --exact
+cargo test --locked -p whit-sync --lib driver::model -- --nocapture
 ```
 
 The [Driver model](sync/src/driver/model.rs) covers one account, manual
@@ -68,6 +68,26 @@ succeed, defer or fail transiently. It assumes time advances, available
 jobs can start and running jobs complete. It checks the returned job
 and wake time, including polls that start nothing. The existing worker,
 SQLite and randomized tests cover behavior outside this model.
+
+Four [additional models](sync/src/driver/model/scenarios.rs) each explore
+one account with manual refresh and new writes, including requests during
+a job. Each records obligations from inputs and checks the next poll against
+them. A one-second tick advances time. Backoff starts at one tick and caps
+at two. The printed counts include self-loops. Exceeding a state budget
+fails the test.
+
+| Model | Bounds and obligations |
+| --- | --- |
+| Push | One delivery deadline, a push retry and a pull retry. Fresh work can start early. A stalled scan must back off unless another request or deadline permits a job. |
+| Outage | One hold and a current or stale connection. An explicit refresh bypasses the hold once. Reconnecting clears it and an old failure cannot restore it. |
+| Authorization | Current or replaced credentials. A current refusal blocks work until authorization, even when refresh is pending. An old refusal cannot block new credentials. |
+| Completion identity | One previous token and one delivery deadline. Replay the original completion and a late refusal on copies of each state. Both must leave the entire Driver unchanged. Interrupted work must be eligible again. |
+
+Progress assumes that time advances while a deadline is pending, eligible
+jobs start and running jobs finish. No outcome is guaranteed. Authorization
+can stay blocked forever. Once credentials arrive, demand must be served
+or encounter a new refusal. Only the original refresh model is compared
+with TLC.
 
 Two additional checks are available when changing the scheduling rules.
 
