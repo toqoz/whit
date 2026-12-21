@@ -82,7 +82,13 @@ jobs:
           else
             set -- --only "$MODE"
           fi
-          python3 experiments/stories.py doctor --smoke "$@"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            # The Simulator display can stop updating on an idle Mac. Keep
+            # it awake for this check, as in the presentation/session probes.
+            caffeinate -du python3 experiments/stories.py doctor --smoke "$@"
+          else
+            python3 experiments/stories.py doctor --smoke "$@"
+          fi
       - name: Verify macOS launcher and shutdown behavior
         if: always() && matrix.mode == 'ios'
         run: python3 -m unittest discover -s experiments -p 'test_stories*.py' -v
