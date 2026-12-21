@@ -34,6 +34,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.launch
 import java.io.File
@@ -57,11 +58,16 @@ internal class StorySession : ViewModel() {
     val endpoint = "whit_" + UUID.randomUUID()
     private val server = LocalServerSocket(endpoint)
     private val inbox = Channel<String>(16)
+    val commands: ReceiveChannel<String> get() = inbox
     private val connected = CompletableDeferred<LocalSocket?>()
     @Volatile private var connection: LocalSocket? = null
     @Volatile private var closed = false
     private var started = false
     var testRecreated = false
+    var testRecreatedDuringDrag = false
+    data class Contact(val x: Float, val y: Float, val id: Int)
+    var contact: Contact? = null
+    var padState = PositionPadState()
     val generation = mutableIntStateOf(0)
 
     fun start(token: String, log: File) {
@@ -96,10 +102,6 @@ internal class StorySession : ViewModel() {
 
     suspend fun socket() = connected.await()
 
-    suspend fun listen(handle: (String) -> Unit) {
-        for (line in inbox) handle(line)
-    }
-
     override fun onCleared() {
         closed = true
         inbox.cancel()
@@ -130,6 +132,7 @@ class StoryActivity : ComponentActivity() {
     @Volatile private var closed = false
     private var serial = 0
     private var down: Long? = null
+    private var restoring = false
     private var dispatched = 0.0
     private var copying = false
     private var pending = false
@@ -183,9 +186,14 @@ class StoryActivity : ComponentActivity() {
                     }
                 } else Modifier
                 key(generation.intValue) {
-                    PositionPad(capture) { phase, x, y ->
-                        trace.println("$serial,$phase,$x,$y,${ms()},${generation.intValue}")
-                        trace.flush()
+                    PositionPad(capture, session.padState) { phase, x, y ->
+                        if (restoring) {
+                            // This down belongs to a new view, not a new browser press.
+                            Log.i("WhitStory", "Restored contact $serial")
+                        } else {
+                            trace.println("$serial,$phase,$x,$y,${ms()},${generation.intValue}")
+                            trace.flush()
+                        }
                     }
                 }
             }
@@ -213,6 +221,7 @@ class StoryActivity : ComponentActivity() {
             if (down == null) {
                 serial = 0
                 dispatched = 0.0
+                session.padState = PositionPadState()
                 generation.intValue++
                 scheduleRecovery()
             }
@@ -257,9 +266,29 @@ class StoryActivity : ComponentActivity() {
                     return@launch
                 }
                 client = socket
+                // The replacement view needs its own ACTION_DOWN before it can
+                // receive any queued moves or the release of an existing drag.
+                session.contact?.let {
+                    restoring = true
+                    try {
+                        deliver(0, it.x, it.y, it.id)
+                    } finally {
+                        restoring = false
+                    }
+                }
                 if (useLayer) requestCrop() else pad.invalidate()
                 scheduleRecovery()
-                session.listen(::command)
+                for (line in session.commands) {
+                    command(line)
+                    // Use the first remount after the timed run to exercise a
+                    // view replacement with the browser pointer still down.
+                    if (generation.intValue == 1 && down != null && session.testRecreated &&
+                        !session.testRecreatedDuringDrag) {
+                        session.testRecreatedDuringDrag = true
+                        recreate()
+                        return@launch
+                    }
+                }
                 if (!closed) finish()
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
@@ -294,6 +323,7 @@ class StoryActivity : ComponentActivity() {
             event.recycle()
         }
         if (phase == 2) down = null
+        session.contact = if (down == null) null else StorySession.Contact(x, y, id)
         scheduleRecovery()
     }
 

@@ -24,13 +24,18 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 
+class PositionPadState {
+    val point = mutableStateOf(Offset(.5f, .5f))
+    val marker = mutableStateOf(Color(0xFF659FFF))
+}
+
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun PositionPad(modifier: Modifier, onContact: (phase: Char, x: Float, y: Float) -> Unit) {
+fun PositionPad(modifier: Modifier, state: PositionPadState, onContact: (phase: Char, x: Float, y: Float) -> Unit) {
     var bounds by remember { mutableStateOf(IntSize.Zero) }
     var active by remember { mutableIntStateOf(-1) }
-    var point by remember { mutableStateOf(Offset(.5f, .5f)) }
-    var marker by remember { mutableStateOf(Color(0xFF659FFF)) }
+    var point by state.point
+    var marker by state.marker
     val text = remember {
         Paint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = Typeface.MONOSPACE

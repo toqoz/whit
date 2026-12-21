@@ -6,14 +6,24 @@ import {readFileSync, writeFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {setTimeout as sleep} from 'node:timers/promises';
 
-const [tmp, out] = process.argv.slice(2);
+const [tmp, out, endpoint] = process.argv.slice(2);
 const require = createRequire(tmp+'/package.json');
 const {chromium} = require('playwright-core');
 const {PNG} = require('pngjs');
 const adb = (...args) => execFileSync('adb', ['-s', process.env.WHIT_SERIAL, ...args],
   {maxBuffer:16*1024*1024, timeout:15000});
 const pid = () => adb('shell','pidof','dev.whit.stories').toString().trim();
-const [left, top, width, height] = readFileSync(out+'/bounds','utf8').trim().split(/\s+/).map(Number);
+// A configuration change can shift the component while keeping its socket.
+function bounds() {
+  const file = adb('exec-out','run-as','dev.whit.stories','cat','files/bounds').toString().trim();
+  const [left,top,width,height,owner] = file.split(/\s+/);
+  assert.equal(owner,endpoint);
+  assert.deepEqual([width,height],['960','576']);
+  const values = [left,top,width,height].map(Number);
+  assert(values.every(Number.isInteger));
+  writeFileSync(out+'/bounds',values.join(' ')+'\n');
+  return values;
+}
 const result = {pid:pid(), remountMs:[]};
 const browser = await chromium.launch({channel:'chrome',headless:true});
 const page = await browser.newPage({viewport:{width:1280,height:840}});
@@ -40,6 +50,7 @@ try {
   // Reconnect to the held last frame after browser-test.mjs.
   await marker(816,432,0xff925c);
   // No browser input. Drive this one gesture through Android's input service.
+  const [left,top] = bounds();
   adb('shell','input','swipe',left+100,top+100,left+336,top+360,500);
   await marker(336,360,0xff925c);
   const native = adb('exec-out','run-as','dev.whit.stories','cat','files/contacts.csv').toString();
@@ -59,9 +70,15 @@ try {
     await marker(240,360,0x45f0af);
     await page.mouse.move(rect.x+220,rect.y+60);
     await marker(660,180,0x45f0af);
+    if (i===0) {
+      const log = adb('logcat','-d','--pid='+result.pid,'-s','WhitStory:I').toString();
+      assert.match(log,/Restored contact 1\b/);
+      console.log('Verified move after Activity recreation during press');
+    }
     if (i===9) {
       await sleep(350);
       // The full screen stays in test memory. Compare only the component.
+      const [left,top,width,height] = bounds();
       const screen = PNG.sync.read(adb('exec-out','screencap','-p'));
       const canvas = PNG.sync.read(Buffer.from(await page.locator('#screen').evaluate(
         c=>c.toDataURL().split(',')[1]),'base64'));

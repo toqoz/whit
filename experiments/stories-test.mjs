@@ -17,6 +17,13 @@ const page = await browser.newPage({viewport:{width:1280,height:840},hasTouch:tr
 const card = name => page.locator('section[data-platform="'+name+'"]');
 const canvas = name => card(name).locator('canvas');
 const blue = 0x659fff, mint = 0x45f0af, orange = 0xff925c;
+await page.addInitScript(() => {
+  for (const type of ['whit-input','whit-frame']) {
+    window.addEventListener(type, ({target,detail}) => {
+      target[type] = detail;
+    }, true);
+  }
+});
 
 async function marker(name, x, y, rgb) {
   await page.waitForFunction(([name,x,y,rgb]) => {
@@ -24,7 +31,12 @@ async function marker(name, x, y, rgb) {
     if (c.width !== 960 || c.height !== 576) return false;
     const [r,g,b] = c.getContext('2d').getImageData(x*960,y*576,1,1).data;
     return Math.max(Math.abs(r-(rgb>>16)),Math.abs(g-((rgb>>8)&255)),Math.abs(b-(rgb&255))) < 6;
-  }, [name,x,y,rgb], {timeout:12000}).catch(() => {
+  }, [name,x,y,rgb], {timeout:12000}).catch(async () => {
+    console.error(name, await canvas(name).evaluate(c => ({
+      state: c.closest('section').dataset.state, box:c.getBoundingClientRect().toJSON(),
+      input:c['whit-input'], frame:c['whit-frame'],
+    })));
+    await page.screenshot({path:resolve(out,'failed.png'),fullPage:true});
     throw Error(name+' did not render '+rgb.toString(16)+' at '+x+', '+y);
   });
 }
@@ -109,7 +121,9 @@ try {
   const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
   assert.ok(a.y+a.height <= b.y, 'Expected stacked previews');
   assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
-  for (const name of live) await isolated(name, () => drag(name));
+  for (let i=0; i<3; i++) {
+    for (const name of live) await isolated(name, () => drag(name));
+  }
   await page.screenshot({path:resolve(out,'narrow.png'),fullPage:true});
   console.log(mode, 'verified narrow layout and input');
 } finally {
