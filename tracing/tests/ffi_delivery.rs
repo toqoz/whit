@@ -6,6 +6,8 @@ use std::sync::{Arc, Mutex, mpsc::channel};
 use std::time::{Duration, Instant};
 use whit_tracing::native::{LogQueue, PanicDelivery, PanicOptions, PanicReporter};
 
+const BUDGET: Duration = Duration::from_millis(250);
+
 fn call(f: impl FnOnce() -> Result<i32, RustCallError> + UnwindSafe) -> (Code, i32, Vec<u8>) {
     let mut status = RustCallStatus::default();
     let value = runtime::rust_call(&mut status, f);
@@ -169,14 +171,58 @@ fn blocked_sink() {
     release.send(()).expect("worker watchdog expired");
     assert_eq!(result, (Code::UnexpectedError, 0, b"escaped".to_vec()));
     // Check a lower bound only. Busy hosts can overshoot a deadline.
-    let budget = Duration::from_millis(250);
-    assert!(elapsed >= budget, "{elapsed:?}");
+    assert!(elapsed >= BUDGET, "{elapsed:?}");
     // Caught panics must stay fast even if the delivery budget grows.
     let caught_limit = Duration::from_millis(20);
     assert!(
         fastest.iter().all(|&time| time < caught_limit),
         "{fastest:?}"
     );
+}
+
+fn stalled_queue() {
+    let (release, gate) = channel();
+    let (entered, started) = channel();
+    let slow = LogQueue::start(move |()| {
+        let _ = entered.send(());
+        gate.recv_timeout(Duration::from_secs(5)).is_ok()
+    })
+    .unwrap();
+    let (sent, received) = channel();
+    let fast = LogQueue::start(move |()| {
+        std::thread::sleep(Duration::from_millis(5));
+        sent.send(()).is_ok()
+    })
+    .unwrap();
+    let previous = panic::take_hook();
+    panic::set_hook(Box::new(move |_| {
+        let delivery = PanicDelivery::begin();
+        slow.try_send_tracked((), &delivery);
+        fast.try_send_tracked((), &delivery);
+    }));
+    let run = || {
+        let start = Instant::now();
+        let result = call(|| panic!("escaped"));
+        let elapsed = start.elapsed();
+        assert_eq!(result.0, Code::UnexpectedError);
+        received.try_recv().expect("the other sink was not awaited");
+        elapsed
+    };
+
+    let first = run();
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let next = (0..3).map(|_| run()).min().unwrap();
+    release.send(()).unwrap();
+    // The second record entered the slow sink, so the first is finished.
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let resumed = run();
+    panic::set_hook(previous);
+    drop(release);
+    assert!(
+        first >= BUDGET && resumed >= BUDGET,
+        "{first:?} {resumed:?}"
+    );
+    assert!(next < BUDGET, "{next:?}");
 }
 
 #[test]
@@ -194,4 +240,5 @@ fn synchronous_unwind_delivery() {
     reentrant_sink(true);
     reentrant_sink(false);
     blocked_sink();
+    stalled_queue();
 }

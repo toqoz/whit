@@ -1,9 +1,11 @@
 //! A native task owns a span handle, never a thread-local enter guard.
 use std::cell::Cell;
 use std::io::{self, Write};
-use std::sync::mpsc::{Sender, SyncSender, sync_channel};
+use std::sync::Arc;
+use std::sync::mpsc::{SyncSender, sync_channel};
 use tracing::{Instrument, Level, Span, instrument::Instrumented};
 use tracing_subscriber::filter::Targets;
+use whit_uniffi::boundary::{QueueGuard, Report, Ticket};
 
 mod panic;
 pub use panic::{PanicOptions, PanicReporter};
@@ -76,7 +78,7 @@ fn on_log_worker() -> bool {
 /// Start once per panic hook invocation when reporting to multiple queues.
 /// The synchronous Whit UniFFI adapter gives them one shared deadline.
 /// Outside such a call this is inert. Drop it before leaving the hook.
-pub struct PanicDelivery(Option<Sender<()>>);
+pub struct PanicDelivery(Option<Report>);
 
 impl PanicDelivery {
     pub fn begin() -> Self {
@@ -89,12 +91,17 @@ impl PanicDelivery {
 
 struct Entry<T> {
     record: T,
-    ticket: Option<Sender<()>>,
+    ticket: Option<Arc<Ticket>>,
+}
+
+struct Producer<T> {
+    tx: SyncSender<Entry<T>>,
+    guard: QueueGuard,
 }
 
 /// One bounded queue for ordinary events and direct reports from a panic
 /// hook. Only the log thread calls the sink. Returning false stops delivery.
-pub struct LogQueue<T>(SyncSender<Entry<T>>);
+pub struct LogQueue<T>(Arc<Producer<T>>);
 
 impl<T> Clone for LogQueue<T> {
     fn clone(&self) -> Self {
@@ -103,6 +110,13 @@ impl<T> Clone for LogQueue<T> {
 }
 
 impl<T: Send + 'static> LogQueue<T> {
+    fn new(tx: SyncSender<Entry<T>>) -> Self {
+        Self(Arc::new(Producer {
+            tx,
+            guard: QueueGuard::default(),
+        }))
+    }
+
     pub fn start(mut sink: impl FnMut(T) -> bool + Send + 'static) -> io::Result<Self> {
         let (tx, rx) = sync_channel::<Entry<T>>(256);
         std::thread::Builder::new()
@@ -117,7 +131,7 @@ impl<T: Send + 'static> LogQueue<T> {
                     }
                 }
             })?;
-        Ok(Self(tx))
+        Ok(Self::new(tx))
     }
 
     /// Turn a queue handle into a writer for formatted traces. The
@@ -158,9 +172,9 @@ impl<T: Send + 'static> LogQueue<T> {
         let _ = SENDING.try_with(|busy| {
             if !busy.replace(true) {
                 let _reset = Reset(busy);
-                let _ = self.0.try_send(Entry {
+                let _ = self.0.tx.try_send(Entry {
                     record,
-                    ticket: delivery.0.clone(),
+                    ticket: delivery.0.as_ref().and_then(|r| self.0.guard.track(r)),
                 });
             }
         });
@@ -304,9 +318,9 @@ mod tests {
         }
 
         let (tx, rx) = sync_channel(2);
-        let nested = LogQueue(tx);
+        let nested = LogQueue::new(tx);
         let (full, _never_read) = sync_channel(0);
-        LogQueue(full).try_send(Reenter(nested.clone()));
+        LogQueue::new(full).try_send(Reenter(nested.clone()));
         nested.try_send(2);
         assert_eq!(
             rx.try_iter().map(|entry| entry.record).collect::<Vec<_>>(),
@@ -318,12 +332,13 @@ mod tests {
     fn refused_records_release_their_ticket() {
         use std::sync::mpsc::{TryRecvError, channel};
         let (tx, rx) = sync_channel(0);
-        let queue = LogQueue(tx);
+        let queue = LogQueue::new(tx);
         let mut rx = Some(rx);
         for _ in 0..2 {
             let (ticket, done) = channel();
             queue.try_send_tracked((), &PanicDelivery(Some(ticket)));
-            assert_eq!(done.try_recv(), Err(TryRecvError::Disconnected));
+            assert!(done.try_recv().unwrap().upgrade().is_none());
+            assert!(matches!(done.try_recv(), Err(TryRecvError::Disconnected)));
             // The next attempt runs with a disconnected queue.
             drop(rx.take());
         }
