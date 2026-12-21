@@ -1100,6 +1100,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-uniffi-redacted"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
+]
+
+[[package]]
 name = "winapi-util"
 version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"

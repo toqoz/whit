@@ -183,28 +183,62 @@ format the payload or call a foreign sink inside the hook. A queue holds
 A sink returning false ends the log thread. There is no flush guarantee on
 process termination.
 
-### Keep the same diagnostics in development
+## Local panic details
 
-`event_names_with_traces` adds the detailed Whit formatter. It excludes
-selected events before visiting their fields. The application can route
-both kinds of output through a single bounded queue and use different
-platform logging policies for each kind.
+The application can forward panics to Logcat or OSLog through a
+`WhitLogSink`. Install the hook once at startup. Installing tracing alone
+leaves the process hook untouched. The reporter has no network transport.
 
 ```rust
-enum Record {
-    Diagnostic(&'static str),
-    Trace(String),
+use whit_tracing::native::{PanicOptions, PanicReporter};
+
+fn install_panic_hook(sink: Box<dyn WhitLogSink>) -> std::io::Result<()> {
+    let reporter = PanicReporter::start(PanicOptions::default(), move |line| {
+        sink.write_line(line).is_ok()
+    })?;
+    std::panic::set_hook(Box::new(move |info| reporter.report(info)));
+    Ok(())
 }
-let queue = LogQueue::start(move |record| match record {
-    Record::Diagnostic(name) => write_diagnostic(name),
-    Record::Trace(line) => write_private_trace(line),
-})?;
-let events = queue.clone();
-let report = move |name| events.try_send(Record::Diagnostic(name));
+```
+
+If the app already owns a hook, call `reporter.report(info)` inside it.
+In both debug and release builds, the reporter includes the file basename,
+line, column, string message and Rust backtrace by default. It captures
+the stack even with `RUST_BACKTRACE=0` and `RUST_LIB_BACKTRACE=0`.
+To skip stack capture while keeping the location and message, use
+`PanicOptions { backtrace: false, ..PanicOptions::default() }`.
+To retain just the location, use
+`PanicOptions { location: true, message: false, backtrace: false }`.
+Disable all three to skip the worker entirely.
+
+Keep messages and stacks on a developer sink. String payloads can include
+application data and symbols can include paths even with location disabled.
+The hook copies up to 768 message bytes and captures the stack before
+unwinding. A separate bounded worker resolves symbols and emits a
+`rust.panic` line followed by up to 128 `rust.backtrace` lines. Symbol
+quality depends on the platform and build. A full queue or immediate
+process exit can lose reports.
+
+A previous hook and UniFFI can each expose the original message independently.
+When opting out, check the previous hook before chaining it. To suppress
+unexpected messages in foreign exceptions too, see the
+[optional UniFFI adapter](../uniffi/redacted).
+
+## Keep the same diagnostics in development
+
+`event_names_with_traces` adds the detailed Whit formatter. It excludes
+selected events before visiting their fields. Give the formatter its own
+queue so trace traffic cannot fill the diagnostic queue.
+
+```rust
+let events = LogQueue::start(write_diagnostic)?;
+let report = move |name| events.try_send(name);
 if debug {
-    let writer = queue.clone().into_writer(Record::Trace);
+    let traces = LogQueue::start(write_private_trace)?;
     tracing::subscriber::set_global_default(
-        whit_tracing::event_names_with_traces(EVENTS, report, writer),
+        whit_tracing::event_names_with_traces(
+            EVENTS, report, traces.into_writer(std::convert::identity),
+        ),
     )?;
 } else {
     tracing::subscriber::set_global_default(
