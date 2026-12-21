@@ -46,6 +46,18 @@ class ToolsTest(unittest.TestCase):
         self.assertFalse(results['iPhone 17'])
 
     @patch('ios_tools.subprocess.check_output')
+    def test_cold_service_retries_only_failed_reads_once(self, probe):
+        timeout = subprocess.TimeoutExpired('xcrun', 60)
+        probe.side_effect = [timeout, '{"runtimes":[]}', '{"devicetypes":[]}', 'bad', 'bad']
+        with patch('ios_tools.print') as log:
+            self.assertEqual(ios_tools.targets({}, 'runtimes'), [])
+            self.assertEqual(ios_tools.targets({}, 'devicetypes'), [])
+            self.assertIsNone(ios_tools.targets({}, 'runtimes'))
+        self.assertEqual(probe.call_count, 5)
+        self.assertIn('60s waiting for xcrun simctl list runtimes', log.call_args_list[0].args[0])
+        self.assertTrue(all(c.args[0][:3] == ('xcrun', 'simctl', 'list') for c in probe.call_args_list))
+
+    @patch('ios_tools.subprocess.check_output')
     def test_cleanup_requires_evidence(self, probe):
         probe.side_effect = ['{"devices":{"iOS":[{"udid":"OWNED"}]}}', '{}', 'invalid JSON',
                              subprocess.TimeoutExpired('xcrun', 15)]

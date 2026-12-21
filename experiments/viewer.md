@@ -224,6 +224,9 @@ It leaves the regular viewer's iPhone untouched. A push with
 `[stories-startup]` in the commit message on the experiment branch selects
 the comparison in the Stories viewer workflow.
 
+If CoreSimulator does not return a valid runtime or device type list
+during preflight, Stories retries the failed read once. An empty list is
+valid and immediately reports the missing target.
 After an Xcode update, a CoreSimulator connection can drop even after
 the device reports that it booted. The launcher retries `simctl install`
 and `get_app_container` on exit 53 only, after one and two seconds, on

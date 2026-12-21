@@ -28,6 +28,9 @@ def output(env, *args, timeout=15):
     try:
         return subprocess.check_output(args, env=env, text=True, timeout=timeout,
                                        stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).strip()
+    except subprocess.TimeoutExpired:
+        print(f"Timed out after {timeout}s waiting for {' '.join(args)}", file=sys.stderr)
+        return ''
     except (OSError, subprocess.SubprocessError, UnicodeError):
         return ''
 
@@ -46,6 +49,16 @@ def valid_list(items, key):
         isinstance(item, dict) and isinstance(item.get(key), str) and item[key] for item in items)
 
 
+def targets(env, key):
+    # A cold CoreSimulator service can outlive the first simctl request.
+    # A valid empty list is conclusive, even when the required target is missing.
+    items = listing(env, key)
+    if not valid_list(items, 'identifier'):
+        print(f'Retrying simctl list {key}', file=sys.stderr)
+        items = listing(env, key)
+    return items if valid_list(items, 'identifier') else None
+
+
 def check(env, report):
     xcode = output(env, 'xcodebuild', '-version').partition('\n')[0]
     report(bool(xcode), xcode or 'Xcode',
@@ -58,9 +71,9 @@ def check(env, report):
     for sdk in ('macosx', 'iphonesimulator'):
         version = output(env, 'xcrun', '--sdk', sdk, '--show-sdk-version')
         report(bool(version), f'{sdk} SDK {version}'.rstrip(), 'Install the SDK in Xcode Settings → Components')
-    runtimes = listing(env, 'runtimes')
-    types = listing(env, 'devicetypes')
-    available = valid_list(runtimes, 'identifier') and valid_list(types, 'identifier')
+    runtimes = targets(env, 'runtimes')
+    types = targets(env, 'devicetypes') if runtimes is not None else None
+    available = types is not None
     report(available, 'CoreSimulator', 'Check xcrun simctl list and finish Xcode first launch')
     if available:
         selected = runtime(runtimes)
