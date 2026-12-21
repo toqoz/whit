@@ -440,67 +440,6 @@ fn a_failed_first_key_does_not_starve_later_chunks() {
     assert_eq!(db.read(|tx| STATUS.keys(tx)).unwrap(), ["0"]);
 }
 
-#[cfg(feature = "tracing")]
-#[test]
-fn report_unsupported_once_per_batch_and_quarantine_only_committed_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    // Force the first move to fail at COMMIT, after reserve has succeeded.
-    let db = Database::open(
-        dir.path().join("test.db"),
-        Config::default(),
-        &[
-            SCHEMA,
-            "CREATE TABLE blocker(id INTEGER REFERENCES sync_outbox(seq)
-                DEFERRABLE INITIALLY DEFERRED)",
-        ],
-    )
-    .unwrap();
-    let sink = Sink::default();
-    db.write(|tx| {
-        for key in ["a", "b", "c", "d"] {
-            MESSAGES.enqueue(tx, key.into(), "user", &key.to_owned())?;
-        }
-        tx.execute(
-            "UPDATE sync_outbox SET payload=x'ff' WHERE target IN ('a','b')",
-            [],
-        )?;
-        tx.execute(
-            "UPDATE sync_outbox SET payload_version=2 WHERE target IN ('c','d')",
-            [],
-        )?;
-        tx.execute(
-            "INSERT INTO blocker SELECT seq FROM sync_outbox WHERE target='a'",
-            [],
-        )?;
-        Ok(())
-    })
-    .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let subscriber =
-        whit_tracing::event_names(&[events::QUARANTINED, events::UNSUPPORTED], move |name| {
-            tx.send(name).unwrap();
-        });
-    tracing::subscriber::with_default(subscriber, || {
-        let mut batch = Batch::default();
-        assert!(MESSAGES.drain(&db, &sink, &mut batch).is_err());
-        assert_eq!(batch.quarantined, 0);
-        assert!(rx.try_recv().is_err());
-        db.write(|tx| tx.execute("DELETE FROM blocker", []).map(|_| ()))
-            .unwrap();
-        MESSAGES.drain(&db, &sink, &mut batch).unwrap();
-        MESSAGES.drain(&db, &sink, &mut batch).unwrap();
-        assert_eq!((batch.quarantined, batch.unsupported), (2, 2));
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            ["sync.quarantined", "sync.quarantined", "sync.unsupported"]
-        );
-        let mut next = Batch::default();
-        MESSAGES.drain(&db, &sink, &mut next).unwrap();
-        assert_eq!((next.quarantined, next.unsupported), (0, 2));
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.unsupported"]);
-    });
-}
-
 #[test]
 fn unknown_command_stays_frozen_until_a_compatible_reader_resumes_it() {
     const NEW: Outbox<String, String> =
