@@ -53,11 +53,23 @@ def acquire(pool, trial, runtime):
     # this handoff so the outer benchmark can always clean up the new UDID.
     path = pool/(trial+'.json')
     with path.open('x') as record:
+        lost = None
         try:
             udid = str(uuid.UUID(sim(*command))).upper()
-        except Exception:
-            path.unlink()
-            raise
+        except (OSError, subprocess.SubprocessError, ValueError) as error:
+            # CoreSimulator can lose a reply after creating the device.
+            # Use the random name generated here only to recover a unique
+            # identity for teardown. Never boot it or repeat the command.
+            print(f'Checking for an incomplete {command[0]} of {name}', file=sys.stderr)
+            devices = listing(os.environ, 'devices')
+            entries = devices.get(runtime, []) if isinstance(devices, dict) else []
+            matches = [d for d in entries if d.get('name') == name and
+                       d.get('deviceTypeIdentifier') == DEVICE]
+            if len(matches) != 1:
+                path.unlink()
+                raise
+            udid = str(uuid.UUID(matches[0]['udid'])).upper()
+            lost = error
         try:
             json.dump(dict(name=name, udid=udid, runtime=runtime), record)
             record.flush()
@@ -65,6 +77,8 @@ def acquire(pool, trial, runtime):
             sim('delete', udid)
             path.unlink()
             raise
+        if lost:
+            raise lost
     return udid
 
 

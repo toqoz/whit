@@ -1,6 +1,7 @@
 """Ownership and shutdown gates for iOS startup comparisons."""
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -40,6 +41,28 @@ class PoolTest(unittest.TestCase):
         listing.side_effect = [{self.runtime: [self.item]}, {self.runtime: []}]
         ios_pool.delete(self.seed)
         sim.assert_called_with('delete', self.udid)
+
+    @patch('ios_pool.sim')
+    @patch('ios_pool.listing')
+    def test_lost_clone_reply_is_recovered_only_for_deletion(self, listing, sim):
+        clone = str(uuid.uuid4()).upper()
+        entries = [self.item]
+        listing.return_value = {self.runtime: entries}
+
+        def command(*args):
+            if args[0] == 'clone':
+                entries.append(dict(name=args[2], udid=clone, state='Shutdown',
+                                    deviceTypeIdentifier=ios_pool.DEVICE))
+                raise subprocess.CalledProcessError(53, args)
+            self.assertEqual(args, ('delete', clone))
+            entries.pop()
+
+        sim.side_effect = command
+        with self.assertRaises(subprocess.CalledProcessError):
+            ios_pool.acquire(self.pool, 'clone', self.runtime)
+        ios_pool.delete(self.pool/'clone.json')
+        self.assertEqual(entries, [self.item])
+        self.assertEqual(sim.call_count, 2)
 
     @patch('ios_pool.sim')
     @patch('ios_pool.listing')

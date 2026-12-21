@@ -186,10 +186,13 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
     try:
         url = env['WHIT_VIEWER_ORIGIN'] + server.prefix
         if smoke:
-            print('[smoke] Preparing Playwright in a temporary directory', flush=True)
-            if not step('npm', ['npm', 'install', '--prefix', work, '--no-save', '--no-audit',
-                                '--no-fund', '--ignore-scripts', 'playwright-core@1.57.0'], 120):
-                return status
+            # Install the driver once for all trials of a single comparison.
+            driver = Path(env['WHIT_STORIES_POOL']) if timings is not None else work
+            if not (driver/'node_modules/playwright-core/package.json').is_file():
+                print('[smoke] Preparing Playwright in a temporary directory', flush=True)
+                if not step('npm', ['npm', 'install', '--prefix', driver, '--no-save', '--no-audit',
+                                    '--no-fund', '--ignore-scripts', 'playwright-core@1.57.0'], 120):
+                    return status
             env['WHIT_STORIES_SMOKE'] = '1'
         else:
             print(url, flush=True)
@@ -221,7 +224,7 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
             with tempfile.TemporaryFile() as address:
                 address.write(url.encode())
                 address.seek(0)
-                args = ['node', HERE / 'stories-test.mjs', work, screens, '-', mode]
+                args = ['node', HERE / 'stories-test.mjs', driver, screens, '-', mode]
                 if step('browser', args, 1080, address) and all(server.sessions[p] for p in platforms):
                     status = 0
         elif not all(value is False for value in server.sessions.values()):

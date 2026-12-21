@@ -48,6 +48,46 @@ cleanup confirmation. If only one platform passes preflight, the viewer
 or smoke test can still run that side. Use `--only` when you want a result
 for just one platform.
 
+### Compare startup times
+
+Run each platform separately on the same host. The command runs several
+complete browser checks and stops each device between trials. Omit
+`--only` to run the two series in sequence.
+
+```sh
+python3 experiments/stories.py doctor --smoke --benchmark --only ios
+python3 experiments/stories.py doctor --smoke --benchmark --only android
+```
+
+- **iOS** creates a new iPhone (`seed`), boots the same stopped iPhone
+  twice (`warm`), then boots one disposable `simctl clone` (`clone`).
+  The fixture is uninstalled before shutdown and installed on each boot.
+- **Android** compares a fresh AVD after Gradle (`cold`) with a fresh AVD
+  booted alongside Gradle (`parallel`). A third boot (`seed`) saves a
+  named snapshot before installation. Two `warm` trials load it alongside
+  Gradle. Two more (`prepared`) install the same APK saved during `seed`
+  with no Gradle invocation. These measure the case where the build output
+  is already known to be current. A different kernel boot ID or an already
+  installed fixture fails the check. To exclude first-build downloads, run
+  `experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug --no-daemon`
+  once before comparing, as in CI.
+
+Each `[startup]` JSON line reports seconds from the native launch script.
+This includes native builds, installation and browser interaction. The
+doctor checks, Playwright setup and shared Rust build precede this clock.
+`ready` marks bridge discovery, `frame` the centered blue marker, and
+**`press` the first off-center mint marker after pressing in Chrome**.
+Compare `press` within each platform on successful runs. The seed on Android
+also pays for writing the snapshot. `boot` covers device selection or
+creation through bootstatus on iOS, and emulator launch through screen
+configuration on Android. `built` marks Gradle completion in the same timeline.
+
+The benchmark removes the private devices and snapshot at the end, including
+on a handled interrupt. It never reuses an existing developer device.
+Regular viewer and smoke runs still use disposable devices. A push with
+`[stories-startup]` in the commit message on the experiment branch selects
+the comparison in the Stories viewer workflow.
+
 ## Start
 
 For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator

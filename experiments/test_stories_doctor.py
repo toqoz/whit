@@ -136,7 +136,7 @@ signal.pause()
                 self.env['NO_PRESS'] = '1'
             p = self.cli('doctor', '--only', 'android', '--smoke', '--benchmark')
             self.assertEqual(p.returncode, int(skip), p.stdout)
-            self.assertEqual(p.stdout.count('"press":'), 0 if skip else 5)
+            self.assertEqual(p.stdout.count('"press":'), 0 if skip else 7)
             pools = (self.root/'pool').read_text().splitlines()
             self.assertEqual(len(set(pools)), 2 if skip else 1)
             self.assertFalse(any(Path(path).exists() for path in pools))

@@ -11,7 +11,10 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 # In overlap trials the AVD owner starts the build and waits before install.
 set -- ./gradlew :app:assembleDebug --no-daemon
-if [[ ${WHIT_STORIES_SMOKE:-} != 1 || ! ${WHIT_STORIES_TRIAL:-} =~ ^(parallel|seed|warm)$ ]]; then
+if [[ ${WHIT_STORIES_SMOKE:-} == 1 && ${WHIT_STORIES_TRIAL:-} == prepared ]]; then
+    # Restore the same clean snapshot and install the seed's exact APK.
+    set --
+elif [[ ${WHIT_STORIES_SMOKE:-} != 1 || ! ${WHIT_STORIES_TRIAL:-} =~ ^(parallel|seed|warm)$ ]]; then
     "$@"
     set --
 fi

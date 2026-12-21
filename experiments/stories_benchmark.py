@@ -9,7 +9,7 @@ import tempfile
 
 TRIALS = {
     'ios': ('seed', 'warm', 'warm', 'clone'),
-    'android': ('cold', 'parallel', 'seed', 'warm', 'warm'),
+    'android': ('cold', 'parallel', 'seed', 'warm', 'warm', 'prepared', 'prepared'),
 }
 
 
@@ -33,7 +33,8 @@ def compare(name, env, session):
                 print(f'[startup] Starting {label}', flush=True)
                 times = {}
                 status = session(None, [name], child, True, timings=times)
-                if not {'boot_start', 'boot_end', 'ready', 'frame', 'press'} <= times.keys():
+                if (not {'boot_start', 'boot_end', 'ready', 'frame', 'press'} <= times.keys()
+                        or (trial == 'prepared' and 'built' in times)):
                     print('[startup] Missing startup evidence', file=sys.stderr)
                     status = status or 1
                 else:

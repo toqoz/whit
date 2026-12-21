@@ -184,6 +184,8 @@ def main(out, command, assemble=None):
     serial = f'emulator-{port}'
     emulator = child = build = None
     trial = os.environ.get('WHIT_STORIES_TRIAL', 'cold')
+    if trial == 'prepared':
+        trial = 'warm'  # Only the APK source differs.
     workdir = tempfile.TemporaryDirectory(prefix='whit-avd-') if trial in ('cold', 'parallel') else None
     tmp = Path(workdir.name) if workdir else benchmark_dir(trial)
     result = None
@@ -261,7 +263,8 @@ def main(out, command, assemble=None):
             time.sleep(.2)
         status = 128+stopping if stopping else child.returncode
     finally:
-        build_gone = build is None or build.poll() is not None or stop_group(build)
+        # The wrapper may have exited while its workers still hold the pipe.
+        build_gone = stop_group(build)
         child_gone = stop_group(child)
         emulator_gone = stop_group(emulator)
         absent = False
@@ -275,6 +278,8 @@ def main(out, command, assemble=None):
             time.sleep(.25)
         cleanup = dict(serial=serial, child_gone=child_gone, emulator_gone=emulator_gone,
                        adb_gone=absent, emulator_pid=emulator.pid if emulator else None)
+        if build:
+            cleanup['build_gone'] = build_gone
         # Write evidence on failed child runs and interrupted boots too.
         if workdir:
             workdir.cleanup()

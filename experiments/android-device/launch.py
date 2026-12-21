@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shutil
 import signal
 import subprocess as sp
 import sys
@@ -159,7 +160,14 @@ if __name__ == '__main__':
 
     signal.signal(signal.SIGTERM, stop)
     tmp = Path(sys.argv[1]).resolve()
-    adb('install', '-t', 'app/build/outputs/apk/debug/app-debug.apk', timeout=120)
+    apk = Path('app/build/outputs/apk/debug/app-debug.apk')
+    trial = os.environ.get('WHIT_STORIES_TRIAL')
+    if trial in ('seed', 'prepared'):
+        saved = Path(os.environ['WHIT_STORIES_POOL'])/'fixture.apk'
+        if trial == 'seed':
+            shutil.copyfile(apk, saved)
+        apk = saved
+    adb('install', '-t', str(apk), timeout=120)
     if os.environ.get('WHIT_COMPARE') == '1' and os.environ.get('TEST_BROWSER') == '1':
         # Reuse the AVD and APK. Restart only the fixture between trials.
         for i, capture in enumerate(('pixel', 'layer', 'layer', 'pixel'), 1):
