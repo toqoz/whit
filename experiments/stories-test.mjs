@@ -31,16 +31,31 @@ await page.addInitScript(() => {
 async function marker(name, x, y, rgb) {
   await page.waitForFunction(([name,x,y,rgb]) => {
     const c = document.querySelector('section[data-platform="'+name+'"] canvas');
-    if (c.width !== 960 || c.height !== 576) return false;
-    const [r,g,b] = c.getContext('2d').getImageData(x*960,y*576,1,1).data;
-    return Math.max(Math.abs(r-(rgb>>16)),Math.abs(g-((rgb>>8)&255)),Math.abs(b-(rgb&255))) < 6;
-  }, [name,x,y,rgb], {timeout:12000}).catch(async () => {
-    console.error(name, await canvas(name).evaluate(c => ({
+    // The frame may already have arrived. Otherwise read the canvas right
+    // after putImageData, even if Chrome pauses animation frame callbacks.
+    function matches() {
+      if (c.width !== 960 || c.height !== 576) return false;
+      const [r,g,b] = c.getContext('2d').getImageData(x*960,y*576,1,1).data;
+      return Math.max(Math.abs(r-(rgb>>16)),Math.abs(g-((rgb>>8)&255)),Math.abs(b-(rgb&255))) < 6;
+    }
+    if (matches()) return true;
+    return new Promise(resolve => {
+      function check() {
+        if (!matches()) return;
+        c.removeEventListener('whit-frame',check);
+        resolve(true);
+      }
+      c.addEventListener('whit-frame',check);
+    });
+  }, [name,x,y,rgb], {timeout:12000}).catch(async cause => {
+    console.error(name, await canvas(name).evaluate((c,[x,y]) => ({
       state: c.closest('section').dataset.state, box:c.getBoundingClientRect().toJSON(),
       input:c['whit-input'], frame:c['whit-frame'],
-    })));
-    await page.screenshot({path:resolve(out,'failed.png'),fullPage:true});
-    throw Error(name+' did not render '+rgb.toString(16)+' at '+x+', '+y);
+      rgba:Array.from(c.getContext('2d').getImageData(x*960,y*576,1,1).data),
+    }), [x,y]).catch(error => error.message));
+    await page.screenshot({path:resolve(out,'failed.png'),fullPage:true,timeout:5000})
+      .catch(error => console.error('Failure screenshot:',error.message));
+    throw Error(name+' did not render '+rgb.toString(16)+' at '+x+', '+y,{cause});
   });
 }
 
