@@ -21,6 +21,14 @@ private final class ProbeMeter: @unchecked Sendable {
               UUID(uuidString: token) != nil else { return nil }
         let pid = getpid()
         let path = NSHomeDirectory() + "/tmp/\(token)-\(pid)"
+        // simctl can return just a PID when a short-lived process exits.
+        // Capture the Rust probe and Swift terminal diagnostic in the app.
+        if ProcessInfo.processInfo.environment["WHIT_CATALOG_CI_FATAL"] == "1" {
+            let log = open(path + ".stderr", O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            guard log >= 0 else { return nil }
+            defer { if log != STDERR_FILENO { close(log) } }
+            guard dup2(log, STDERR_FILENO) >= 0 else { return nil }
+        }
         let fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0o600)
         guard fd >= 0 else { return nil }
         defer { close(fd) }

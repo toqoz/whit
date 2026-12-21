@@ -279,6 +279,10 @@ std::panic::set_hook(Box::new(move |info| {
 
 After UniFFI catches the unwind, the adapter gives the latest report
 in that call a shared 250 ms budget for the sink callbacks to return.
+If a queue misses the deadline, later reports still enter that queue
+but the adapter skips waiting for it until all its timed-out records
+finish or are dropped. Other queues keep their usual shared deadline.
+
 The hook never waits for delivery. A full queue drops its record and
 a stopped worker releases pending tickets. A log worker never waits for
 its own queue. Avoid sinks that need the calling thread to make progress.
