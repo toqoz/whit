@@ -34,9 +34,12 @@ class DoctorTest(unittest.TestCase):
         path.chmod(0o755)
 
     def cli(self, *args):
-        return subprocess.run([sys.executable, stories.__file__, *args], env=self.env,
-                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                              timeout=15)
+        try:
+            return subprocess.run([sys.executable, stories.__file__, *args], env=self.env,
+                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  timeout=60)
+        except subprocess.TimeoutExpired as error:
+            self.fail(f'Launcher timed out. Last output: {error.output!r}')
 
     def test_only_is_offline_and_never_launches(self):
         result = self.cli('doctor', '--only', 'android')
@@ -78,12 +81,14 @@ if [ "$1" = --version ]; then echo v22.0.0; exit; fi
 exec "$WHIT_BRIDGE" "$TEST/browser.py" "$@"
 ''')
         (self.root/'browser.py').write_text('''
-import json, os, sys, time, urllib.request
+import http.client, json, os, sys, time, urllib.parse
 assert sys.argv[4:] == ['-', 'android']
-url = sys.stdin.read()
-assert url.startswith('http://127.0.0.1:')
+url = urllib.parse.urlsplit(sys.stdin.read())
+assert url.hostname == '127.0.0.1'
+conn = http.client.HTTPConnection(url.netloc, timeout=5)
 for _ in range(100):
-    with urllib.request.urlopen(url+'sessions', timeout=2) as r:
+    conn.request('GET', url.path+'sessions')
+    with conn.getresponse() as r:
         status = json.load(r)
     assert status['ios'] is False
     if status['android']:
@@ -91,13 +96,20 @@ for _ in range(100):
     time.sleep(.02)
 sys.exit(2)
 ''')
-        self.tool('bash', '''
-[ "$WHIT_STORIES_SMOKE" = 1 ] || exit 1
-/bin/mkdir -p "$2"
-trap 'echo "$CLEANUP" > "$2/cleanup.json"; exit 143' TERM
-echo http://127.0.0.1:5000/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/
-/bin/sleep 20 &
-wait
+        self.tool('bash', 'exec "$WHIT_BRIDGE" "$TEST/device.py" "$2"')
+        (self.root/'device.py').write_text('''
+import os, signal, sys
+from pathlib import Path
+assert os.environ['WHIT_STORIES_SMOKE'] == '1'
+out = Path(sys.argv[1])
+out.mkdir()
+def stop(*_):
+    (out/'cleanup.json').write_text(os.environ['CLEANUP'])
+    sys.exit(143)
+signal.signal(signal.SIGTERM, stop)
+signal.alarm(45)
+print('http://127.0.0.1:5000/'+'a'*32+'/', flush=True)
+signal.pause()
 ''')
         for driver, cleanup, expected in [(0, '{"ok":true}', 0), (1, '{"ok":true}', 1),
                                           (0, '{"ok":false}', 1), (0, 'garbage', 1)]:

@@ -10,7 +10,8 @@ const url = address === '-' ? readFileSync(0, 'utf8').trim() : address;
 const {chromium} = createRequire(resolve(tmp, 'package.json'))('playwright-core');
 const platforms = ['ios', 'android'];
 assert.ok(mode === 'both' || platforms.includes(mode));
-const live = mode === 'both' ? platforms : [mode];
+const requested = mode === 'both' ? platforms : [mode];
+const live = [];
 mkdirSync(out, {recursive:true});
 const executablePath = process.env.CHROMIUM_PATH;
 const browser = await chromium.launch(executablePath ? {executablePath} : {channel:'chrome'});
@@ -135,24 +136,33 @@ async function changingPeer() {
 
 try {
   await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
-  await page.waitForFunction(expected => {
+  await page.waitForFunction(() => {
     const cards = [...document.querySelectorAll('section[data-platform]')];
-    // A required stream that failed cannot recover without reloading.
-    return cards.some(c => expected.includes(c.dataset.platform) &&
-      ['Unavailable','Disconnected'].includes(c.dataset.state)) ||
-      (cards.length === 2 && cards.every(c => c.dataset.state !== 'Starting'));
-  }, live, {timeout:mode === 'both' ? 840000 : 600000}).finally(async () => {
+    // Finish checking the healthy side even if its peer failed during boot.
+    return cards.length === 2 && cards.every(c => c.dataset.state !== 'Starting');
+  }, null, {timeout:mode === 'both' ? 840000 : 600000}).finally(async () => {
     console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
       cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
     await page.screenshot({path:resolve(out,'startup.png'),fullPage:true});
   });
   for (const name of platforms) {
     const status = await card(name).locator('[data-field=status]').innerText();
-    assert.equal(status.trim(),live.includes(name) ? 'Live' : 'Unavailable',name+' is '+status);
-    if (live.includes(name)) {
+    if (!requested.includes(name)) {
+      assert.equal(status.trim(),'Unavailable',name+' is '+status);
+    } else if (status.trim() === 'Live') {
       await marker(name,.5,.5,blue);
+      live.push(name);
       console.log('['+name+'] OK  First frame');
     }
+  }
+  const missing = requested.filter(name => !live.includes(name));
+  if (missing.length) {
+    for (const name of live) {
+      await drag(name,320);
+      await reset(name);
+      console.log(name, 'verified drag, release and reset');
+    }
+    throw Error('No live preview for '+missing.join(', '));
   }
   for (const width of [320,480]) {
     if (width === 480) await page.click('#size');
