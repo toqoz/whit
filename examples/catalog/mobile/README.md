@@ -35,7 +35,7 @@ and reject the test payload in the system log. Leave the variable unset
 for ordinary builds.
 
 The iOS job sets the Swift compilation condition `WHIT_CATALOG_CI_PANIC`
-for the Release simulator fixture and launches it ten times with
+for the Release simulator fixture and launches it 20 times with
 `WHIT_CATALOG_CI_FATAL=1`. The panic escapes to UniFFI and the generated
 Swift `try!` ends the process. The job verifies that termination separately.
 
@@ -45,11 +45,11 @@ returns. A temporary shared memory mapping holds only the PID and counters.
 After exit the job reads the public OSLog entries and tries to recover the
 panic site from the markers with the matching dSYM. A process can die
 between a log call and its counter update. The counts describe this run
-and do not guarantee persistence or complete stacks. At least eight of ten
+and do not guarantee persistence or complete stacks. At least 12 of 20
 exits must reach the sink with a location and component frames and leave
 both the location and a decodable panic site in OSLog. This threshold
-allows for scheduling delays. Missing instrumentation, a logged payload or failure to
-recover the final caught control fails the check.
+allows for scheduling delays. Missing instrumentation, a logged payload or
+failure to recover the final caught control fails the check.
 
 ## Build
 

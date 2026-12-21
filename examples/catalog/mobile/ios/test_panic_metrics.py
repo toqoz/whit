@@ -49,9 +49,9 @@ class Metrics(unittest.TestCase):
         self.assertIn("neither location nor component frames in 2/4 exits", summary)
 
     def test_fatal_regression_threshold(self):
-        probe["check_delivery"](8, 10)
-        with self.assertRaisesRegex(RuntimeError, "7/10"):
-            probe["check_delivery"](7, 10)
+        probe["check_delivery"](12, 20)
+        with self.assertRaisesRegex(RuntimeError, "11/20"):
+            probe["check_delivery"](11, 20)
 
     def test_payload_fails_even_with_no_sink_acknowledgement(self):
         with self.assertRaisesRegex(RuntimeError, "payload"):

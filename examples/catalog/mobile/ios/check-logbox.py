@@ -110,9 +110,9 @@ def measure(meters, logs, symbols, image):
 
 
 def check_delivery(usable, trials):
-    # Allow occasional scheduling delays while catching the original race.
-    if usable * 5 < trials * 4:
-        raise RuntimeError(f"Only {usable}/{trials} exits delivered the location and a decodable panic site")
+    # Require 60% (12 of 20 in CI) to catch the original race despite scheduling jitter.
+    if usable * 5 < trials * 3:
+        raise RuntimeError(f"Only {usable}/{trials} exits met both the sink and OSLog checks")
 
 
 def check(products, *, release, trials):

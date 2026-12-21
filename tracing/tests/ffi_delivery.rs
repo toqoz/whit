@@ -52,9 +52,10 @@ fn delivered_before_return() -> bool {
     // The transparent runtime preserves the exception even though the
     // reporter was expressly configured to omit the message.
     assert_eq!(result, (Code::UnexpectedError, 0, b"test payload".to_vec()));
+    // Even the first panic must deliver both records before returning.
+    assert!(early.iter().any(|s| s == "fixed"));
+    assert!(early.iter().any(|s| s.starts_with("rust.panic file=")));
     let lines = [&early[..], &late[..]].concat();
-    assert!(lines.iter().any(|s| s == "fixed"));
-    assert!(lines.iter().any(|s| s.starts_with("rust.panic file=")));
     assert!(lines.iter().any(|s| s.starts_with("rust.backtrace 0:")));
     assert!(!lines.iter().any(|s| s.contains("test payload")));
     late.is_empty()
@@ -162,8 +163,16 @@ fn blocked_sink() {
 
 #[test]
 fn synchronous_unwind_delivery() {
-    // Cold debug symbol resolution can legitimately exceed the budget.
-    assert!((0..4).any(|_| delivered_before_return()));
+    let first = delivered_before_return();
+    if cfg!(debug_assertions) {
+        // Cold symbol resolution can delay the frames in a debug build.
+        assert!(first || (0..3).any(|_| delivered_before_return()));
+    } else {
+        assert!(
+            first,
+            "release frames arrived after the first call returned"
+        );
+    }
     reentrant_sink(true);
     reentrant_sink(false);
     blocked_sink();
