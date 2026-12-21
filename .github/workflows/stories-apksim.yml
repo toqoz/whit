@@ -1,0 +1,82 @@
+name: Stories apksim probe
+on:
+  push:
+    branches: [codex/stories-apksim]
+    paths: ['.github/workflows/stories-apksim.yml', 'experiments/**']
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build the unmodified Stories APK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+          experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stories-apksim
+          path: experiments/android-device/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+          if-no-files-found: error
+  probe:
+    needs: fixture
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: stories-apksim
+      - name: Install Android CLI and its apksim pack
+        env:
+          ANDROID_CLI_APKSIM: '1'
+        run: |
+          host=linux_x86_64
+          if [[ "$RUNNER_OS" == macOS ]]; then host=darwin_arm64; fi
+          curl -fsSL --retry 3 "https://dl.google.com/android/cli/latest/$host/android" -o "$RUNNER_TEMP/android"
+          chmod +x "$RUNNER_TEMP/android"
+          "$RUNNER_TEMP/android" --no-metrics --version
+          "$RUNNER_TEMP/android" --no-metrics apksim -- version
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Exercise StoryActivity in an isolated instance
+        env:
+          ANDROID_CLI_APKSIM: '1'
+        run: |
+          sim() { android --no-metrics apksim -- "$@"; }
+          instance="whit-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          root=$(sim path "$instance")
+          echo '{"name":"whit","width":1080,"height":1920,"densityDpi":480}' > phone.json
+          sim "$PWD/app-debug.apk" --profile "$PWD/phone.json" --instance "$instance" --headless \
+            --activity dev.whit.stories.StoryActivity --timeout 40 -- --es session "$(openssl rand -hex 16)" > app.log 2>&1 &
+          launch=$!
+          trap 'sim ctl "$instance" quit || true; wait "$launch" || true; tail -60 app.log' EXIT
+          for i in {1..80}; do
+            if ! kill -0 "$launch" 2>/dev/null; then wait "$launch"; exit 1; fi
+            if [[ -n $(find "$root" -name bounds -print -quit 2>/dev/null) ]]; then break; fi
+            sleep .1
+          done
+          find "$root" \( -name bounds -o -name contacts.csv -o -type s \) -print
+          sim input "$instance" state
+          sim input "$instance" down 300 816
+          sim input "$instance" move 780 1104
+          sim input "$instance" up 780 1104
+          sim screenshot "$instance" "$RUNNER_TEMP/after.png"
+          sim logcat "$instance" | grep -E 'WhitStory|AndroidRuntime|Exception|FATAL' | tail -25 || true
+          find "$root" \( -name bounds -o -name contacts.csv \) -exec cat {} \;
+          test -n "$(find "$root" -name bounds -print -quit)"
