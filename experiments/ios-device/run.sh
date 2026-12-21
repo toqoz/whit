@@ -15,6 +15,7 @@ backend=${BACKEND:-native}
 session=0
 viewer=0
 trial=
+fresh_session=0
 driver_pid=
 if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_ORIGIN:-}" ]]; then
     viewer=1
@@ -22,7 +23,7 @@ if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_OR
     unset WHIT_TEST_STALE
     if [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
         case "${WHIT_STORIES_TRIAL:-}" in
-            seed|warm|prepared|clone) trial=$WHIT_STORIES_TRIAL ;;
+            seed|warm|prepared|direct|clone) trial=$WHIT_STORIES_TRIAL ;;
         esac
     fi
 fi
@@ -89,10 +90,10 @@ cleanup() {
     fi
     stop_bridge
     if [[ -n "$pass" ]]; then collect_traces; fi
-    if [[ -n "$udid" && ( "$trial" == seed || "$trial" == warm || "$trial" == prepared ) ]]; then
-        # The next prepared trial owns this exact installation. The outer
+    if [[ -n "$udid" && -n "$trial" && "$trial" != clone ]]; then
+        # The next reuse trial owns this exact installation. The outer
         # benchmark deletes the device even on interruption.
-        if [[ "${WHIT_STORIES_KEEP_APP:-0}" == 1 && -n "${pass:-}" ]]; then
+        if [[ "${WHIT_STORIES_KEEP_APP:-0}" == 1 && "$fresh_session" == 1 ]]; then
             removed=keep
         else
             "${sim[@]}" uninstall "$udid" dev.whit.probe.pad || removed=0
@@ -232,20 +233,27 @@ subprocess.run(sys.argv[1:], check=True, timeout=420)
 BOOT
 if [[ -n "$trial" ]]; then echo "Boot complete"; fi
 echo "Booted iPhone $udid"
-if [[ "$trial" != prepared ]]; then
-    prepare_app install "$udid" "$app" >/dev/null
-    if [[ -n "$trial" ]]; then echo "Fixture installed"; fi
-fi
-data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data)
-docs="$data/Documents"
-if [[ "$data" != /* || ! -d "$docs" ]]; then
-    echo "No usable Documents directory for the installed Pad app" >&2
-    exit 1
-fi
-if [[ -n "$trial" ]]; then echo "Fixture container located"; fi
-if [[ "$trial" == prepared ]]; then
-    python3 ios_pool.py resume "$WHIT_STORIES_POOL" "$udid" "$docs"
+if [[ "$trial" == direct ]]; then
+    # Leave launch as the first simctl call after bootstatus. This tests
+    # whether the prior wait was specific to get_app_container.
+    docs=$(python3 ios_pool.py resume "$WHIT_STORIES_POOL" "$udid")
     echo "Fixture reused"
+else
+    if [[ "$trial" != prepared ]]; then
+        prepare_app install "$udid" "$app" >/dev/null
+        if [[ -n "$trial" ]]; then echo "Fixture installed"; fi
+    fi
+    data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data)
+    docs="$data/Documents"
+    if [[ "$data" != /* || ! -d "$docs" ]]; then
+        echo "No usable Documents directory for the installed Pad app" >&2
+        exit 1
+    fi
+    if [[ -n "$trial" ]]; then echo "Fixture container located"; fi
+    if [[ "$trial" == prepared ]]; then
+        docs=$(python3 ios_pool.py resume "$WHIT_STORIES_POOL" "$udid" "$docs")
+        echo "Fixture reused"
+    fi
 fi
 if [[ "$backend" != browser ]]; then
     "${sim[@]}" launch "$udid" dev.whit.probe.pad
@@ -305,6 +313,7 @@ elif [[ "$backend" == browser ]]; then
                     echo "Expected a fresh UIKit view in the launched process" >&2
                     return 1
                 fi
+                fresh_session=1
                 return 0
             fi
             sleep .1

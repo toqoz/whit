@@ -55,7 +55,7 @@ def acquire(pool, trial, runtime):
         udid, state = inspect(seed, runtime)
         if state != 'Shutdown':
             raise RuntimeError(f'Benchmark iPhone {udid} is not shut down')
-        if trial in ('warm', 'prepared'):
+        if trial in ('warm', 'prepared', 'direct'):
             return udid
         if trial != 'clone':
             raise RuntimeError('Unknown benchmark trial')
@@ -92,29 +92,39 @@ def acquire(pool, trial, runtime):
     return udid
 
 
-def resume(pool, udid, docs):
+def container_id(udid, docs):
+    if not docs.is_absolute() or not docs.is_dir() or docs.is_symlink() or docs.name != 'Documents':
+        raise RuntimeError('Missing retained Stories container')
+    info = docs.stat()
+    return dict(udid=udid, docs=str(docs.resolve()), device=info.st_dev, inode=info.st_ino)
+
+
+def resume(pool, udid, docs=None):
     # Use only the exact app container seen before the previous shutdown.
     # Never fall back to a new installation in a retained-app measurement.
     record = pool/'retained.json'
     previous = json.loads(record.read_text())
-    if (not docs.is_dir() or docs.is_symlink() or
-            previous != dict(udid=udid, docs=str(docs.resolve()))):
+    if docs is None:
+        docs = Path(previous['docs'])
+    if previous != container_id(udid, docs):
         raise RuntimeError('The retained Stories container changed')
     record.unlink()
-    # The app appends to guest.csv, and an old geometry file would make the
-    # bridge appear ready before the new UIKit process laid out its view.
-    for name in ('switch', 'session.txt', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
-        (docs/name).unlink(missing_ok=True)
+    return docs
 
 
 def stopped(pool, out, udid, removed, retained=None):
     device, state = inspect(pool/'seed.json')
     ok = device == udid and state == 'Shutdown' and (removed or retained is not None)
     if ok and retained is not None:
-        if removed or not retained.is_dir() or retained.is_symlink():
-            raise RuntimeError('Missing retained Stories container')
+        if removed:
+            raise RuntimeError('Cannot retain an uninstalled fixture')
+        identity = container_id(udid, retained)
+        # Clear only the just-stopped fixture's files. Never unlink files
+        # using a path read from the handoff record at the next boot.
+        for name in ('switch', 'session.txt', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
+            (retained/name).unlink(missing_ok=True)
         with (pool/'retained.json').open('x') as record:
-            json.dump(dict(udid=udid, docs=str(retained.resolve())), record)
+            json.dump(identity, record)
     (Path(out)/'cleanup.json').write_text(json.dumps(dict(
         udid=udid, state=state, uninstalled=removed, retained=retained is not None, ok=ok))+'\n')
     if not ok:
@@ -146,7 +156,7 @@ if __name__ == '__main__':
         finally:
             delete(pool/'seed.json')
     elif action == 'resume':
-        resume(pool, args[0], Path(args[1]))
+        print(resume(pool, args[0], Path(args[1]) if len(args) > 1 else None))
     elif action == 'stopped':
         stopped(pool, args[0], args[1], args[2] == '1', Path(args[3]) if args[2] == 'keep' else None)
     else:

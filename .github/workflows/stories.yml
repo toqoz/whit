@@ -34,7 +34,7 @@ jobs:
         # can request the joint test before dispatch is available on main.
         mode: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stories-both]')) && '["both"]' || '["android","ios"]') }}
     runs-on: ${{ matrix.mode == 'android' && 'ubuntu-latest' || matrix.mode == 'ios' && (contains(github.event.head_commit.message, '[stories-startup]') && 'xcode-27' || 'macos-26') || 'macos-26-intel' }}
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[stories-startup]') && 45 || 25 }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[stories-startup]') && (matrix.mode == 'ios' && 60 || 45) || 25 }}
     steps:
       - uses: actions/checkout@v4
         with:

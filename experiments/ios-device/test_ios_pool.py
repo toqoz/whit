@@ -52,15 +52,28 @@ class PoolTest(unittest.TestCase):
             (path/'guest.csv').write_text('old')
         (docs/'unrelated').touch()
         ios_pool.stopped(self.pool, self.pool, self.udid, False, docs)
+        self.assertFalse((docs/'guest.csv').exists())
         for udid, directory in ((self.udid, other), (str(uuid.uuid4()), docs)):
             with self.assertRaises(RuntimeError):
                 ios_pool.resume(self.pool, udid, directory)
-            self.assertTrue((directory/'guest.csv').exists())
-        ios_pool.resume(self.pool, self.udid, docs)
-        self.assertFalse((docs/'guest.csv').exists())
+        self.assertTrue((other/'guest.csv').exists())
+        self.assertEqual(ios_pool.resume(self.pool, self.udid, docs), docs)
         self.assertTrue((docs/'unrelated').exists())
         with self.assertRaises(FileNotFoundError):
             ios_pool.resume(self.pool, self.udid, docs)
+
+    @patch('ios_pool.listing')
+    def test_direct_boot_rejects_replaced_directory_at_same_path(self, listing):
+        listing.return_value = {self.runtime: [self.item]}
+        docs = self.pool/'Documents'
+        docs.mkdir()
+        ios_pool.stopped(self.pool, self.pool, self.udid, False, docs)
+        docs.rename(self.pool/'old')
+        docs.mkdir()
+        (docs/'session.txt').touch()
+        with self.assertRaises(RuntimeError):
+            ios_pool.resume(self.pool, self.udid)
+        self.assertTrue((docs/'session.txt').exists())
 
     @patch('ios_pool.listing')
     def test_retention_requires_verified_shutdown(self, listing):

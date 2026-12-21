@@ -102,17 +102,19 @@ esac
 
     def test_reuse_installed_fixture_across_shutdowns(self):
         trials = [('seed', False), ('warm', True), ('prepared', True),
-                  ('prepared', False), ('warm', False)]
+                  ('direct', True), ('direct', True), ('prepared', False), ('warm', False)]
         for i, (trial, keep) in enumerate(trials):
             with self.subTest(step=i, trial=trial):
                 result, calls, out = self.launch(trial=trial, keep=keep)
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 self.assertEqual(calls.count('create'), int(i == 0))
                 self.assertEqual(calls.count('bootstatus'), 1)
-                self.assertEqual(calls.count('install'), int(trial != 'prepared'))
-                self.assertEqual('Fixture reused' in result.stdout, trial == 'prepared')
-                self.assertEqual('Fixture installed' in result.stdout, trial != 'prepared')
-                self.assertIn('Fixture container located', result.stdout)
+                reuse = trial in ('prepared', 'direct')
+                self.assertEqual(calls.count('install'), int(not reuse))
+                self.assertEqual(calls.count('get_app_container'), int(trial != 'direct'))
+                self.assertEqual('Fixture reused' in result.stdout, reuse)
+                self.assertEqual('Fixture installed' in result.stdout, not reuse)
+                self.assertEqual('Fixture container located' in result.stdout, trial != 'direct')
                 self.assertIn('Fixture launched', result.stdout)
                 self.assertEqual(calls.count('launch'), 1)
                 self.assertEqual(calls.count('uninstall'), int(not keep))

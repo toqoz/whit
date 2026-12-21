@@ -9,8 +9,8 @@ import tempfile
 
 
 TRIALS = {
-    # Bracket both retained-app boots with a fresh install on the same phone.
-    'ios': ('seed', 'warm', 'prepared', 'prepared', 'warm', 'clone'),
+    # Reverse the order in the second half to balance later boots.
+    'ios': ('seed', 'warm', 'prepared', 'direct', 'direct', 'prepared', 'warm', 'clone'),
     'android': ('cold', 'parallel', 'seed', 'warm', 'warm', 'prepared', 'prepared'),
 }
 
@@ -20,9 +20,9 @@ def complete(name, trial, times):
         return False
     if name == 'android':
         return trial != 'prepared' or 'built' not in times
-    if not {'container', 'launched'} <= times.keys():
+    if 'launched' not in times or ('container' in times) != (trial != 'direct'):
         return False
-    expected = 'reused' if trial == 'prepared' else 'installed'
+    expected = 'reused' if trial in ('prepared', 'direct') else 'installed'
     return (times.keys() & {'reused', 'installed'}) == {expected}
 
 
@@ -39,11 +39,11 @@ def compare(name, env, session):
         previous = {s: signal.signal(s, interrupt) for s in signals}
         try:
             trials = TRIALS[name]
-            presses = {'warm': [], 'prepared': []}
+            presses = {'warm': [], 'prepared': [], 'direct': []}
             for i, trial in enumerate(trials, 1):
                 child = dict(env, WHIT_STORIES_POOL=str(pool), WHIT_STORIES_TRIAL=trial)
                 if name == 'ios':
-                    keep = i < len(trials) and trials[i] == 'prepared'
+                    keep = i < len(trials) and trials[i] in ('prepared', 'direct')
                     child['WHIT_STORIES_KEEP_APP'] = '1' if keep else '0'
                 label = f'{name}-{i}-{trial}'
                 if env.get('WHIT_STORIES_SCREENS'):
@@ -75,7 +75,9 @@ def compare(name, env, session):
                     signal.signal(s, handler)
     print(f'[startup] Removed temporary {name} benchmark directory', flush=True)
     if not status and name == 'ios':
-        install, reuse = mean(presses['warm']), mean(presses['prepared'])
+        install = mean(presses['warm'])
+        reuse = mean(presses['prepared'])
+        direct = mean(presses['direct'])
         print(f'[startup] iOS mean first press (2 runs each): reinstall {install:.2f}s, '
-              f'reuse {reuse:.2f}s, saved {install - reuse:.2f}s', flush=True)
+              f'reuse {reuse:.2f}s, direct {direct:.2f}s', flush=True)
     return status

@@ -68,15 +68,16 @@ python3 experiments/stories.py doctor --smoke --benchmark --only ios
 python3 experiments/stories.py doctor --smoke --benchmark --only android
 ```
 
-- **iOS** creates one iPhone (`seed`), then boots it four times from
-  shutdown in the order `warm`, `prepared`, `prepared`, `warm`. Both
-  `warm` controls install the app. Both `prepared` trials keep the first
-  control's installation. Every trial still builds and signs the fixture
-  to isolate the effect of skipping installation. The launcher verifies
-  the same device and data container, clears the previous probe files and
-  checks for a fresh UIKit view in the launched process. A missing app
-  fails the trial. A final `clone` boots a copy of the stopped phone
-  with the fixture removed, then installs it.
+- **iOS** creates one iPhone (`seed`), then boots it from shutdown six
+  times in the order `warm`, `prepared`, `direct`, `direct`, `prepared`,
+  `warm`. Both `warm` controls install the app. The middle four boots keep
+  the first control's installation. `prepared` asks simctl for the app
+  container again. `direct` uses the saved directory so the first simctl
+  call after bootstatus is launch. Every trial builds and signs the fixture.
+  The launcher verifies the device, directory identity and fresh UIKit
+  view in the launched process. It clears probe files after shutdown.
+  A missing app or a changed directory fails the trial. A final `clone`
+  boots a copy of the stopped phone with the fixture removed, then installs it.
 - **Android** compares a fresh AVD after Gradle (`cold`) with a fresh AVD
   booted alongside Gradle (`parallel`). A third boot (`seed`) saves a
   named snapshot before installation. Two `warm` trials load it alongside
@@ -97,12 +98,11 @@ also pays for writing the snapshot. `boot` covers device selection or
 creation through bootstatus on iOS, and emulator launch through screen
 configuration on Android. `built` marks Gradle completion in the same timeline.
 
-For iOS, `installed` marks completion of `simctl install` and `container`
-marks the data directory lookup. On `prepared` runs, `reused` marks the
-validated handoff after that lookup. Compare `container - boot_end` and
-`launched - container` across trials to see whether the wait shifted to
-another command. The final line compares mean time to first press for
-the two reinstalls and two retained-app boots on the same iPhone.
+For iOS, `installed` marks completion of `simctl install`, `container`
+marks the data directory lookup and `reused` marks a validated handoff.
+Compare `launched - boot_end` across all three restart modes to see
+whether the wait shifted to another command. The final line compares
+mean time to first press for each mode on the same iPhone.
 
 The benchmark removes the private devices and snapshot at the end, including
 on a handled interrupt. It never reuses an existing developer device.
