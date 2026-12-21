@@ -68,9 +68,15 @@ python3 experiments/stories.py doctor --smoke --benchmark --only ios
 python3 experiments/stories.py doctor --smoke --benchmark --only android
 ```
 
-- **iOS** creates a new iPhone (`seed`), boots the same stopped iPhone
-  twice (`warm`), then boots one disposable `simctl clone` (`clone`).
-  The fixture is uninstalled before shutdown and installed on each boot.
+- **iOS** creates one iPhone (`seed`), then boots it four times from
+  shutdown in the order `warm`, `prepared`, `prepared`, `warm`. Both
+  `warm` controls install the app. Both `prepared` trials keep the first
+  control's installation. Every trial still builds and signs the fixture
+  to isolate the effect of skipping installation. The launcher verifies
+  the same device and data container, clears the previous probe files and
+  checks for a fresh UIKit view in the launched process. A missing app
+  fails the trial. A final `clone` boots a copy of the stopped phone
+  with the fixture removed, then installs it.
 - **Android** compares a fresh AVD after Gradle (`cold`) with a fresh AVD
   booted alongside Gradle (`parallel`). A third boot (`seed`) saves a
   named snapshot before installation. Two `warm` trials load it alongside
@@ -90,6 +96,13 @@ Compare `press` within each platform on successful runs. The seed on Android
 also pays for writing the snapshot. `boot` covers device selection or
 creation through bootstatus on iOS, and emulator launch through screen
 configuration on Android. `built` marks Gradle completion in the same timeline.
+
+For iOS, `installed` marks completion of `simctl install` and `container`
+marks the data directory lookup. On `prepared` runs, `reused` marks the
+validated handoff after that lookup. Compare `container - boot_end` and
+`launched - container` across trials to see whether the wait shifted to
+another command. The final line compares mean time to first press for
+the two reinstalls and two retained-app boots on the same iPhone.
 
 The benchmark removes the private devices and snapshot at the end, including
 on a handled interrupt. It never reuses an existing developer device.

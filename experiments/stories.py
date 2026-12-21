@@ -147,6 +147,10 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                     mark('built')
                 elif line == 'Fixture installed':
                     mark('installed')
+                elif line == 'Fixture container located':
+                    mark('container')
+                elif line == 'Fixture reused':
+                    mark('reused')
                 elif line == 'Fixture launched':
                     mark('launched')
                 line = ENDPOINT.sub('<session>', line)

@@ -42,6 +42,35 @@ class PoolTest(unittest.TestCase):
         ios_pool.delete(self.seed)
         sim.assert_called_with('delete', self.udid)
 
+    @patch('ios_pool.listing')
+    def test_only_resume_the_retained_container_once(self, listing):
+        listing.return_value = {self.runtime: [self.item]}
+        docs = self.pool/'Documents'
+        other = self.pool/'Other'
+        for path in (docs, other):
+            path.mkdir()
+            (path/'guest.csv').write_text('old')
+        (docs/'unrelated').touch()
+        ios_pool.stopped(self.pool, self.pool, self.udid, False, docs)
+        for udid, directory in ((self.udid, other), (str(uuid.uuid4()), docs)):
+            with self.assertRaises(RuntimeError):
+                ios_pool.resume(self.pool, udid, directory)
+            self.assertTrue((directory/'guest.csv').exists())
+        ios_pool.resume(self.pool, self.udid, docs)
+        self.assertFalse((docs/'guest.csv').exists())
+        self.assertTrue((docs/'unrelated').exists())
+        with self.assertRaises(FileNotFoundError):
+            ios_pool.resume(self.pool, self.udid, docs)
+
+    @patch('ios_pool.listing')
+    def test_retention_requires_verified_shutdown(self, listing):
+        listing.return_value = {self.runtime: [dict(self.item, state='Booted')]}
+        with self.assertRaises(RuntimeError):
+            ios_pool.stopped(self.pool, self.pool, self.udid, False, self.pool)
+        self.assertFalse((self.pool/'retained.json').exists())
+        with self.assertRaises(RuntimeError):
+            ios_pool.acquire(self.pool, 'prepared', self.runtime)
+
     @patch('ios_pool.sim')
     @patch('ios_pool.listing')
     @patch('ios_pool.time.sleep')

@@ -22,7 +22,7 @@ if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_OR
     unset WHIT_TEST_STALE
     if [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
         case "${WHIT_STORIES_TRIAL:-}" in
-            seed|warm|clone) trial=$WHIT_STORIES_TRIAL ;;
+            seed|warm|prepared|clone) trial=$WHIT_STORIES_TRIAL ;;
         esac
     fi
 fi
@@ -89,12 +89,16 @@ cleanup() {
     fi
     stop_bridge
     if [[ -n "$pass" ]]; then collect_traces; fi
-    if [[ -n "$udid" && ( "$trial" == seed || "$trial" == warm ) ]]; then
-        # Remove the app container, including its FIFO and last geometry.
-        # The outer benchmark deletes this device even on interruption.
-        "${sim[@]}" uninstall "$udid" dev.whit.probe.pad || removed=0
+    if [[ -n "$udid" && ( "$trial" == seed || "$trial" == warm || "$trial" == prepared ) ]]; then
+        # The next prepared trial owns this exact installation. The outer
+        # benchmark deletes the device even on interruption.
+        if [[ "${WHIT_STORIES_KEEP_APP:-0}" == 1 && -n "${pass:-}" ]]; then
+            removed=keep
+        else
+            "${sim[@]}" uninstall "$udid" dev.whit.probe.pad || removed=0
+        fi
         "${sim[@]}" shutdown "$udid" || code=1
-        python3 ios_pool.py stopped "$WHIT_STORIES_POOL" "$out" "$udid" "$removed" || code=1
+        python3 ios_pool.py stopped "$WHIT_STORIES_POOL" "$out" "$udid" "$removed" "${docs:-}" || code=1
     elif [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
         if ! "${sim[@]}" delete "$udid"; then
@@ -228,13 +232,20 @@ subprocess.run(sys.argv[1:], check=True, timeout=420)
 BOOT
 if [[ -n "$trial" ]]; then echo "Boot complete"; fi
 echo "Booted iPhone $udid"
-prepare_app install "$udid" "$app" >/dev/null
-if [[ -n "$trial" ]]; then echo "Fixture installed"; fi
+if [[ "$trial" != prepared ]]; then
+    prepare_app install "$udid" "$app" >/dev/null
+    if [[ -n "$trial" ]]; then echo "Fixture installed"; fi
+fi
 data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data)
 docs="$data/Documents"
 if [[ "$data" != /* || ! -d "$docs" ]]; then
     echo "No usable Documents directory for the installed Pad app" >&2
     exit 1
+fi
+if [[ -n "$trial" ]]; then echo "Fixture container located"; fi
+if [[ "$trial" == prepared ]]; then
+    python3 ios_pool.py resume "$WHIT_STORIES_POOL" "$udid" "$docs"
+    echo "Fixture reused"
 fi
 if [[ "$backend" != browser ]]; then
     "${sim[@]}" launch "$udid" dev.whit.probe.pad
@@ -289,7 +300,13 @@ elif [[ "$backend" == serve-sim ]]; then
 elif [[ "$backend" == browser ]]; then
     wait_geometry() {
         for i in {1..600}; do
-            if [[ -s "$docs/geometry.txt" ]]; then return 0; fi
+            if [[ -s "$docs/geometry.txt" ]]; then
+                if [[ -n "$trial" && "$(cat "$docs/session.txt")" != "${launch##*: } 1 0" ]]; then
+                    echo "Expected a fresh UIKit view in the launched process" >&2
+                    return 1
+                fi
+                return 0
+            fi
             sleep .1
         done
         echo "Missing UIKit geometry" >&2
@@ -331,10 +348,12 @@ elif [[ "$backend" == browser ]]; then
         elif [[ "$mode" == view || "$mode" == view-zlib ]]; then
             export WHIT_VIEW=1
             "${sim[@]}" launch "$udid" dev.whit.probe.pad -whitView
+        elif [[ -n "$trial" ]]; then
+            launch=$("${sim[@]}" launch "$udid" dev.whit.probe.pad)
+            echo "Fixture launched"
         else
             "${sim[@]}" launch "$udid" dev.whit.probe.pad
         fi
-        if [[ -n "$trial" ]]; then echo "Fixture launched"; fi
         if [[ "${TEST_BROWSER:-0}" == 1 && ( -e "$pass/web.json" || -e "$pass/watch.csv" || -e "$pass/metal.csv" ) ]]; then
             echo "Use a fresh output directory for each run" >&2
             pass=

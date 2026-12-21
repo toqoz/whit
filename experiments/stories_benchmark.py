@@ -2,15 +2,28 @@
 import json
 from pathlib import Path
 import signal
+from statistics import mean
 import subprocess
 import sys
 import tempfile
 
 
 TRIALS = {
-    'ios': ('seed', 'warm', 'warm', 'clone'),
+    # Bracket both retained-app boots with a fresh install on the same phone.
+    'ios': ('seed', 'warm', 'prepared', 'prepared', 'warm', 'clone'),
     'android': ('cold', 'parallel', 'seed', 'warm', 'warm', 'prepared', 'prepared'),
 }
+
+
+def complete(name, trial, times):
+    if not {'boot_start', 'boot_end', 'ready', 'frame', 'press'} <= times.keys():
+        return False
+    if name == 'android':
+        return trial != 'prepared' or 'built' not in times
+    if not {'container', 'launched'} <= times.keys():
+        return False
+    expected = 'reused' if trial == 'prepared' else 'installed'
+    return (times.keys() & {'reused', 'installed'}) == {expected}
 
 
 def compare(name, env, session):
@@ -25,23 +38,29 @@ def compare(name, env, session):
         signals = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
         previous = {s: signal.signal(s, interrupt) for s in signals}
         try:
-            for i, trial in enumerate(TRIALS[name], 1):
+            trials = TRIALS[name]
+            presses = {'warm': [], 'prepared': []}
+            for i, trial in enumerate(trials, 1):
                 child = dict(env, WHIT_STORIES_POOL=str(pool), WHIT_STORIES_TRIAL=trial)
+                if name == 'ios':
+                    keep = i < len(trials) and trials[i] == 'prepared'
+                    child['WHIT_STORIES_KEEP_APP'] = '1' if keep else '0'
                 label = f'{name}-{i}-{trial}'
                 if env.get('WHIT_STORIES_SCREENS'):
                     child['WHIT_STORIES_SCREENS'] = str(Path(env['WHIT_STORIES_SCREENS']) / label)
                 print(f'[startup] Starting {label}', flush=True)
                 times = {}
                 status = session(None, [name], child, True, timings=times)
-                if (not {'boot_start', 'boot_end', 'ready', 'frame', 'press'} <= times.keys()
-                        or (trial == 'prepared' and 'built' in times)):
-                    print('[startup] Missing startup evidence', file=sys.stderr)
+                if not complete(name, trial, times):
+                    print(f'[startup] Missing or inconsistent startup evidence for {label}', file=sys.stderr)
                     status = status or 1
                 else:
                     times['boot'] = round(times['boot_end'] - times['boot_start'], 3)
                 print('[startup]', json.dumps(dict(trial=label, seconds=times, ok=status == 0)), flush=True)
                 if status:
                     break
+                if name == 'ios' and trial in presses:
+                    presses[trial].append(times['press'])
         finally:
             for s in signals:
                 signal.signal(s, signal.SIG_IGN)
@@ -55,4 +74,8 @@ def compare(name, env, session):
                 for s, handler in previous.items():
                     signal.signal(s, handler)
     print(f'[startup] Removed temporary {name} benchmark directory', flush=True)
+    if not status and name == 'ios':
+        install, reuse = mean(presses['warm']), mean(presses['prepared'])
+        print(f'[startup] iOS mean first press (2 runs each): reinstall {install:.2f}s, '
+              f'reuse {reuse:.2f}s, saved {install - reuse:.2f}s', flush=True)
     return status

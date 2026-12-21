@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 import stories
+import stories_benchmark
 import stories_probe
 
 
@@ -131,6 +132,27 @@ class DoctorTest(unittest.TestCase):
                                              'Stories retry move id=8 hid=12\n' * count)
             with self.subTest(count=count), patch('stories.print'):
                 self.assertEqual(stories.ios_trace(self.root, False, True), count == 1)
+
+    def test_ios_benchmark_brackets_reuse_and_rejects_reinstall(self):
+        trials = []
+
+        def session(commands, platforms, env, smoke, timings):
+            trial = env['WHIT_STORIES_TRIAL']
+            trials.append((trial, env['WHIT_STORIES_KEEP_APP']))
+            timings.update(boot_start=1, boot_end=3, container=4, launched=5,
+                           ready=6, frame=7, press=8)
+            timings['reused' if trial == 'prepared' else 'installed'] = 4
+            if trial == 'prepared' and env.get('FALLBACK'):
+                timings['installed'] = 4
+            return 0
+
+        with patch('stories_benchmark.print'):
+            self.assertEqual(stories_benchmark.compare('ios', {}, session), 0)
+            self.assertEqual(trials, [('seed', '0'), ('warm', '1'), ('prepared', '1'),
+                                      ('prepared', '0'), ('warm', '0'), ('clone', '0')])
+            trials.clear()
+            self.assertEqual(stories_benchmark.compare('ios', {'FALLBACK': '1'}, session), 1)
+            self.assertEqual(len(trials), 3)
 
     def test_smoke_requires_driver_and_teardown(self):
         self.tool('npm', 'exit 0')

@@ -55,7 +55,7 @@ def acquire(pool, trial, runtime):
         udid, state = inspect(seed, runtime)
         if state != 'Shutdown':
             raise RuntimeError(f'Benchmark iPhone {udid} is not shut down')
-        if trial == 'warm':
+        if trial in ('warm', 'prepared'):
             return udid
         if trial != 'clone':
             raise RuntimeError('Unknown benchmark trial')
@@ -92,13 +92,33 @@ def acquire(pool, trial, runtime):
     return udid
 
 
-def stopped(pool, out, udid, removed):
+def resume(pool, udid, docs):
+    # Use only the exact app container seen before the previous shutdown.
+    # Never fall back to a new installation in a retained-app measurement.
+    record = pool/'retained.json'
+    previous = json.loads(record.read_text())
+    if (not docs.is_dir() or docs.is_symlink() or
+            previous != dict(udid=udid, docs=str(docs.resolve()))):
+        raise RuntimeError('The retained Stories container changed')
+    record.unlink()
+    # The app appends to guest.csv, and an old geometry file would make the
+    # bridge appear ready before the new UIKit process laid out its view.
+    for name in ('switch', 'session.txt', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
+        (docs/name).unlink(missing_ok=True)
+
+
+def stopped(pool, out, udid, removed, retained=None):
     device, state = inspect(pool/'seed.json')
-    ok = device == udid and state == 'Shutdown' and removed
+    ok = device == udid and state == 'Shutdown' and (removed or retained is not None)
+    if ok and retained is not None:
+        if removed or not retained.is_dir() or retained.is_symlink():
+            raise RuntimeError('Missing retained Stories container')
+        with (pool/'retained.json').open('x') as record:
+            json.dump(dict(udid=udid, docs=str(retained.resolve())), record)
     (Path(out)/'cleanup.json').write_text(json.dumps(dict(
-        udid=udid, state=state, uninstalled=removed, ok=ok))+'\n')
+        udid=udid, state=state, uninstalled=removed, retained=retained is not None, ok=ok))+'\n')
     if not ok:
-        raise RuntimeError(f'Could not verify uninstall and shutdown of {udid}')
+        raise RuntimeError(f'Could not verify fixture cleanup and shutdown of {udid}')
 
 
 def delete(record):
@@ -125,7 +145,9 @@ if __name__ == '__main__':
             delete(pool/'clone.json')
         finally:
             delete(pool/'seed.json')
+    elif action == 'resume':
+        resume(pool, args[0], Path(args[1]))
     elif action == 'stopped':
-        stopped(pool, args[0], args[1], args[2] == '1')
+        stopped(pool, args[0], args[1], args[2] == '1', Path(args[3]) if args[2] == 'keep' else None)
     else:
         print(acquire(pool, action, args[0]))
