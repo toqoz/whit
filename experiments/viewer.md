@@ -8,6 +8,46 @@ stack the previews. The crosshairs, marker and in-pad coordinates are the
 actual pixels returned by each device. The footer reports viewer input.
 See [the same gesture captured independently on each platform](android-stories.md#the-same-gesture-in-both-previews).
 
+## Doctor
+
+From the repository root, check both platforms or limit the checks to one.
+
+```sh
+python3 experiments/stories.py doctor
+python3 experiments/stories.py doctor --only ios
+python3 experiments/stories.py doctor --only android
+```
+
+The viewer runs the same checks before starting. Doctor shows successes,
+all detected failures and suggested fixes. It does not run Gradle, install
+packages, build the bridge, start ADB or create devices. It checks the
+launcher JDK from JAVA_HOME or PATH, the bundled wrapper, Android SDK
+packages for the selected CPU and API, emulator acceleration, and the
+active Xcode, Simulator runtime and iPhone type. A separate Gradle daemon
+JDK override takes effect during the build.
+
+Add `--smoke` to exercise a complete session. This requires Node.js 22+,
+npm and Chrome or Chromium. Set CHROMIUM_PATH to the browser executable
+if needed. The test installs pinned playwright-core in a temporary directory,
+builds the fixtures and starts disposable devices. First use can also
+download build dependencies.
+
+```sh
+python3 experiments/stories.py doctor --smoke
+python3 experiments/stories.py doctor --only android --smoke
+```
+
+The browser checks the first frame, presses, drags, releases and resets
+using the rendered pixels. With both platforms it also tests simultaneous
+touches. After shutdown, the launcher verifies removal of the temporary
+iPhone and checks the emulator processes, ADB serial and AVD. Set
+WHIT_STORIES_SCREENS to a dedicated directory to keep browser screenshots.
+
+Doctor exits nonzero if any requested platform fails, including a missing
+cleanup confirmation. If only one platform passes preflight, the viewer
+or smoke test can still run that side. Use `--only` when you want a result
+for just one platform.
+
 ## Start
 
 For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator
@@ -77,7 +117,8 @@ the untouched canvas before and after each operation, then drives two
 overlapping touch contacts. At 1.5× in a stacked layout, the test holds a
 drag on Android while delaying and then closing the iOS connection. It
 checks that the Android pad and the row under the pointer stay in place.
-Run the launcher tests without native SDKs with `python3 experiments/test_stories.py`.
+Run the launcher tests without native SDKs with
+`python3 -m unittest discover -s experiments -p 'test_stories*.py'`.
 
 The [native jobs](../.github/workflows/stories.yml) run UIKit on a
 macOS host and Compose on a Linux host independently on ordinary viewer

@@ -2,7 +2,6 @@
 import json
 import os
 from pathlib import Path
-import platform
 import secrets
 import signal
 import socket
@@ -10,6 +9,8 @@ import subprocess as sp
 import sys
 import tempfile
 import time
+
+import android_tools
 
 
 stopping = 0
@@ -107,25 +108,16 @@ def wait_for_boot(emulator, serial, name):
 
 
 def main(out, command):
-    sdk = Path(os.environ.get('ANDROID_HOME') or os.environ['ANDROID_SDK_ROOT']).resolve()
-    tools = sorted(sdk.glob('cmdline-tools/*/bin/avdmanager'))
-    manager = sdk/'cmdline-tools/latest/bin/avdmanager'
-    if not manager.is_file():
-        if not tools:
-            raise RuntimeError('Install Android SDK command-line tools')
-        manager = tools[-1]
+    sdk = android_tools.sdk_root(os.environ)
+    if not sdk:
+        raise RuntimeError('Set ANDROID_HOME to your Android SDK directory')
+    manager = android_tools.avdmanager(sdk)
+    if not android_tools.executable(manager):
+        raise RuntimeError('Install Android SDK command-line tools')
     os.environ['PATH'] = os.pathsep.join([str(sdk/'platform-tools'), str(manager.parent),
                                           str(sdk/'emulator'), os.environ['PATH']])
-    api = os.environ.get('WHIT_ANDROID_API', '35')
-    if api not in ('34', '35'):
-        raise ValueError('Expected WHIT_ANDROID_API=34 or 35')
-    gpu = os.environ.get('WHIT_GPU', 'swiftshader')
-    if gpu not in ('host', 'swiftshader'):
-        raise ValueError('Expected WHIT_GPU=host or swiftshader')
-    arch = 'arm64-v8a' if platform.machine() in ('arm64', 'aarch64') else 'x86_64'
-    abi = os.environ.get('WHIT_ABI', arch)
-    if abi not in ('arm64-v8a', 'x86_64'):
-        raise ValueError('Expected WHIT_ABI=arm64-v8a or x86_64')
+    api, abi, gpu = android_tools.device(os.environ)
+    image = android_tools.system_image(api, abi)
     out.mkdir(parents=True, exist_ok=True)
     name = 'whit_' + secrets.token_hex(8)
     port = port_pair()
@@ -140,7 +132,7 @@ def main(out, command):
         avd = avds/(name+'.avd')
         manager_env = dict(os.environ, ANDROID_USER_HOME=str(home), ANDROID_SDK_HOME=tmp,
                            ANDROID_AVD_HOME=str(avds), ANDROID_EMULATOR_HOME=str(home))
-        sp.run([manager, 'create', 'avd', '-n', name, '-k', f'system-images;android-{api};default;{abi}',
+        sp.run([manager, 'create', 'avd', '-n', name, '-k', image,
                 '-d', 'pixel_6', '-p', avd], input='no\n', text=True, check=True,
                env=manager_env, timeout=120)
         if not (avd/'config.ini').is_file():

@@ -5,7 +5,7 @@ on:
     branches: [codex/android-stories]
     paths:
       - 'experiments/stories*'
-      - 'experiments/test_stories.py'
+      - 'experiments/test_stories*.py'
       - 'experiments/ios-device/**'
       - 'experiments/android-device/**'
       - '.github/workflows/stories.yml'
@@ -27,11 +27,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: python3 experiments/test_stories.py
-      - run: python3 experiments/ios-device/test_startup.py
-        if: matrix.mode != 'ios'
-      - run: python3 experiments/android-device/test_emulator.py
-        if: matrix.mode != 'ios'
+      - run: python3 -m unittest discover -s experiments -p 'test_stories*.py'
+      - name: Check launcher probes and cleanup without devices
+        if: matrix.mode == 'android'
+        run: |
+          python3 -m unittest discover -s experiments/ios-device
+          python3 -m unittest discover -s experiments/android-device
       - uses: actions/setup-java@v5
         if: matrix.mode != 'ios'
         with:
@@ -62,13 +63,12 @@ jobs:
       - name: Exercise real native canvases from one browser
         env:
           MODE: ${{ matrix.mode }}
+          WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           fi
-          tmp=$(mktemp -d)
-          npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
           set --
           if [[ "$MODE" == both ]]; then
             # Two cold boots contend for the virtual Intel Mac's CPU.
@@ -76,21 +76,7 @@ jobs:
           else
             set -- --only "$MODE"
           fi
-          python3 experiments/stories.py "$@" > "$tmp/url" &
-          viewer=$!
-          cleanup() {
-            kill -TERM "$viewer" || true
-            wait "$viewer" || [[ $? == 143 ]]
-            rm -rf "$tmp"
-          }
-          trap cleanup EXIT
-          for i in {1..120}; do
-            [[ -s "$tmp/url" ]] && break
-            kill -0 "$viewer"
-            sleep .25
-          done
-          test -s "$tmp/url"
-          node experiments/stories-test.mjs "$tmp" "$RUNNER_TEMP/screens" "$(cat "$tmp/url")" "$MODE"
+          python3 experiments/stories.py doctor --smoke "$@"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

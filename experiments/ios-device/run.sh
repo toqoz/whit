@@ -73,6 +73,7 @@ collect_traces() {
 }
 cleanup() {
     local code=$?
+    local deleted=1
     trap - EXIT
     trap '' INT TERM HUP
     set +e
@@ -85,10 +86,13 @@ cleanup() {
     if [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
         if ! "${sim[@]}" delete "$udid"; then
+            deleted=0
             echo "Could not delete the temporary iPhone $udid" >&2
             if ((code == 0)); then code=1; fi
         fi
-        if ((session)); then
+        if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
+            python3 ios_tools.py cleanup "$out" "$udid" "$deleted" || code=1
+        elif ((session)); then
             python3 lifetime.py "$out" "$udid" check || code=1
             cat "$out/cleanup.json"
             "$tmp/usage" 3 > "$out/after.json" || code=1
@@ -188,16 +192,12 @@ if [[ "$backend" != serve-sim ]]; then
     xcrun --sdk macosx clang "${flags[@]}" \
         -framework IOSurface -framework CoreGraphics -framework CoreImage -framework CoreFoundation -lz Host.m -o "$tmp/host"
 fi
-runtime=$("${sim[@]}" list runtimes --json | python3 -c '
-import json, re, sys
-versions = [(tuple(map(int, x["version"].split("."))), x["identifier"])
-            for x in json.load(sys.stdin)["runtimes"]
-            if x["isAvailable"] and re.search(r"\.iOS-\d+(-\d+)*$", x["identifier"])]
-print(max(versions)[1])')
+selection=$("${sim[@]}" list runtimes --json | python3 ios_tools.py select)
+read -r device runtime <<< "$selection"
 echo "Runtime: $runtime"
 if ((session)); then "$tmp/usage" 3 > "$out/before.json"; fi
 # Let simctl finish returning the owned UDID even on a group-wide stop.
-udid=$(trap '' INT TERM HUP; "${sim[@]}" create "Whit Probe $$" com.apple.CoreSimulator.SimDeviceType.iPhone-17 "$runtime")
+udid=$(trap '' INT TERM HUP; "${sim[@]}" create "Whit Probe $$" "$device" "$runtime")
 python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
 import subprocess, sys
 subprocess.run(sys.argv[1:], check=True, timeout=420)

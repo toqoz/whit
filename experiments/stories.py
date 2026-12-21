@@ -1,5 +1,6 @@
 """Run both native Stories fixtures behind a private, loopback-only viewer."""
 import argparse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -13,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+
+from stories_probe import PLATFORMS, diagnose, environment
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / 'ios-device'
-PLATFORMS = ('ios', 'android')
 ENDPOINT = re.compile(r'http://127\.0\.0\.1:([0-9]{1,5})/[0-9a-f]{32}/')
 
 
@@ -63,22 +66,12 @@ def stop_group(proc, sig):
         pass
 
 
-def run(server, work, commands, only):
-    env = os.environ.copy()
-    for name in ('WHIT_BASELINE', 'WHIT_WATCH', 'WHIT_TEST_STALE', 'WHIT_COMPARE',
-                 'WHIT_RUNS', 'WHIT_INTERRUPT_TEST', 'WHIT_RESET_FIFO'):
-        env.pop(name, None)
-    sdk = Path.home() / 'Library/Android/sdk'
-    if sys.platform == 'darwin' and sdk.is_dir() and not env.get('ANDROID_SDK_ROOT'):
-        env.setdefault('ANDROID_HOME', str(sdk))
+def run(server, work, commands, platforms, env, smoke):
     env.update(BACKEND='browser', WHIT_MODE='fast', TEST_BROWSER='0',
                WHIT_VIEWER_ORIGIN='http://' + server.authority)
     build = commands is None and not env.get('WHIT_BRIDGE')
     if commands is None:
-        commands = {p: ['bash', HERE / (p + '-device/run.sh'), work / p]
-                    for p in PLATFORMS if not only or p == only}
-    if env.get('WHIT_BRIDGE'):
-        env['WHIT_BRIDGE'] = str(Path(env['WHIT_BRIDGE']).resolve())
+        commands = {p: ['bash', HERE / (p + '-device/run.sh'), work / p] for p in platforms}
 
     server.sessions = {p: None if p in commands else False for p in PLATFORMS}
     # Sleep until actual HTTP traffic, a process exit or a stop signal. In
@@ -94,9 +87,13 @@ def run(server, work, commands, only):
         except OSError:
             pass  # Already woken or shutting down.
 
-    def serve():
+    def serve(timeout=None):
+        deadline = time.monotonic() + timeout if timeout else None
         while status == 1:
-            ready, _, _ = select([server, reader], [], [])
+            remaining = max(0, deadline - time.monotonic()) if deadline else None
+            ready, _, _ = select([server, reader], [], [], remaining)
+            if not ready:
+                return
             if reader in ready:
                 reader.recv(1)
                 return
@@ -108,10 +105,11 @@ def run(server, work, commands, only):
         wake()
 
     def monitor(name, proc):
-        if name == 'cargo':
+        if name not in PLATFORMS:
             proc.wait()
             wake()
             return
+        tail = deque(maxlen=25)
         for line in proc.stdout:
             line = line.strip()
             match = ENDPOINT.fullmatch(line)
@@ -119,11 +117,19 @@ def run(server, work, commands, only):
                 server.sessions[name] = 'ws' + line[4:] + 'live'
                 print(f'[{name}] Ready', file=sys.stderr)
             elif line:
-                print(f'[{name}]', ENDPOINT.sub('<session>', line), file=sys.stderr)
+                line = ENDPOINT.sub('<session>', line)
+                if smoke:
+                    tail.append(line)
+                if not smoke or line.startswith(('Booted ', 'simctl ')):
+                    print(f'[{name}]', line, file=sys.stderr)
+        proc.stdout.close()
         code = proc.wait()
         server.sessions[name] = False
-        print(f'[{name}] Exited ({code})', file=sys.stderr)
-        if all(value is False for value in server.sessions.values()):
+        if not smoke or code not in (143, -signal.SIGTERM):
+            for line in tail:
+                print(f'[{name}]', line, file=sys.stderr)
+            print(f'[{name}] Exited ({code})', file=sys.stderr)
+        if not smoke and all(value is False for value in server.sessions.values()):
             wake()
 
     children = []
@@ -133,24 +139,46 @@ def run(server, work, commands, only):
         children.append((child, reader_thread))
         reader_thread.start()
 
+    def step(name, args, timeout, stdin=None):
+        # Serve discovery while the build or browser runs. The signal handler
+        # wakes the same wait, including when a child produces no output.
+        if status != 1:
+            return False
+        try:
+            proc = subprocess.Popen(args, cwd=HERE.parent, env=env, stdin=stdin,
+                                    stdout=sys.stderr, start_new_session=True)
+        except OSError as e:
+            print(f'[{name}] {e}', file=sys.stderr)
+            return False
+        track(name, proc)
+        serve(timeout)
+        if status != 1:
+            return False
+        if proc.returncode is None:
+            print(f'[{name}] Timed out after {timeout}s', file=sys.stderr)
+        elif proc.returncode:
+            print(f'[{name}] Failed ({proc.returncode})', file=sys.stderr)
+        return proc.returncode == 0
+
     previous = {s: signal.signal(s, interrupt) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
-        print(env['WHIT_VIEWER_ORIGIN'] + server.prefix, flush=True)
+        url = env['WHIT_VIEWER_ORIGIN'] + server.prefix
+        if smoke:
+            print('[smoke] Preparing Playwright in a temporary directory', flush=True)
+            if not step('npm', ['npm', 'install', '--prefix', work, '--no-save', '--no-audit',
+                                '--no-fund', '--ignore-scripts', 'playwright-core@1.57.0'], 120):
+                return status
+            env['WHIT_STORIES_SMOKE'] = '1'
+        else:
+            print(url, flush=True)
         if build:
             # Reuse Cargo build products across launches. Device state stays disposable.
             target = WEB / 'bridge' / 'target'
-            env['WHIT_BRIDGE'] = str(target / 'release/whit-ios-probe')
             args = ['cargo', 'build', '--locked', '--release', '--target-dir', target,
                     '--manifest-path', WEB / 'bridge/Cargo.toml']
-            try:
-                cargo = subprocess.Popen(args, cwd=HERE.parent, stdout=sys.stderr, start_new_session=True)
-            except OSError as e:
-                print(f'[cargo] {e}', file=sys.stderr)
+            if not step('cargo', args, 300 if smoke else None):
                 return status
-            track('cargo', cargo)
-            serve()
-            if status != 1 or cargo.returncode:
-                return status
+            env['WHIT_BRIDGE'] = str(target / 'release/whit-ios-probe')
         for name, cmd in commands.items():
             if status != 1:
                 break
@@ -163,9 +191,18 @@ def run(server, work, commands, only):
                 server.sessions[name] = False
                 continue
             track(name, child)
-        if not all(value is False for value in server.sessions.values()):
+        if smoke:
+            mode = 'both' if len(platforms) == 2 else platforms[0]
+            screens = env.get('WHIT_STORIES_SCREENS') or work / 'screens'
+            # The session URL is a capability. Keep it out of logs and argv.
+            with tempfile.TemporaryFile() as address:
+                address.write(url.encode())
+                address.seek(0)
+                args = ['node', HERE / 'stories-test.mjs', work, screens, '-', mode]
+                if step('browser', args, 1080, address) and all(server.sessions[p] for p in platforms):
+                    status = 0
+        elif not all(value is False for value in server.sessions.values()):
             serve()
-        return status
     finally:
         for child, _ in children:
             if child.poll() is None:
@@ -174,6 +211,9 @@ def run(server, work, commands, only):
             try:
                 child.wait(timeout=45)
             except subprocess.TimeoutExpired:
+                print('Timed out waiting for launcher cleanup', file=sys.stderr)
+                if status == 0:
+                    status = 1
                 stop_group(child, signal.SIGKILL)
                 child.wait()
             thread.join(timeout=1)
@@ -181,18 +221,58 @@ def run(server, work, commands, only):
             signal.signal(sig, handler)
         reader.close()
         writer.close()
+    return status
 
 
-def main(commands=None, only=None):
+def cleaned(work, name):
+    # A terminated launcher alone doesn't establish that its device is gone.
+    try:
+        data = json.loads((work / name / 'cleanup.json').read_text())
+    except (OSError, ValueError):
+        data = None
+    ok = isinstance(data, dict) and data.get('ok') is True
+    print(f"[{name}] {'OK' if ok else 'FAIL'}  Temporary device cleanup"
+          + ('' if ok else ' could not be verified'), flush=True)
+    return ok
+
+
+def main(commands=None, only=None, *, doctor=False, smoke=False):
     """Tests can supply launcher commands to exercise the viewer without a build."""
-    with tempfile.TemporaryDirectory(prefix='whit-stories-') as work:
+    env = environment()
+    requested = [only] if only else list(PLATFORMS)
+    platforms = (list(commands) if commands is not None else
+                 diagnose(env, requested, verbose=doctor, smoke=smoke))
+    failed = platforms != requested
+    if (doctor and not smoke) or not platforms:
+        return int(failed)
+    with tempfile.TemporaryDirectory(prefix='whit-stories-') as tmp:
+        work = Path(tmp)
         with ThreadingHTTPServer(('127.0.0.1', 0), Viewer) as server:
             server.authority = '127.0.0.1:' + str(server.server_port)
             server.prefix = '/' + secrets.token_hex(16) + '/'
-            return run(server, Path(work), commands, only)
+            status = run(server, work, commands, platforms, env, smoke)
+        if smoke:
+            for name in platforms:
+                if (work / name).exists() or not status:
+                    failed |= not cleaned(work, name)
+            if status and 'ios' in platforms:
+                guest = work / 'ios' / 'guest.csv'
+                if guest.is_file():
+                    lines = guest.read_text(errors='replace').splitlines()
+                    print('[ios] Last UIKit contact:', lines[-1] if lines else 'none', file=sys.stderr)
+        if smoke:
+            print('[smoke] FAIL' if status or failed else '[smoke] OK', flush=True)
+        return status or int(failed)
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--only', choices=PLATFORMS, help='start just one native fixture')
-    sys.exit(main(only=parser.parse_args().only))
+    parser.add_argument('command', nargs='?', choices=['doctor'],
+                        help='check prerequisites without building or starting devices')
+    parser.add_argument('--only', choices=PLATFORMS, help='select one native fixture')
+    parser.add_argument('--smoke', action='store_true',
+                        help='also boot, drive the viewer in Chrome and verify cleanup')
+    args = parser.parse_args()
+    if args.smoke and not args.command:
+        parser.error('--smoke requires doctor')
+    sys.exit(main(only=args.only, doctor=bool(args.command), smoke=args.smoke))

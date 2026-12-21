@@ -1,11 +1,12 @@
 // A browser driver for the shared viewer. Observe the streamed pixels without
 // drawing on either canvas or consulting the guest's input acknowledgements.
 import assert from 'node:assert/strict';
-import {mkdirSync} from 'node:fs';
+import {mkdirSync, readFileSync} from 'node:fs';
 import {createRequire} from 'node:module';
 import {resolve} from 'node:path';
 
-const [tmp, out, url, mode = 'both'] = process.argv.slice(2);
+const [tmp, out, address, mode = 'both'] = process.argv.slice(2);
+const url = address === '-' ? readFileSync(0, 'utf8').trim() : address;
 const {chromium} = createRequire(resolve(tmp, 'package.json'))('playwright-core');
 const platforms = ['ios', 'android'];
 assert.ok(mode === 'both' || platforms.includes(mode));
@@ -148,7 +149,10 @@ try {
   for (const name of platforms) {
     const status = await card(name).locator('[data-field=status]').innerText();
     assert.equal(status.trim(),live.includes(name) ? 'Live' : 'Unavailable',name+' is '+status);
-    if (live.includes(name)) await marker(name,.5,.5,blue);
+    if (live.includes(name)) {
+      await marker(name,.5,.5,blue);
+      console.log('['+name+'] OK  First frame');
+    }
   }
   for (const width of [320,480]) {
     if (width === 480) await page.click('#size');
