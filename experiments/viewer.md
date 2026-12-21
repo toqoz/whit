@@ -43,6 +43,12 @@ touches. After shutdown, the launcher verifies removal of the temporary
 iPhone and checks the emulator processes, ADB serial and AVD. Set
 WHIT_STORIES_SCREENS to a dedicated directory to keep browser screenshots.
 
+If the iOS crop stays unchanged for 250 ms after input, the host asks
+UIKit to redraw the current view once. It never replays the touch. A smoke
+failure prints recent UIKit contacts and draws alongside the host's redraw
+requests. A final `E` can be a release on disconnect. Check for the preceding
+`M` (move) and `D` (draw) at the expected point.
+
 Doctor exits nonzero if any requested platform fails, including a missing
 cleanup confirmation. If only one platform passes preflight, the viewer
 or smoke test can still run that side. Use `--only` when you want a result
@@ -96,7 +102,9 @@ command-line tools. The Android fixture uses its own Gradle wrapper. It
 downloads Gradle 9.3.1 on first use and checks the distribution checksum.
 Use an Apple silicon Mac with VM acceleration. Select Xcode with
 DEVELOPER_DIR if needed. Use the usual Android Studio SDK location or set
-ANDROID_HOME. Install the arm64 image and build tools with
+ANDROID_HOME. Stories also accepts ANDROID_SDK_ROOT as a fallback. When
+both are set they must resolve to the same directory, and only ANDROID_HOME
+is passed to the build. Install the arm64 image and build tools with
 
 ```sh
 sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;arm64-v8a"

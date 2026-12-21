@@ -162,6 +162,10 @@ app="$tmp/Pad.app"
 mkdir "$app"
 fixture_flags=("-DPROBE_${backend//-/_}")
 if ((session || viewer)); then fixture_flags+=(-DWHIT_SESSION); fi
+if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
+    fixture_flags+=(-DWHIT_STORIES_SMOKE)
+    if [[ "${WHIT_TEST_REDRAW:-0}" == 1 ]]; then fixture_flags+=(-DWHIT_TEST_REDRAW); fi
+fi
 if ((session)); then
     [[ ! -e "$out/owned.json" && ! -e "$out/session.json" ]] || { echo "Use a fresh output directory"; exit 1; }
     xcrun --sdk macosx clang -O2 -Wall Usage.c -o "$tmp/usage"

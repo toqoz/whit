@@ -215,6 +215,17 @@ static int readContact(LiveInput *in, LiveCrop g, Contact send) {
     return 0;
 }
 
+// Ask the mounted Stories pad to redisplay its own current state. Never
+// replay a HID event, replace the view, or send coordinates over this pipe.
+static BOOL requestRedraw(const char *path) {
+    int fd = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return NO;
+    struct stat st;
+    BOOL sent = !fstat(fd, &st) && S_ISFIFO(st.st_mode) && write(fd, "!", 1) == 1;
+    close(fd);
+    return sent;
+}
+
 static int liveStream(Contact send, const char *path) {
     LiveCrop g = liveGeometry(path);
     signal(SIGPIPE, SIG_IGN);
@@ -255,7 +266,8 @@ static int liveStream(Contact send, const char *path) {
     double due = 0, refreshAt = 0, seenInput = 0, activeUntil = 0;
     // A changed seed is a fast hint, not proof that pixels are unchanged.
     // Re-open and lock independently if an input hasn't produced new pixels.
-    double verifyAt = INFINITY;
+    double verifyAt = INFINITY, redrawAt = INFINITY;
+    const char *commands = getenv("WHIT_RESET_FIFO");
     BOOL staleTest = [NSProcessInfo.processInfo.environment[@"WHIT_TEST_STALE"] isEqualToString:@"1"];
     int observed = -1;
     id surface = nil;
@@ -274,7 +286,10 @@ static int liveStream(Contact send, const char *path) {
             // A callback can slightly precede the updated seed. A short
             // fallback window also covers frames that never notify.
             activeUntil = MAX(activeUntil, t + (seenInput != in.header.sent ? 160 : 12));
-            if (!view && seenInput != in.header.sent) verifyAt = MIN(verifyAt, t + 32);
+            if (!view && seenInput != in.header.sent) {
+                verifyAt = MIN(verifyAt, t + 32);
+                if (commands) redrawAt = t + 250;
+            }
             seenInput = in.header.sent;
             observed = callbacks;
         } else if (t < due) continue;
@@ -296,10 +311,19 @@ static int liveStream(Contact send, const char *path) {
         if (fault && !verify) continue;
         BOOL changed = view ? viewPixels(view, next, &in.header)
                             : livePixels(g, surface, next.mutableBytes, &in.header, verify);
-        if (!changed || (last && [next isEqualToData:last])) continue;
+        if (!changed || (last && [next isEqualToData:last])) {
+            if (t >= redrawAt) {
+                // Forced surface reads still show the old crop. One request
+                // per stalled input, even when the gesture is held still.
+                redrawAt = INFINITY;
+                fprintf(stderr, "Stories redraw id=%u hid=%.3f at=%.3f sent=%d\n",
+                        in.header.serial, in.header.sent, t, requestRedraw(commands));
+            }
+            continue;
+        }
         if (notified) notifiedFrames++;
         if (fault) fprintf(stderr, "Recovered first press by forced readback\n");
-        verifyAt = INFINITY;
+        verifyAt = redrawAt = INFINITY;
         NSMutableData *reuse = last;
         last = next;
         next = reuse ?: [NSMutableData dataWithLength:bytes];

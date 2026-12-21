@@ -76,6 +76,14 @@ jobs:
           if [[ "$RUNNER_OS" == macOS && "$BENCHMARK" != true ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           fi
+          if [[ "$MODE" == ios ]]; then
+            # Require the host to recover a missing UIKit invalidation mid-drag.
+            export WHIT_TEST_REDRAW=1
+          elif [[ "$MODE" == android ]]; then
+            # Exercise the symlinked SDK layout used by Home Manager.
+            ln -s "$ANDROID_HOME" "$RUNNER_TEMP/android-link"
+            export ANDROID_HOME="$RUNNER_TEMP/android-link" ANDROID_SDK_ROOT="$RUNNER_TEMP/android-link"
+          fi
           set --
           if [[ "$MODE" == both ]]; then
             # Two cold boots contend for the virtual Intel Mac's CPU.

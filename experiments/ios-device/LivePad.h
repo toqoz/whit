@@ -54,7 +54,12 @@ static void sessionState(void) {
         NSString *file = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/touches.csv"];
         _trace = fopen(file.fileSystemRepresentation, "w");
         NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/guest.csv"];
+#ifdef WHIT_STORIES_SMOKE
+        // Keep the events leading up to a reset or a disconnect release.
+        _guest = fopen(log.fileSystemRepresentation, "a");
+#else
         _guest = fopen(log.fileSystemRepresentation, "w");
+#endif
         if (!_trace || !_guest) abort();
         mach_timebase_info_data_t clock;
         mach_timebase_info(&clock);
@@ -169,12 +174,42 @@ static void sessionState(void) {
      withAttributes:style];
     [_color setFill];
     CGContextFillEllipseInRect(ctx, CGRectMake(_point.x - 9, _point.y - 9, 18, 18));
+#ifdef WHIT_STORIES_SMOKE
+    [self traceMarker:'D'];
+#endif
 }
+
+#ifdef WHIT_STORIES_SMOKE
+- (void)traceMarker:(char)event {
+    fprintf(_guest, "%c,%.6f,%.6f,%.6f\n", event, mach_absolute_time() * _msPerTick,
+            _point.x / self.bounds.size.width, _point.y / self.bounds.size.height);
+    fflush(_guest);
+}
+#endif
+
+#ifdef WHIT_SESSION
+- (void)redisplay {
+#ifdef WHIT_STORIES_SMOKE
+    [self traceMarker:'R'];
+#endif
+    [self setNeedsDisplay];
+    [self.layer displayIfNeeded];
+    [CATransaction flush];
+}
+#endif
 
 - (void)updateMarker:(CGPoint)p phase:(char)phase received:(double)received {
     CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
     _point = CGPointMake(MIN(w - 10, MAX(10, p.x)), MIN(h - 10, MAX(10, p.y)));
     _color = padColor((phase == 'E' || phase == 'C') ? 0xFF925C : 0x45F0AF);
+#ifdef WHIT_TEST_REDRAW
+    // Drop one invalidation in the first drag, after UIKit received the move.
+    static unsigned moves;
+    if (phase == 'M' && ++moves == 3) {
+        [self traceMarker:'S'];
+        return;
+    }
+#endif
     [self setNeedsDisplay];
     [self publishView:phase received:received];
 }
@@ -218,7 +253,7 @@ static void sessionState(void) {
     [self mountPad];
 #ifdef WHIT_SESSION
     // No polling or service outside the fixture. Only a private FIFO in
-    // the disposable app container can request a replacement.
+    // the disposable app container can request a replacement or redraw.
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/switch"];
     int fd = open(path.fileSystemRepresentation, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
     struct stat st;
@@ -227,7 +262,9 @@ static void sessionState(void) {
     __weak LiveController *owner = self;
     dispatch_source_set_event_handler(_commands, ^{
         char command;
-        if (read(fd, &command, 1) == 1 && command == '+') [owner mountPad];
+        if (read(fd, &command, 1) != 1) return;
+        if (command == '+') [owner mountPad];
+        if (command == '!') [owner redisplayPad];
     });
     dispatch_source_set_cancel_handler(_commands, ^{ close(fd); });
     dispatch_resume(_commands);
@@ -235,6 +272,8 @@ static void sessionState(void) {
 }
 
 #ifdef WHIT_SESSION
+- (void)redisplayPad { [_pad redisplay]; }
+
 - (void)dealloc { if (_commands) dispatch_source_cancel(_commands); }
 #endif
 

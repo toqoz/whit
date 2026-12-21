@@ -82,6 +82,47 @@ class DoctorTest(unittest.TestCase):
             os.environ['ANDROID_SDK_ROOT'] = str(self.root/'custom')
             self.assertEqual(stories_probe.environment()['ANDROID_HOME'], str((self.root/'custom').resolve()))
 
+    def test_launcher_passes_one_sdk_path_through_home_manager_symlinks(self):
+        link = self.root/'android'
+        sdk = self.root/'sdk'
+        link.symlink_to(sdk, target_is_directory=True)
+        for home in (link, sdk, None):
+            with self.subTest(home=home), patch.dict(os.environ, self.env, clear=True), \
+                 patch('stories.session', return_value=0) as session:
+                os.environ['ANDROID_SDK_ROOT'] = str(link)
+                if home:
+                    os.environ['ANDROID_HOME'] = str(home)
+                else:
+                    del os.environ['ANDROID_HOME']
+                self.assertEqual(stories.main(only='android'), 0)
+                child = session.call_args.args[2]
+                self.assertEqual(child['ANDROID_HOME'], str(sdk.resolve()))
+                self.assertNotIn('ANDROID_SDK_ROOT', child)
+                self.assertEqual(os.environ['ANDROID_SDK_ROOT'], str(link))
+
+    def test_conflicting_sdk_roots_fail_before_gradle(self):
+        self.env['ANDROID_SDK_ROOT'] = str(self.root/'other')
+        for command in (['doctor'], []):
+            result = self.cli(*command, '--only', 'android')
+            self.assertEqual(result.returncode, 1, result.stdout)
+            self.assertIn('ANDROID_HOME', result.stdout)
+            self.assertIn('unset ANDROID_SDK_ROOT', result.stdout)
+            self.assertFalse((self.root/'started').exists())
+
+    def test_ios_redraw_requires_same_point_without_replaying_the_touch(self):
+        guest = self.root/'guest.csv'
+        (self.root/'host.log').write_text('private\nStories redraw id=4\n')
+        for events, ok in [('MSRDE', True), ('MSE', False), ('MSRMDE', False),
+                           ('MSRXE', False)]:
+            guest.write_text(''.join(f'{e},1,.625,.4\n' if e != 'X' else 'D,1,.5,.5\n'
+                                     for e in events))
+            with self.subTest(events=events), patch('stories.print') as output:
+                self.assertEqual(stories.ios_trace(self.root, True, True), ok)
+                logged = str(output.call_args_list)
+                self.assertIn('M,1,.625,.4', logged)
+                self.assertIn('Stories redraw id=4', logged)
+                self.assertNotIn('private', logged)
+
     def test_smoke_requires_driver_and_teardown(self):
         self.tool('npm', 'exit 0')
         self.tool('node', '''

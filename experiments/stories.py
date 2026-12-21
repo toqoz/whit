@@ -275,6 +275,29 @@ def cleaned(work, name):
     return ok
 
 
+def ios_trace(directory, failed, test_redraw):
+    guest = directory / 'guest.csv'
+    events = guest.read_text(errors='replace').splitlines() if guest.is_file() else []
+    # CI drops a single invalidation. Require a redraw of the same point
+    # before any further touch. The browser checks the actual crop separately.
+    ok = True
+    if test_redraw:
+        ok = any(a.startswith('S,') and b.startswith('R,') and c.startswith('D,')
+                 and a.split(',')[2:] == b.split(',')[2:] == c.split(',')[2:]
+                 for a, b, c in zip(events, events[1:], events[2:]))
+        print(f"[ios] {'OK' if ok else 'FAIL'}  Redraw after skipped invalidation", flush=True)
+    host = directory / 'host.log'
+    if host.is_file():
+        for line in host.read_text(errors='replace').splitlines():
+            if line.startswith('Stories redraw '):
+                print('[ios]', line, file=sys.stderr)
+    if failed or not ok:
+        print('[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw):', file=sys.stderr)
+        for event in events[-12:]:
+            print('[ios]', event, file=sys.stderr)
+    return ok
+
+
 def session(commands, platforms, env, smoke, failed=False, timings=None):
     with tempfile.TemporaryDirectory(prefix='whit-stories-') as tmp:
         work = Path(tmp)
@@ -286,12 +309,8 @@ def session(commands, platforms, env, smoke, failed=False, timings=None):
             for name in platforms:
                 if (work / name).exists() or not status:
                     failed |= not cleaned(work, name)
-            if status and 'ios' in platforms:
-                guest = work / 'ios' / 'guest.csv'
-                if guest.is_file():
-                    lines = guest.read_text(errors='replace').splitlines()
-                    print('[ios] Last UIKit contact:', lines[-1] if lines else 'none', file=sys.stderr)
-        if smoke:
+            if 'ios' in platforms:
+                failed |= not ios_trace(work / 'ios', status, env.get('WHIT_TEST_REDRAW') == '1')
             print('[smoke] FAIL' if status or failed else '[smoke] OK', flush=True)
         return status or int(failed)
 

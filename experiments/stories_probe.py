@@ -92,6 +92,13 @@ def diagnose(env, platforms, *, verbose, smoke):
         if group == 'ios' and sys.platform != 'darwin':
             report(False, 'iOS requires macOS', 'Use a Mac or pass --only android.')
             continue
+        if group == 'android':
+            # environment() has promoted the legacy fallback to ANDROID_HOME.
+            # Gradle compares path strings even for a symlink and its target.
+            legacy = env.pop('ANDROID_SDK_ROOT', None)
+            if legacy and str(Path(legacy).resolve()) != env['ANDROID_HOME']:
+                report(False, f"ANDROID_HOME={env['ANDROID_HOME']} conflicts with ANDROID_SDK_ROOT={legacy}",
+                       'Set ANDROID_HOME to the intended SDK and unset ANDROID_SDK_ROOT.')
         sys.path.insert(0, str(HERE / (group + '-device')))
         try:
             if group == 'ios':
