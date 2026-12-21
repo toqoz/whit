@@ -256,16 +256,19 @@ impl CatalogSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::SearchPayload;
 
     #[test]
     fn item_write_refreshes_list_and_only_matching_details() {
         let session = CatalogSession::new();
         session.add.run_command("Tea".into());
         session.add.run_command("Water".into());
-        let _list = session.searches.observe(String::new(), 0, false);
+        let list = session.searches.observe("Cof".into(), 0, false);
         let a = session.details.observe(1, 0, false);
         let b = session.details.observe(2, 0, false);
         assert!(session.searches.run_one());
+        let before = list.snapshot(None).unwrap();
+        assert!(matches!(before.payload, SearchPayload::Updated { value } if value.is_empty()));
         assert!(session.details.run_one() && session.details.run_one());
         session.details.take_changed();
         session.rename.run_command(Rename {
@@ -274,6 +277,8 @@ mod tests {
         });
         assert_eq!(session.details.take_changed(), vec![a.token()]);
         assert!(session.searches.run_one());
+        let after = list.snapshot(before.revision).unwrap();
+        assert!(matches!(after.payload, SearchPayload::Updated { value } if value == ["Coffee"]));
         assert!(session.details.run_one() && !session.details.run_one());
         assert!(
             matches!(a.snapshot(None).unwrap().payload, DetailPayload::Updated{value} if value == "Coffee")

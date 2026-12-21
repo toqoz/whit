@@ -1,4 +1,60 @@
-# Whit Query host drivers
+# Whit Query
+
+Views searching for the same text share a cached result or a single
+in-flight read. Each view can keep showing its own previous results
+while a new search runs.
+
+[Define a Rust query](rust/README.md#a-rust-query-with-native-bindings) ·
+[Use a generated model](rust/README.md#use-a-generated-model) ·
+[Write through a command](rust/README.md#write-through-a-command) ·
+[Paging](rust/README.md#bidirectional-paging) ·
+[Run the Rust example](rust/README.md#try-it)
+
+## Connect a query and a command
+
+In the [product search example](../README.md#write-once-stay-in-sync),
+the query reads `Products` and the rename command writes `Products`.
+Give both the same `Arc<Catalog>` and connect them to one change bus per
+session.
+
+```rust
+let bus = whit_query::changes::ChangeBus::default();
+let searches = SearchStore::new(8, catalog.clone());
+searches.connect(&bus);
+let rename = RenameCommand::new(&bus, catalog);
+```
+
+Keep both handles on the session. Run the generated command from the
+editor. After a successful rename, the driver reruns the open search in
+the background. The new snapshot can arrive after the command returns.
+Calling the original Rust function directly bypasses notification.
+
+The [Catalog session](../examples/catalog/src/writes.rs) also uses item
+IDs so that other products' detail views stay untouched. Run its test
+from the repository root to check the search results before and after
+renaming *Tea* to *Coffee*.
+
+```sh
+cargo test --locked --manifest-path examples/catalog/Cargo.toml item_write_refreshes_list_and_only_matching_details
+```
+
+## Refresh after a SQLite commit
+
+The [SQLite adapter](rust/whit-query-sqlite/README.md) can learn which
+tables a query reads or check your declarations against the SQL. The
+[library example](rust/whit-query-sqlite/examples/library.rs) adds a book
+and shows the new title in an existing search after the transaction commits.
+
+```sh
+cargo run --locked -p whit-query-sqlite --example library
+```
+
+## Host drivers
+
+The [SwiftUI](../examples/catalog/swift/CatalogView.swift) and
+[Compose](../examples/catalog/compose/CatalogList.kt) integrations are
+experimental. Their APIs can change. The drivers deliver results through
+Swift `AsyncStream` and Kotlin `Flow`.
 
 Use one generated Queries instance per Rust store. Each instance owns a driver. Each driver drains observer tokens, reads complete values on background workers, and sleeps until the next deadline or an explicit wake. The generated methods wake the driver automatically. Stores connected to a session change bus wake automatically after a matching command commits. For changes outside the bus, invalidate the affected keys through the generated Queries instance. If Rust already queued the work, call wake directly.
 
