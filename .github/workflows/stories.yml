@@ -18,7 +18,9 @@ jobs:
       matrix:
         # Keep the slower Intel VM for explicit joint checks only. It uses
         # software graphics and does not measure host GPU performance.
-        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["both"]' || '["android","ios"]') }}
+        # This workflow lives on the experiment branch. A tagged push there
+        # can request the joint test before dispatch is available on main.
+        mode: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stories-both]')) && '["both"]' || '["android","ios"]') }}
     runs-on: ${{ matrix.mode == 'android' && 'ubuntu-latest' || matrix.mode == 'ios' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 25
     steps:
@@ -47,8 +49,13 @@ jobs:
             sudo chgrp "$(id -gn)" /dev/kvm
             sudo chmod g+rw /dev/kvm
           fi
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;x86_64" > /dev/null
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ "$RUNNER_OS" == macOS ]]; then sdkmanager=$(command -v sdkmanager); fi
+          "$sdkmanager" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;x86_64" > /dev/null
           gradle -p experiments/android-device :app:assembleDebug --no-daemon
+      - name: Build the shared bridge before starting the joint boot timer
+        if: matrix.mode == 'both'
+        run: cargo build --locked --release --manifest-path experiments/ios-device/bridge/Cargo.toml
       - name: Exercise real native canvases from one browser
         env:
           MODE: ${{ matrix.mode }}

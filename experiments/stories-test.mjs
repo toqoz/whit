@@ -89,6 +89,7 @@ async function twoFingers() {
   await send('touchMove',[[.4,.5],[.8,.25]]);
   const end = [[.7,.3],[.25,.65]];
   await send('touchMove',end);
+  await page.screenshot({path:resolve(out,'together.png'),fullPage:true});
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await check(end,orange);
   await cdp.detach();
