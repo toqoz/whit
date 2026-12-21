@@ -1,0 +1,15 @@
+[package]
+name = "whit-uniffi-runtime"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "UniFFI runtime alias with bounded panic delivery for synchronous exports"
+publish = false
+
+[dependencies]
+upstream = { package = "uniffi", version = "=0.33.0" }
+whit-uniffi = { path = ".." }
+
+[features]
+cli = ["upstream/cli"]

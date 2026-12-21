@@ -945,7 +945,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "555ca4a960ec148b0448352af0e06b41c11c553c544cf729d6309ce5fc31841b"
 dependencies = [
  "anyhow",
+ "camino",
  "cargo_metadata",
+ "clap",
  "uniffi_bindgen",
  "uniffi_core",
  "uniffi_macros",
@@ -1230,6 +1232,7 @@ dependencies = [
  "whit-sqlite",
  "whit-stack-capture",
  "whit-uniffi",
+ "whit-uniffi-runtime",
 ]
 
 [[package]]
@@ -1243,7 +1246,15 @@ dependencies = [
 name = "whit-uniffi-redacted"
 version = "0.1.0"
 dependencies = [
+ "whit-uniffi-runtime",
+]
+
+[[package]]
+name = "whit-uniffi-runtime"
+version = "0.1.0"
+dependencies = [
  "uniffi",
+ "whit-uniffi",
 ]
 
 [[package]]
