@@ -24,6 +24,8 @@ pub mod events {
     pub const UNSUPPORTED: (&str, &str) = ("whit_sync", "sync.unsupported");
     /// Once per committed move of an unreadable request into quarantine.
     pub const QUARANTINED: (&str, &str) = ("whit_sync", "sync.quarantined");
+    /// Once per committed rejection of an unsent revision during preparation.
+    pub const PREPARE_REJECTED: (&str, &str) = ("whit_sync", "sync.prepare_rejected");
     /// Once when a worker fails, after releasing waiters and before the handler.
     pub const WORKER_FAILED: (&str, &str) = ("whit_sync", "sync.worker_failed");
 }
@@ -245,17 +247,44 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned> Outbox<K, R> {
                 request,
             }));
         }
-        let Some(request) = push.prepare(tx, key)? else {
-            tx.execute(
-                "DELETE FROM sync_outbox WHERE seq=?1 AND frozen IS NULL",
-                params![seq],
-            )?;
-            return Ok(Reservation::Skipped);
+        // The callback may schedule another edit, even for this key. Only
+        // consume or freeze the revision we handed to it.
+        let request = match push.prepare(tx, key)? {
+            Prepare::Ready(request) => request,
+            outcome @ (Prepare::Skip | Prepare::Reject) => {
+                let removed = tx.execute(
+                    "DELETE FROM sync_outbox WHERE seq=?1 AND revision=?2 AND frozen IS NULL",
+                    params![seq, revision],
+                )?;
+                // A callback may have cancelled the schedule or superseded
+                // it. Only a replacement needs another pass through the queue.
+                let rescheduled = if removed == 0 {
+                    let current = tx.optional(
+                        "SELECT seq,revision FROM sync_outbox WHERE queue=?1 AND target=?2",
+                        params![self.name, key],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    if current == Some((seq, revision)) {
+                        return Err(Error::Invalid("outbox revision was not consumed").into());
+                    }
+                    current.is_some()
+                } else {
+                    false
+                };
+                return Ok(Reservation::Consumed {
+                    rejected: matches!(outcome, Prepare::Reject),
+                    rescheduled,
+                });
+            }
         };
-        tx.execute(
-            "UPDATE sync_outbox SET frozen=revision, owner=?2, payload=?3, payload_version=?4 WHERE seq=?1",
-            params![seq, push.owner(), encode(&request)?, self.version],
-        )?;
+        if tx.execute(
+            "UPDATE sync_outbox SET frozen=?2, payload=?3, payload_version=?4
+             WHERE seq=?1 AND frozen IS NULL",
+            params![seq, revision, encode(&request)?, self.version],
+        )? == 0
+        {
+            return Ok(Reservation::Skipped);
+        }
         Ok(Reservation::Ready(Attempt {
             seq,
             revision,
@@ -372,6 +401,19 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
                     Reservation::Ready(a) => a,
                     Reservation::Skipped => {
                         self.batch.forget((seq, revision));
+                        continue;
+                    }
+                    Reservation::Consumed {
+                        rejected,
+                        rescheduled,
+                    } => {
+                        self.batch.forget((seq, revision));
+                        self.rescan |= rescheduled;
+                        if rejected {
+                            self.batch.rejected += 1;
+                            #[cfg(feature = "tracing")]
+                            diagnostics::report!(PREPARE_REJECTED);
+                        }
                         continue;
                     }
                     Reservation::Unsupported(seq, revision) => {
@@ -585,6 +627,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
 enum Reservation<R> {
     Ready(Attempt<R>),
     Skipped,
+    Consumed { rejected: bool, rescheduled: bool },
     Quarantined,
     Unsupported(i64, i64),
 }
@@ -603,7 +646,8 @@ pub struct Batch {
     pub sent: u32,
     /// Unknown outcomes kept for a later run ([`Decision::Retry`]).
     pub retried: u32,
-    /// Definite rejections that consumed their revision ([`Decision::Rejected`]).
+    /// Committed rejections during preparation ([`Prepare::Reject`]) or
+    /// settlement ([`Decision::Rejected`]).
     pub rejected: u32,
     pub parked: u32,
     /// Undecodable requests moved to `sync_quarantine`.
@@ -748,6 +792,18 @@ impl Batch {
     }
 }
 
+/// Local decision for a scheduled revision that has never been sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Prepare<R> {
+    /// Freeze this request for delivery and replay.
+    Ready(R),
+    /// Consume this revision silently because no work remains.
+    Skip,
+    /// Persist a local failure in the same transaction and consume this
+    /// revision. After commit the batch counts one rejection and scans on.
+    Reject,
+}
+
 pub enum Decision<E> {
     Done,
     /// The app stored a conflict or otherwise took ownership of the latest intent.
@@ -781,8 +837,10 @@ pub trait Push<K, R> {
     fn quarantined(&self, _tx: &Session<'_>, _key: &K) -> Result<(), Self::Error> {
         Ok(())
     }
-    /// None consumes a target with no remaining work.
-    fn prepare(&self, tx: &Session<'_>, key: &K) -> Result<Option<R>, Self::Error>;
+    /// Called only before freezing. Use [`Prepare::Reject`] for a permanent
+    /// failure specific to this revision. Returning an error rolls back
+    /// the transaction and stops the scan.
+    fn prepare(&self, tx: &Session<'_>, key: &K) -> Result<Prepare<R>, Self::Error>;
     /// For Superseded, preserve newer edits while advancing remote metadata.
     fn apply(
         &self,

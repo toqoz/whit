@@ -165,6 +165,7 @@ let subscriber = whit_tracing::event_names(&[
     whit_query::events::LISTENER_DETACHED,
     whit_sync::events::UNSUPPORTED,
     whit_sync::events::QUARANTINED,
+    whit_sync::events::PREPARE_REJECTED,
     whit_sync::events::WORKER_FAILED,
 ], move |name| events.try_send(name));
 tracing::subscriber::set_global_default(subscriber)?;

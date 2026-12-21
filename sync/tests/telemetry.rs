@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Batch, Decision, Engine, Failure, Handler, Options, Outbox, Pull, PullOutcome, Push, Report,
-    Revision, Runner, Step, StepFailure, Worker,
+    Batch, Decision, Engine, Failure, Handler, Options, Outbox, Prepare, Pull, PullOutcome, Push,
+    Report, Revision, Runner, Step, StepFailure, Worker,
 };
 
 #[derive(Clone, Default)]
@@ -45,8 +45,9 @@ impl Push<String, String> for Transport {
     fn owner(&self) -> &str {
         "private-owner"
     }
-    fn prepare(&self, _: &Session<'_>, _: &String) -> Result<Option<String>, Error> {
-        unreachable!("immutable commands are already frozen")
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        assert_eq!(key, "bad-edit", "immutable commands are already frozen");
+        Ok(Prepare::Reject)
     }
     fn apply(
         &self,
@@ -67,7 +68,7 @@ impl Push<String, String> for Transport {
 // Check events separately from the unit tests. Parallel scans there
 // can first register them on a thread without our scoped subscriber.
 #[test]
-fn report_unsupported_once_per_batch_and_quarantine_only_committed_rows() {
+fn report_unsupported_once_per_batch_and_recovery_only_after_commit() {
     use whit_sync::{SCHEMA, events};
 
     let dir = tempfile::tempdir().unwrap();
@@ -109,10 +110,16 @@ fn report_unsupported_once_per_batch_and_quarantine_only_committed_rows() {
         Ok(())
     };
     let (tx, rx) = mpsc::channel();
-    let subscriber =
-        whit_tracing::event_names(&[events::QUARANTINED, events::UNSUPPORTED], move |name| {
+    let subscriber = whit_tracing::event_names(
+        &[
+            events::QUARANTINED,
+            events::UNSUPPORTED,
+            events::PREPARE_REJECTED,
+        ],
+        move |name| {
             tx.send(name).unwrap();
-        });
+        },
+    );
     tracing::subscriber::with_default(subscriber, || {
         let mut batch = Batch::default();
         assert!(scan(&mut batch).is_err());
@@ -131,6 +138,26 @@ fn report_unsupported_once_per_batch_and_quarantine_only_committed_rows() {
         scan(&mut next).unwrap();
         assert_eq!((next.quarantined, next.unsupported), (0, 2));
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.unsupported"]);
+
+        // A deferred constraint can fail after prepare returned Reject.
+        db.write(|tx| {
+            queue.schedule(tx, "bad-edit".into(), sink.owner())?;
+            tx.execute(
+                "INSERT INTO blocker SELECT seq FROM sync_outbox WHERE target='bad-edit'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(scan(&mut next).is_err());
+        assert_eq!(next.rejected, 0);
+        assert!(rx.try_recv().is_err());
+        db.write(|tx| tx.execute("DELETE FROM blocker", []).map(|_| ()))
+            .unwrap();
+        scan(&mut next).unwrap();
+        scan(&mut next).unwrap();
+        assert_eq!(next.rejected, 1);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.prepare_rejected"]);
     });
 }
 

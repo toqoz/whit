@@ -10,7 +10,7 @@ use std::{
 };
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Backoff, Batch, Decision, Engine, Failure, Handler, Options, Outbox, OutboxScheduled,
+    Backoff, Batch, Decision, Engine, Failure, Handler, Options, Outbox, OutboxScheduled, Prepare,
     PullOutcome, Push, Revision, SCHEMA, Step, Worker,
 };
 
@@ -262,8 +262,8 @@ impl Push<String, String> for Sink {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,

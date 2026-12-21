@@ -2,8 +2,8 @@
 use std::time::{Duration, Instant};
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Backoff, Decision, Driver, Event, Failure, Job, Next, Outbox, Pull, Push, PushReport, Report,
-    Revision, Runner, SCHEMA, Step, StepFailure,
+    Backoff, Decision, Driver, Event, Failure, Job, Next, Outbox, Prepare, Pull, Push, PushReport,
+    Report, Revision, Runner, SCHEMA, Step, StepFailure,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -396,8 +396,8 @@ impl Push<String, String> for Sink {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,
@@ -730,8 +730,8 @@ impl Push<String, String> for Stopper {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,

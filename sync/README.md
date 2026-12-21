@@ -16,7 +16,7 @@ Choose a stable SQLite key encoding.
 
 ```rust
 use whit_sqlite::{Config, Database, Error, Session};
-use whit_sync::{Decision, Outbox, Push, Revision, Runner, SCHEMA};
+use whit_sync::{Decision, Outbox, Prepare, Push, Revision, Runner, SCHEMA};
 
 const SUBMIT: Outbox<String, String> = Outbox::new("submit");
 
@@ -28,7 +28,7 @@ impl Push<String, String> for Client {
 
     fn owner(&self) -> &str { "account" }
 
-    fn prepare(&self, _: &Session<'_>, _: &String) -> Result<Option<String>, Error> {
+    fn prepare(&self, _: &Session<'_>, _: &String) -> Result<Prepare<String>, Error> {
         // Immutable commands already contain a request.
         unreachable!()
     }
@@ -86,8 +86,15 @@ idempotent operation or a stable server-side deduplication key.
   Funnel every write to a synced table through these paths, since no
   trigger schedules a missed write.
 - Use `schedule` for mutable state. Repeated edits coalesce until
-  `Push::prepare` freezes a request. A later edit survives acknowledgement
-  of that request. Check `Revision::Superseded` before applying remote data.
+  `Push::prepare` returns `Prepare::Ready(request)`. Whit freezes the
+  request for replay. A later edit survives acknowledgement of that
+  request. Check `Revision::Superseded` before applying remote data.
+- Return `Prepare::Skip` when no work remains. For an invalid unsent edit,
+  record its failure in the transaction and return `Prepare::Reject`.
+  Both consume only the revision being prepared and continue the scan
+  without a transport call. Only a committed rejection increments
+  `batch.rejected`. Return `Err` to roll back and stop the scan, for
+  example if a database write fails. Frozen requests bypass preparation.
 - Use `enqueue` for independent commands with unique IDs. Never store
   credentials in the request. Payloads and checkpoints persist in SQLite.
 - `Retry` preserves the frozen request. `Rejected` consumes the attempted
@@ -173,7 +180,7 @@ use std::sync::Arc;
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
     Batch, Decision, Engine, Failure, Handler, JobKind, Outbox, OutboxScheduled,
-    PullOutcome, Push, Report, Revision, SCHEMA,
+    Prepare, PullOutcome, Push, Report, Revision, SCHEMA,
 };
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -182,7 +189,7 @@ const NOTES: Outbox<String, String> = Outbox::new("notes");
 #     type Reply = bool;
 #     type Error = Error;
 #     fn owner(&self) -> &str { "account" }
-#     fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> { Ok(Some(key.clone())) }
+#     fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> { Ok(Prepare::Ready(key.clone())) }
 #     fn apply(&self, _: &Session<'_>, _: &String, _: &String, ok: bool, _: Revision) -> Result<Decision<Error>, Error> {
 #         Ok(if ok { Decision::Done } else { Decision::Retry })
 #     }
@@ -438,12 +445,14 @@ tracing = ["whit-sync/tracing", "dep:tracing"]
 | `sync.pull.commit` | Cursor validation, application import and cursor update in one transaction. |
 | `sync.unsupported` | Once per batch that finds a newer format. The row stays queued, so another batch can report it again. |
 | `sync.quarantined` | Once per unreadable request after the move to quarantine commits. |
+| `sync.prepare_rejected` | Once per unsent revision rejected by the app, after commit. |
 | `sync.worker_failed` | Once per abnormal worker termination, after releasing waiters and before calling `Handler::worker_failed`. |
 
-For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED` and
+For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED`, `PREPARE_REJECTED` and
 `WORKER_FAILED` from `whit_sync::events`. Each constant is an exact
 `(target, name)` pair available with the `tracing` feature. For counts,
-read `batch.unsupported` and `batch.quarantined` in `Handler::finished`.
+read `batch.unsupported`, `batch.quarantined` and `batch.rejected` in
+`Handler::finished`. The rejected total also includes `Decision::Rejected` from settlement.
 Ordinary job errors and deliberate shutdown never emit `WORKER_FAILED`.
 
 A run ends with `drained`, `scan_limit`, `interrupted` or `failed`.
