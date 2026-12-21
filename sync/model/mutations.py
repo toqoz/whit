@@ -16,6 +16,8 @@ WAIT = "return due.map_or(Next::Idle, Next::WaitUntil);"
 # The model must report the expected violation. A compiler error, a missing
 # test or an unrelated assertion must never count as a detected fault.
 FAULTS = [
+    # Temporary CI negative control. All deadlines in this model are at most 4s away.
+    ("NoExtraSync", TAKE, "self.sync_retry.alarm.take_due(now + Duration::from_secs(4));"),
     ("NoExtraSync", TAKE, "self.sync_retry.alarm.take_due(now);"),
     ("RetryStarts", CHOOSE, "if self.refresh || self.sync {"),
     ("RefreshStarts", CHOOSE, "if self.sync || self.sync_retry.alarm.is_due(now) {"),
