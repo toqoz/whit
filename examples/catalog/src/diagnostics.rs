@@ -29,12 +29,19 @@ pub fn install_catalog_panic_reports(sink: Box<dyn WhitLogSink>) -> bool {
         #[cfg(debug_assertions)]
         previous(info);
     }));
-    // CI builds a separate Release fixture. No runtime flag can trigger this.
+    // Only a Release build compiled as the CI fixture can reach either probe.
     #[cfg(not(debug_assertions))]
     if option_env!("WHIT_CATALOG_CI_PANIC") == Some("1") {
         #[inline(never)]
         fn probe() {
             panic!("Catalog release probe");
+        }
+        #[cfg(target_os = "ios")]
+        if std::env::var_os("WHIT_CATALOG_CI_FATAL").is_some() {
+            // Identify this launch independently of the asynchronous reporter.
+            // UniFFI catches the panic and the generated Swift try! terminates.
+            eprintln!("Catalog fatal probe pid={}", std::process::id());
+            probe();
         }
         let _ = panic::catch_unwind(probe);
     }

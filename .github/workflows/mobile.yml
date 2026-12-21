@@ -237,6 +237,8 @@ jobs:
           test -n "$uuid"
           xcrun dwarfdump --uuid "$symbols" | grep -F "$uuid"
           xcrun dwarfdump --debug-line "$symbols" | grep -F '.rs"' | sed -n '1,5p'
-      - name: Recover the Release panic from public simulator logs
-        timeout-minutes: 6
-        run: python3 examples/catalog/mobile/ios/check-logbox.py "$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator" --release
+      - name: Recover the Release panic and measure OSLog after Swift try! exits
+        timeout-minutes: 9
+        run: |
+          python3 examples/catalog/mobile/ios/check-logbox.py \
+            "$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator" --release --fatal-trials 10

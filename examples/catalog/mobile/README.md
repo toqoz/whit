@@ -34,6 +34,16 @@ installing the hook. Both checks recover the panic line from the markers
 and reject the test payload in the system log. Leave the variable unset
 for ordinary builds.
 
+The iOS simulator job also launches the Release fixture ten times with
+`WHIT_CATALOG_CI_FATAL=1` in the app environment. The same panic escapes
+to UniFFI and the generated Swift `try!` ends the process. The job checks
+the terminal diagnostic separately, then reads only the public Whit OSLog
+entries for each process. It reports how often the location, component
+frames and the panic line decoded from those frames survived. Missing
+reports count as observations, including zero deliveries. A final caught
+panic must still pass the full symbolication check. These counts describe
+the simulator run, not a delivery guarantee on devices.
+
 ## Build
 
 Run these commands in this directory. Both IDEs run [Whit Build](../../../cli)

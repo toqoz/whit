@@ -6,7 +6,7 @@ import subprocess
 import time
 
 
-def check_panic(read_log, symbols, image, *, release):
+def patterns(image, *, release):
     # The hook, caller and panic live in the same file. Require the panic line.
     source = Path(__file__).resolve().parents[1] / "src/diagnostics.rs"
     message = "Catalog release probe" if release else "Catalog LogBox demo"
@@ -18,7 +18,20 @@ def check_panic(read_log, symbols, image, *, release):
     # Release can have only line tables. Debug must also recover the function.
     name = "" if release else "demo_catalog_panic"
     origin = re.compile(rf" => .*{name}.*diagnostics\.rs:{site}\b")
+    return message, header, marker, origin
+
+
+def symbolize(symbols, frames, *, strict=False):
     whit = Path(os.environ.get("CARGO_TARGET_DIR", "target")) / "debug/whit"
+    args = [whit, "symbolize", "--symbols", symbols]
+    if strict:
+        args.append("--strict")
+    # Do not feed the header, function names or source paths to the decoder.
+    return subprocess.run(args, text=True, input="\n".join(frames), capture_output=True, timeout=30)
+
+
+def check_panic(read_log, symbols, image, *, release):
+    message, header, marker, origin = patterns(image, release=release)
     deadline = time.monotonic() + 75
     info = ""
     while time.monotonic() < deadline:
@@ -31,9 +44,7 @@ def check_panic(read_log, symbols, image, *, release):
         info = f"{len(frames)} matching frames, panic location found: {bool(location)}"
         if not frames or not location:
             continue
-        # Do not feed the header, function names or source paths to the decoder.
-        result = subprocess.run([whit, "symbolize", "--symbols", symbols], text=True,
-                                input="\n".join(frames), capture_output=True, timeout=30)
+        result = symbolize(symbols, frames)
         for line in result.stdout.splitlines():
             if origin.search(line):
                 if result.returncode:
@@ -41,8 +52,10 @@ def check_panic(read_log, symbols, image, *, release):
                 for summary in result.stderr.splitlines():
                     if summary.startswith("whit: component "):
                         print(summary)
-                subprocess.run([whit, "symbolize", "--strict", "--symbols", symbols],
-                               input=marker.search(line)[0], text=True, check=True, timeout=30)
+                strict = symbolize(symbols, [marker.search(line)[0]], strict=True)
+                if strict.returncode:
+                    raise RuntimeError(strict.stderr)
+                print(strict.stdout.strip())
                 print(f"Recovered {location[0]} from {image}")
                 return
         relevant = [line for line in result.stdout.splitlines() if "diagnostics.rs" in line]
