@@ -20,8 +20,9 @@ timings below are from the earlier single-path experiments.
 These are independent 960 × 576 frames from the two test runs at the last
 held waypoint of the 320 CSS pixel drag. They are unmodified PNG exports of
 the streamed components. In both runs the 480 CSS pixel drag produced the
-same PNG as the 320 CSS pixel drag on that platform. The catalog currently
-opens one interactive platform at a time.
+same PNG as the 320 CSS pixel drag on that platform. The [shared viewer](viewer.md)
+now opens both platforms side by side. The standalone commands below
+launch Android only.
 
 ## Run one session
 
@@ -52,10 +53,12 @@ ready for reconnection. A hard kill can bypass cleanup.
    centers a ComposeView in an opaque magenta surround at 3× density. Each
    remount changes its Compose key. The app has no Internet permission.
 2. [The launcher](android-device/launch.py) forwards a Unix socket
-   through ADB to an abstract socket unique to one Activity instance. The
+   through ADB to an abstract socket owned by a session ViewModel. The
    endpoint and view coordinates are published together after a focused
-   frame commits. Shutdown wakes any blocked accept call. The debug fixture
-   checks the session token before enabling frame delivery. The
+   frame commits. The authenticated connection, pad state and bounded
+   input queue survive configuration changes. During a drag, the new view
+   gets its own down event at the held position before queued moves resume.
+   The debug fixture checks the session token before enabling frame delivery. The
    [bridge](ios-device/bridge/main.rs) serves the catalog on loopback after
    receiving the first complete frame.
 3. The page sends normalized single-pointer events. The fixture uses a
@@ -91,9 +94,15 @@ python3 experiments/android-stories.py "$out" "$out/warm"
 python3 experiments/story-motion.py "$out" "$out/warm"
 ```
 
-- The automated launch forces Activity recreation before publishing the
-  endpoint. This checks the startup race seen in the [second
-  trial](https://github.com/toqoz/whit/actions/runs/50688922335).
+- The automated launch forces Activity recreation after authentication
+  before publishing the first frame. It must reuse the connection. This
+  exercises the [startup disconnect](https://github.com/toqoz/whit/actions/runs/50705743100)
+  that occurred when the Activity owned the socket. The first remount
+  after the timing trials forces another replacement during a press.
+  The test checks that the replacement gets the held touch and responds
+  to the next move. The trace must show the old view's cancel and the
+  replacement's restored down at the same coordinates with the same
+  browser event ID, followed by a move and a release.
 - The optional [interrupt test](android-device/interrupt.py) then boots
   a separate disposable AVD on the interactive path. It fetches the
   catalog after the first frame, sends SIGINT to the launcher and checks
@@ -106,8 +115,10 @@ python3 experiments/story-motion.py "$out" "$out/warm"
   log, including phase, order and position to within 1.1 physical pixels.
 - [The second test](android-device/session.mjs) reconnects, drives a swipe
   through Android's input service, remounts and interacts ten times, and
-  verifies the process ID. While the last drag is held, the test compares
-  the canvas with an independent crop from Android screencap. This one
+  verifies the process ID. It reads the current screen coordinates of the
+  same session before the swipe and again before capturing the reference.
+  While the last drag is held, the test compares the canvas with an
+  independent crop from Android screencap. This one
   screenshot stays outside the streaming path and timing trials. The test
   rejects a discrepancy over two RGB levels on 0.1% or more pixels.
 - The primary latency is from the browser input handler to the matching
@@ -153,8 +164,10 @@ The [next trial](https://github.com/toqoz/whit/actions/runs/50690119414)
 reported bounds but never delivered a recognized frame. It provides no
 timings. The updated fixture waits for focus and frame commit before
 publishing its endpoint, and the bridge now times out on a missing frame
-before printing the URL. This only covers setup. The session does not
-migrate across an Activity restart after the connection is established.
+before printing the URL. That change only covered setup. The subsequent
+viewer work moved the authenticated socket into a retained ViewModel.
+The view itself can still be replaced during configuration changes.
+An in-flight touch is not replayed across a remount.
 
 The first AOSP run matched 139/139 contacts on each pass. Its independent
 Android gesture produced 31 moves. A held marker at (660, 180) matched

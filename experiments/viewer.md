@@ -1,0 +1,92 @@
+# Whit Stories · iOS and Android
+
+Run the same Position pad story in UIKit and Jetpack Compose. One local
+page shows both live 320 × 192 controls. Drag on either side, move both
+with two fingers on a touch screen, or reset one while keeping the other
+in place. The scale control changes both displays together. Narrow windows
+stack the previews. The crosshairs, marker and in-pad coordinates are the
+actual pixels returned by each device. The footer reports viewer input.
+See [the same gesture captured independently on each platform](android-stories.md#the-same-gesture-in-both-previews).
+
+## Start
+
+For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator
+runtime for iPhone 17, Python 3.9+, stable Rust, JDK 17, Gradle 8.14.3 and
+the Android SDK command-line tools. Use an Apple silicon Mac with VM
+acceleration. Select Xcode with DEVELOPER_DIR if needed. Use the usual
+Android Studio SDK location or set ANDROID_HOME. Install the arm64 image
+and build tools with
+
+```sh
+sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;arm64-v8a"
+```
+
+From the repository root run
+
+```sh
+python3 experiments/stories.py
+```
+
+Open the printed private loopback URL in one Chromium tab. Each preview
+becomes interactive on its first frame. The terminal shows per-platform
+startup logs. If one launcher fails, the other stays usable. Stop with
+Ctrl+C to remove the temporary simulator and AVD. Closing the tab allows
+reconnection and keeps the devices alive. Build caches and the shared ADB
+server have independent lifetimes. Forced process termination can bypass
+cleanup.
+
+Use `--only ios` or `--only android` to run one side. Linux with KVM
+can run the Android side with the x86_64 image. For detailed setup see
+the [iOS](ios-stories.md) and [Android](android-stories.md) experiments.
+Android uses PixelCopy and SwiftShader by default. The optional
+[host graphics check](android-capture.md) is separate from viewer testing.
+
+## Connections
+
+The [launcher](stories.py) builds the [Rust bridge](ios-device/bridge/main.rs)
+once and starts both fixtures in parallel. It serves the shared UI and
+answers discovery requests on a random loopback port under an unguessable
+session path. Each bridge checks the exact viewer Origin, its own Host
+and its own random path. The page connects directly to each WebSocket.
+No frames or pointer events pass through the launcher. Discovery ends
+once both sides are live or unavailable.
+
+Each [preview](ios-device/app.js) has independent contact state, input
+sequence numbers, frame acknowledgements and a decoder. Release or loss
+of capture ends only that contact. A reset remounts the selected native
+control in its running process. iOS uses the existing app-container
+[session FIFO](ios-session.md) and Android replaces the Compose key. The
+browser keeps the same socket through the remount.
+
+## Scope and checks
+
+This experiment runs one fixture per platform, with one active pointer
+per fixture. The viewer does not embed device windows. Saved comparisons,
+Web storage and a general story registry are outside this first integration.
+There is no new production CLI subcommand.
+
+[Browser checks](stories-test.mjs) read rendered marker colors during
+each drag, on release and after resetting. The paired case also compares
+the untouched canvas before and after each operation, then drives two
+overlapping touch contacts. Run the launcher tests without native SDKs
+with `python3 experiments/test_stories.py`.
+
+The [native jobs](../.github/workflows/stories.yml) run UIKit on a
+macOS host and Compose on a Linux host independently on push. The
+[input isolation job](../.github/workflows/viewer-pair.yml) runs both
+real bridge processes together with [deterministic test frames](test_viewer_pair.py).
+It checks the browser and both connections without either device.
+
+To exercise both live devices on a Mac, start the viewer above, then
+run the following in a second terminal at the repository root with
+Chrome and Node 22+ installed. Paste the private URL at the prompt.
+Keep other tabs for this session closed while the test is running.
+
+```sh
+tmp=$(mktemp -d)
+npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+printf 'Viewer URL> '
+read -r url
+node experiments/stories-test.mjs "$tmp" "$tmp/screens" "$url" both
+echo "$tmp/screens"
+```

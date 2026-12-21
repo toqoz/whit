@@ -5,6 +5,9 @@ crosshairs, numeric readout and dot inside the pad are drawn by the iPhone
 simulator. The page uses a canvas to display the incoming pixels. Its status,
 input coordinates and frame counter are local.
 
+Use the [shared viewer](viewer.md) to interact with UIKit and Jetpack
+Compose side by side. The instructions below launch UIKit alone.
+
 See [foreground presentation](ios-presentation.md) for the companion
 interactive Metal viewer and timing to the first matching window pixels.
 
