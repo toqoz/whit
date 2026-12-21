@@ -1,0 +1,12 @@
+[package]
+name = "whit-stack-capture"
+version = "0.1.0"
+description = "Bounded stack capture for Whit panic hooks"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+# Recheck the backend and its synchronization requirements before upgrading.
+backtrace = { version = "=0.3.77", default-features = false }

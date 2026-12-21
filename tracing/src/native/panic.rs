@@ -1,8 +1,9 @@
 use super::LogQueue;
-use std::backtrace::Backtrace;
 use std::cell::Cell;
 use std::io;
 use std::panic::PanicHookInfo;
+
+mod stack;
 
 /// Select local panic details independently of tracing. All three fields
 /// default to enabled in both debug and release builds.
@@ -12,8 +13,9 @@ pub struct PanicOptions {
     pub location: bool,
     /// String payloads may contain application data.
     pub message: bool,
-    /// Capture even with RUST_BACKTRACE=0. Symbols can include source paths
-    /// independently of the location setting.
+    /// Capture even with RUST_BACKTRACE=0. Frames include image IDs and
+    /// call-site addresses when available. Debug builds may also resolve
+    /// function names and source basenames independently of location.
     pub backtrace: bool,
 }
 
@@ -85,7 +87,7 @@ impl PanicReporter {
         queue.try_send(Report {
             location,
             message,
-            backtrace: self.options.backtrace.then(Backtrace::force_capture),
+            backtrace: self.options.backtrace.then(whit_stack_capture::capture),
         });
     }
 }
@@ -104,7 +106,7 @@ fn bounded(text: &str, limit: usize) -> String {
 struct Report {
     location: Option<(String, u32, u32)>,
     message: Option<String>,
-    backtrace: Option<Backtrace>,
+    backtrace: Option<Vec<usize>>,
 }
 
 impl Report {
@@ -120,14 +122,6 @@ impl Report {
         if !sink(line.replace(char::is_control, " ")) {
             return false;
         }
-        if let Some(backtrace) = self.backtrace {
-            for frame in backtrace.to_string().lines().take(128) {
-                let text = bounded(frame.trim(), 1000).replace(char::is_control, " ");
-                if !sink(format!("rust.backtrace {text}")) {
-                    return false;
-                }
-            }
-        }
-        true
+        self.backtrace.is_none_or(|ips| stack::deliver(&ips, sink))
     }
 }

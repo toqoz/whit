@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - 'cli/**'
+      - 'tracing/**'
+      - 'tools/test_symbolize_macos.py'
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -20,6 +22,8 @@ on:
   pull_request:
     paths:
       - 'cli/**'
+      - 'tracing/**'
+      - 'tools/test_symbolize_macos.py'
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -63,7 +67,15 @@ jobs:
           test -f "$generated/debug/jniLibs/x86_64/libwhit_catalog.so"
           test ! -e "$generated/debug/jniLibs/arm64-v8a"
           for abi in arm64-v8a x86_64; do
-            test -f "$generated/release/jniLibs/$abi/libwhit_catalog.so"
+            lib="$generated/release/jniLibs/$abi/libwhit_catalog.so"
+            symbols="$generated/release/symbols/$abi/libwhit_catalog.so"
+            test -f "$lib"
+            test -f "$symbols"
+            build_id=$(readelf -n "$lib" | awk '/Build ID:/ { print $3 }')
+            test -n "$build_id"
+            test "$build_id" = "$(readelf -n "$symbols" | awk '/Build ID:/ { print $3 }')"
+            readelf -SW "$symbols" | grep -F ' .debug_line '
+            if readelf -SW "$lib" | grep -F ' .debug_line '; then exit 1; fi
           done
           # Studio builds can place the APK in intermediates. This is the only app build so far.
           apk=$(find build -type f -name '*.apk' -print -quit)
@@ -74,11 +86,12 @@ jobs:
           test -f "$generated/debug/jniLibs/arm64-v8a/libwhit_catalog.so"
           test ! -e "$generated/debug/jniLibs/x86_64"
       - name: Restore the full ABI list without cleaning
-        run: gradle -p examples/catalog/mobile/android :assembleDebug :core:assembleRelease
+        run: gradle -p examples/catalog/mobile/android :assembleDebug :testDebugUnitTest :assembleRelease :core:assembleRelease
       - name: Verify both native libraries and the generated client
         working-directory: examples/catalog/mobile/android
         run: |
           archive=core/build/outputs/aar/core-release.aar
+          if unzip -Z1 "$archive" | grep -E '(^|/)symbols/'; then exit 1; fi
           apk=$(find build/outputs/apk/debug -name '*.apk' -print -quit)
           for abi in arm64-v8a x86_64; do
             unzip -Z1 "$archive" | grep -Fx "jni/$abi/libwhit_catalog.so"
@@ -92,7 +105,7 @@ jobs:
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'whit/query/QueryPosition.class'
       - name: Reject incompatible UniFFI exports across ABIs
         run: python3 tools/test_build.py --android
-      - name: Restore the Catalog editor after Android process death
+      - name: Check Catalog restoration and LogBox on the emulator
         timeout-minutes: 12
         run: |
           sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
@@ -126,6 +139,7 @@ jobs:
           adb shell wm dismiss-keyguard
           adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
           python3 examples/catalog/mobile/android/check-restore.py
+          python3 examples/catalog/mobile/android/check-logbox.py
   android-direct:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -173,13 +187,23 @@ jobs:
           # Only main saves the cache, so pull requests cannot overwrite it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Build the catalog from a clean checkout
+        env:
+          CARGO_PROFILE_DEV_SPLIT_DEBUGINFO: "off"
         working-directory: examples/catalog/mobile
         run: |
           (cd ios && xcodegen generate)
           grep -q 'WhitModels.swift in Sources' ios/Catalog.xcodeproj/project.pbxproj
           xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
+            -derivedDataPath "$RUNNER_TEMP/debug" ARCHS=arm64 ENABLE_DEBUG_DYLIB=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
+      - name: Symbolize both architectures in a universal dSYM
+        run: |
+          cargo build --locked -p whit-build
+          python3 tools/test_symbolize_macos.py
+      - name: Recover a Rust panic from the Catalog simulator log
+        timeout-minutes: 6
+        run: python3 examples/catalog/mobile/ios/check-logbox.py "$RUNNER_TEMP/debug/Build/Products/Debug-iphonesimulator"
       - name: Package release device and universal simulator libraries
         run: |
           cargo run --locked -p whit-build -- build ios --locked --release --xcframework \
@@ -189,3 +213,17 @@ jobs:
           test -f "$framework/Info.plist"
           test -f "$framework/ios-arm64/Headers/module.modulemap"
           xcrun lipo "$framework"/ios-*-simulator/libwhit_catalog.a -verify_arch arm64 x86_64
+      - name: Check Rust line tables in the linked Release app dSYM
+        working-directory: examples/catalog/mobile
+        run: |
+          xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Release \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -derivedDataPath "$RUNNER_TEMP/release" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO \
+            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
+          products="$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator"
+          app="$products/Catalog.app/Catalog"
+          symbols="$products/Catalog.app.dSYM"
+          uuid=$(xcrun dwarfdump --uuid "$app" | awk '/^UUID:/ { print $2 }')
+          test -n "$uuid"
+          xcrun dwarfdump --uuid "$symbols" | grep -F "$uuid"
+          xcrun dwarfdump --debug-line "$symbols" | grep -F '.rs"' | sed -n '1,5p'

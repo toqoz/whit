@@ -1,0 +1,74 @@
+package whit.tracing
+
+import org.junit.Assert.*
+import org.junit.Test
+
+class WhitLogBoxTest {
+    private val box = WhitLogBox()
+    private val state get() = box.state.value
+    private val report = "rust.panic file=note.rs line=12 column=4 message=write failed"
+    private val frame = "rust.backtrace 0: [whit:v1 elf abcd aarch64 0x24] <unknown>"
+
+    @Test fun showNamesFirstAndKeepMarkersForOfflineDecoding() {
+        val component = "[whit:v2 component elf abcd aarch64 0x24]"
+        val external = "[whit:v2 external elf deab aarch64 0x40]"
+        val name = "sample::write at note.rs:12 <- sample::run"
+        val named = "rust.backtrace 2: $component $name"
+        box.report(report)
+        box.report(named)
+        assertEquals("2: $name", displayFrame(state.entries.single().frames.single()))
+        assertEquals("$report\n$named", state.entries.single().text())
+        assertEquals("3: $external", displayFrame("rust.backtrace 3: $external <unknown>"))
+        assertEquals("4: $component", displayFrame("rust.backtrace 4: $component"))
+        assertEquals("0: [whit:v1 elf abcd aarch64 0x24]", displayFrame(frame))
+        assertEquals("5: $name", displayFrame("rust.backtrace 5: $name"))
+        assertEquals("6: [whit:v2 truncated", displayFrame("rust.backtrace 6: [whit:v2 truncated"))
+    }
+
+    @Test fun retainRawFramesOnTheRightPanic() {
+        box.report("log: $report")
+        box.report(frame)
+        assertFalse(state.visible)
+        box.report(report)
+        box.warning("low space")
+        box.report(frame)
+        box.error("rust.backtrace 1: not a frame")
+        box.report("rust.panic message=second")
+        box.report("rust.backtrace 0: caller")
+        val first = state.entries.first()
+        assertEquals("write failed", first.message)
+        assertEquals("note.rs:12:4", first.location)
+        assertEquals("$report\n$frame", first.text())
+        assertEquals("Warning", state.entries[1].title)
+        assertEquals("Error", state.entries[2].title)
+        assertEquals("", state.entries.last().location)
+        assertEquals(listOf("rust.backtrace 0: caller"), state.entries.last().frames)
+    }
+
+    @Test fun framesNeverReopenDismissedOrClearedReports() {
+        box.report(report)
+        assertTrue(state.visible)
+        box.dismiss()
+        box.report(frame)
+        assertFalse(state.visible)
+        assertEquals(1, state.entries.single().frames.size)
+        box.warning("again")
+        assertTrue(state.visible)
+        box.clear()
+        box.report(frame)
+        assertFalse(state.visible)
+        assertTrue(state.entries.isEmpty())
+    }
+
+    @Test fun retainOnlyBoundedUtf8AndFrames() {
+        repeat(25) { box.error("error $it") }
+        assertEquals(20, state.entries.size)
+        assertEquals("error 5", state.entries.first().message)
+        box.warning("a" + "🦀".repeat(1000))
+        val text = state.entries.last().message
+        assertEquals("a" + "🦀".repeat(255) + "…", text)
+        box.report(report)
+        repeat(150) { box.report(frame) }
+        assertEquals(128, state.entries.last().frames.size)
+    }
+}

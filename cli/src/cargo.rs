@@ -119,9 +119,16 @@ impl Project {
             } else {
                 "--crate-type=cdylib"
             });
+        let symbols = args.release && (slice.elf() || matches!(slice, Slice::Apple(_)));
         if args.release {
-            let flags = release_flags(command("check"), scratch, &self.workspace)?;
-            cargo.arg("--release").env("CARGO_ENCODED_RUSTFLAGS", flags);
+            cargo.arg("--release");
+            configure_release(
+                &mut cargo,
+                command("check"),
+                scratch,
+                &self.workspace,
+                symbols,
+            )?;
         }
         if args.locked {
             cargo.arg("--locked");
@@ -135,11 +142,16 @@ impl Project {
         if args.no_default_features {
             cargo.arg("--no-default-features");
         }
-        // Metadata is read before any distributable Android binary is stripped.
-        if !args.no_bindings || args.platform == Platform::Android {
+        // UniFFI and the symbol archive both need an unstripped snapshot.
+        // Apple builds get their UUID when Xcode links the final image.
+        let keep_symbols = symbols || !args.no_bindings;
+        if keep_symbols || args.platform == Platform::Android {
             cargo.arg("--");
-            if !args.no_bindings {
+            if keep_symbols {
                 cargo.arg("-Cstrip=none");
+            }
+            if slice.elf() && (args.release || args.platform == Platform::Android) {
+                cargo.arg("-Clink-arg=-Wl,--build-id=sha1");
             }
             if args.platform == Platform::Android {
                 cargo.arg("-Clink-arg=-Wl,-z,max-page-size=16384");
@@ -181,19 +193,37 @@ impl Project {
 // Ask Cargo for the effective flags through its stable build-script interface.
 // This isolated check shares the component's cwd, toolchain, wrappers and
 // target. Its temporary, dependency-free manifest keeps the check offline.
-fn release_flags(mut check: Command, scratch: &Utf8Path, workspace: &Utf8Path) -> Result<String> {
+fn configure_release(
+    cargo: &mut Command,
+    mut check: Command,
+    scratch: &Utf8Path,
+    workspace: &Utf8Path,
+    symbols: bool,
+) -> Result<()> {
     let probe = tempfile::tempdir_in(scratch)?;
     let root = probe.path().canonicalize()?;
+    // Copy only the workspace debug setting into the probe. Cargo then
+    // resolves its precedence against .cargo/config.toml and the environment.
+    let manifest: toml::Table = toml::from_str(&fs::read_to_string(workspace.join("Cargo.toml"))?)?;
+    let debug = manifest
+        .get("profile")
+        .and_then(|table| table.get("release"))
+        .and_then(|release| release.get("debug"))
+        .map_or_else(|| "false".to_owned(), ToString::to_string);
     fs::write(
         root.join("Cargo.toml"),
-        r#"[workspace]
+        format!(
+            r#"[workspace]
 [package]
 name = "whit-release-flags"
 version = "0.0.0"
 edition = "2021"
 [lib]
 path = "lib.rs"
-"#,
+[profile.release]
+debug = {debug}
+"#
+        ),
     )?;
     fs::write(
         root.join("lib.rs"),
@@ -204,6 +234,7 @@ path = "lib.rs"
         r#"//! Capture the environment Cargo provides to build scripts.
 fn main() {
     std::fs::write("flags", std::env::var("CARGO_ENCODED_RUSTFLAGS").unwrap()).unwrap();
+    std::fs::write("debug", std::env::var("DEBUG").unwrap()).unwrap();
 }"#,
     )?;
     let status = check
@@ -250,7 +281,16 @@ fn main() {
     if !previous.is_empty() {
         flags.push(previous);
     }
-    Ok(flags.join("\x1f"))
+    cargo.env("CARGO_ENCODED_RUSTFLAGS", flags.join("\x1f"));
+    // Keep richer profiles. Include the line tables in the library itself
+    // so the final Xcode link and copied ELF files need no Cargo intermediates.
+    if symbols {
+        if fs::read_to_string(root.join("debug"))? == "false" {
+            cargo.env("CARGO_PROFILE_RELEASE_DEBUG", "line-tables-only");
+        }
+        cargo.env("CARGO_PROFILE_RELEASE_SPLIT_DEBUGINFO", "off");
+    }
+    Ok(())
 }
 
 fn remap(source: &Path, destination: &str) -> Result<String> {

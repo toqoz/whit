@@ -61,6 +61,12 @@ jobs:
             fi
           fi
       - run: bash check.sh
+      - name: Exercise the release panic hook under resolver contention
+        if: matrix.toolchain == 'stable'
+        run: cargo test --locked --release -p whit-tracing --test panic_lock --test panic_reporter
+      - name: Symbolize a stripped release panic and reject stale symbols
+        if: matrix.toolchain == 'stable'
+        run: python3 tools/test_symbolize.py
   kotlin:
     runs-on: ubuntu-latest
     timeout-minutes: 30

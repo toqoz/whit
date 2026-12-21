@@ -3,13 +3,46 @@ import SwiftUI
 import WhitQuery
 import WhitRestore
 
+#if DEBUG
+import WhitLogBox
+
+private final class CatalogPanicLog: WhitLogSink, Sendable {
+    private let system = WhitSystemLog(subsystem: "dev.whit.catalog")
+    private let box: WhitLogBox?
+
+    init(_ box: WhitLogBox?) { self.box = box }
+
+    func writeLine(line: String) {
+        system.writePanicLine(line)
+        box?.report(line)
+    }
+}
+#endif
+
 @main @MainActor
 struct CatalogApp: App {
+    #if DEBUG
+    fileprivate static let logBox = WhitLogBox()
+
+    init() {
+        let args = ProcessInfo.processInfo.arguments
+        let box = args.contains("-whit-logbox-off") ? nil : Self.logBox
+        if !installCatalogPanicReports(sink: CatalogPanicLog(box)) {
+            box?.warning("Could not start the Catalog panic reporter")
+        } else if args.contains("-whit-logbox-demo") {
+            demoCatalogPanic()
+        }
+    }
+    #endif
+
     var body: some Scene {
         WindowGroup {
             RestorationHost(initial: CatalogNavigation()) { session in
                 DirectoryEntry().visitScope(session.navigation.directory, in: session)
             }
+            #if DEBUG
+            .whitLogBox(Self.logBox)
+            #endif
         }
     }
 }
@@ -126,6 +159,9 @@ private struct DirectoryScreen: View {
             .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), onDismiss: { launch.manual?.refresh() }) {
                 if let row = selected, let details = launch.details, let session = launch.session {
                     Editor(row: row, details: details, command: session.rename())
+                        #if DEBUG
+                        .whitLogBox(CatalogApp.logBox)
+                        #endif
                 }
             }
         }
