@@ -64,6 +64,26 @@ class AndroidToolsTest(unittest.TestCase):
         self.assertIn('WHIT_ABI', results['Emulator settings'])
         self.assertIn('WHIT_GPU', results['Emulator settings'])
 
+    def test_apksim_checks_build_tools_only_when_needed(self):
+        self.env.update(WHIT_STORIES_APKSIM='1', PATH=str(self.sdk), WHIT_GPU='invalid')
+        for tool in ('android', 'lsof'):
+            (self.sdk/tool).touch(mode=0o755)
+        with patch.object(tools.fixture, 'current', return_value=False) as current, \
+                patch.object(sys, 'platform', 'darwin'):
+            results = self.checks()
+            self.assertFalse(any(results.values()), results)
+            self.assertIn('platforms;android-36', results)
+            self.assertNotIn('emulator', results)
+            self.assertNotIn('Hardware acceleration', results)
+            self.assertNotIn('Platform tools (adb)', results)
+            current.return_value = True
+            self.env.update(ANDROID_HOME='/missing', JAVA_HOME='/missing')
+            results = self.checks()
+            self.assertIn('Android Stories APK up to date', results)
+            self.assertFalse(any(results.values()), results)
+            (self.sdk/'lsof').unlink()
+            self.assertTrue(self.checks()['lsof'])
+
     def test_missing_wrapper(self):
         with patch.object(tools, 'HERE', self.sdk):
             self.assertTrue(self.checks()['Gradle 9.3.1 wrapper'])

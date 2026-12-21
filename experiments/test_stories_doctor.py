@@ -43,7 +43,7 @@ class DoctorTest(unittest.TestCase):
             self.fail(f'Launcher timed out. Last output: {error.output!r}')
 
     def test_only_is_offline_and_never_launches(self):
-        result = self.cli('doctor', '--only', 'android')
+        result = self.cli('doctor', '--only', 'android', '--emulator')
         self.assertEqual(result.returncode, 0, result.stdout)
         self.assertIn('25.0.5.1', result.stdout)
         self.assertNotIn('[ios]', result.stdout)
@@ -52,10 +52,25 @@ class DoctorTest(unittest.TestCase):
         self.assertEqual(self.cli('--smoke').returncode, 2)
         self.assertEqual(self.cli('doctor', '--benchmark').returncode, 2)
 
+    def test_apksim_is_the_default_and_never_falls_back_silently(self):
+        self.env['WHIT_STORIES_APKSIM'] = '0'
+        for args in ([], ['--apksim']):
+            probe = self.cli('doctor', '--only', 'android', *args)
+            self.assertEqual(probe.returncode, 1, probe.stdout)
+            self.assertIn('Android CLI on PATH', probe.stdout)
+            self.assertIn('--emulator', probe.stdout)
+            self.assertNotIn('Hardware acceleration', probe.stdout)
+        self.tool('android', 'echo unexpected-launch > "$TEST/started"')
+        self.tool('lsof', 'exit 1')
+        for flag in ('--apksim', '--emulator'):
+            self.assertEqual(self.cli('--only', 'ios', flag).returncode, 2)
+        self.assertEqual(self.cli('doctor', '--emulator', '--apksim').returncode, 2)
+        self.assertFalse((self.root/'started').exists())
+
     def test_all_missing_tools_reported_before_smoke(self):
         self.env.update(WHIT_BRIDGE='/missing', JAVA_HOME='/missing',
                         ANDROID_HOME='/missing', CHROMIUM_PATH='/missing')
-        result = self.cli('doctor', '--smoke', '--only', 'android')
+        result = self.cli('doctor', '--smoke', '--only', 'android', '--emulator')
         self.assertEqual(result.returncode, 1)
         for name in ('WHIT_BRIDGE', 'JAVA_HOME', 'ANDROID_HOME', 'Node', 'npm', 'CHROMIUM_PATH'):
             self.assertIn(name, result.stdout)
@@ -95,7 +110,7 @@ class DoctorTest(unittest.TestCase):
                     os.environ['ANDROID_HOME'] = str(home)
                 else:
                     del os.environ['ANDROID_HOME']
-                self.assertEqual(stories.main(only='android'), 0)
+                self.assertEqual(stories.main(only='android', apksim=False), 0)
                 child = session.call_args.args[2]
                 self.assertEqual(child['ANDROID_HOME'], str(sdk.resolve()))
                 self.assertNotIn('ANDROID_SDK_ROOT', child)
@@ -104,7 +119,7 @@ class DoctorTest(unittest.TestCase):
     def test_conflicting_sdk_roots_fail_before_gradle(self):
         self.env['ANDROID_SDK_ROOT'] = str(self.root/'other')
         for command in (['doctor'], []):
-            result = self.cli(*command, '--only', 'android')
+            result = self.cli(*command, '--only', 'android', '--emulator')
             self.assertEqual(result.returncode, 1, result.stdout)
             self.assertIn('ANDROID_HOME', result.stdout)
             self.assertIn('unset ANDROID_SDK_ROOT', result.stdout)
@@ -132,6 +147,19 @@ class DoctorTest(unittest.TestCase):
                                              'Stories retry move id=8 hid=12\n' * count)
             with self.subTest(count=count), patch('stories.print'):
                 self.assertEqual(stories.ios_trace(self.root, False, True), count == 1)
+
+    def test_default_benchmark_runs_three_fresh_processes(self):
+        trials = []
+
+        def session(commands, platforms, env, smoke, timings):
+            trials.append(env['WHIT_STORIES_TRIAL'])
+            timings.update(boot_start=1, boot_end=2, ready=3, frame=4, press=5)
+            return 0
+
+        with patch('stories.diagnose', return_value=['android']), patch('stories.session', session), \
+                patch('stories_benchmark.print'):
+            self.assertEqual(stories.main(only='android', doctor=True, smoke=True, benchmark=True), 0)
+        self.assertEqual(trials, ['apksim'] * 3)
 
     def test_ios_benchmark_brackets_reuse_and_rejects_reinstall(self):
         trials = []
@@ -209,7 +237,7 @@ signal.pause()
                                           (0, '{"ok":false}', 1), (0, 'garbage', 1)]:
             with self.subTest(driver=driver, cleanup=cleanup):
                 self.env.update(DRIVER=str(driver), CLEANUP=cleanup)
-                p = self.cli('doctor', '--only', 'android', '--smoke')
+                p = self.cli('doctor', '--only', 'android', '--emulator', '--smoke')
                 self.assertEqual(p.returncode, expected, p.stdout)
                 self.assertIn('Temporary device cleanup', p.stdout)
                 self.assertNotIn('http://127.0.0.1', p.stdout)
@@ -219,7 +247,7 @@ signal.pause()
         for skip in (False, True):
             if skip:
                 self.env['NO_PRESS'] = '1'
-            p = self.cli('doctor', '--only', 'android', '--smoke', '--benchmark')
+            p = self.cli('doctor', '--only', 'android', '--emulator', '--smoke', '--benchmark')
             self.assertEqual(p.returncode, int(skip), p.stdout)
             self.assertEqual(p.stdout.count('"press":'), 0 if skip else 7)
             pools = (self.root/'pool').read_text().splitlines()

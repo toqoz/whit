@@ -12,7 +12,7 @@ class OverlapTest(unittest.TestCase):
     def exercise(self, trial, result):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            for name in ('run.sh', 'emulator.py', 'android_tools.py'):
+            for name in ('run.sh', 'emulator.py', 'android_tools.py', 'fixture.py'):
                 shutil.copyfile(Path(__file__).with_name(name), root/name)
             (root/'launch.py').write_text("""
 from pathlib import Path

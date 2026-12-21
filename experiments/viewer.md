@@ -8,23 +8,98 @@ stack the previews. The crosshairs, marker and in-pad coordinates are the
 actual pixels returned by each device. The footer reports viewer input.
 See [the same gesture captured independently on each platform](android-stories.md#the-same-gesture-in-both-previews).
 
-## Doctor
+## Start
 
-From the repository root, check both platforms or limit the checks to one.
+On an Apple silicon Mac, run both previews with a single command.
+
+```sh
+python3 experiments/stories.py
+```
+
+Android uses **apksim** by default. It runs the Compose fixture in a fresh
+Android 17 (API 37) process alongside the iOS Simulator. Use `--emulator`
+to run the Android 15 AVD instead. A startup failure stays visible on the
+affected side. Stories never retries with a different Android runtime.
+
+| Preview | Command |
+| --- | --- |
+| UIKit and Compose | `python3 experiments/stories.py` |
+| Compose with apksim | `python3 experiments/stories.py --only android` |
+| Compose with the emulator | `python3 experiments/stories.py --only android --emulator` |
+| UIKit and the Android emulator | `python3 experiments/stories.py --emulator` |
+| UIKit alone | `python3 experiments/stories.py --only ios` |
+
+Open the printed private loopback URL in one Chromium tab. Each preview
+becomes interactive on its first frame. Closing the tab allows reconnection.
+Stop the launcher with Ctrl+C to remove the temporary instances. Build
+caches and the shared ADB server have independent lifetimes. Forced process
+termination can bypass cleanup.
+
+### Setup
+
+Use Python 3.9+ and stable Rust 1.85+. For UIKit, install Xcode with an
+iOS 26 or 27 simulator runtime for iPhone 17. Select Xcode with
+`DEVELOPER_DIR` if needed.
+
+For Android, install JDK 17–25 and the Android SDK with
+`platforms;android-36` and `build-tools;35.0.0`. Use the Android Studio
+SDK location on macOS or set `ANDROID_HOME`. Stories accepts
+`ANDROID_SDK_ROOT` as a fallback. If both are set they must resolve to
+the same SDK for a build. Gradle gets one canonical path.
+
+Install [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
+and put `android` on PATH. The launcher enables its experimental apksim
+pack for the child process. The first launch can download the pack.
+To prepare it ahead of time, especially before benchmarking, run
+
+```sh
+ANDROID_CLI_APKSIM=1 android --no-metrics apksim -- version
+```
+
+The default route automatically builds the debug APK with the included
+Gradle 9.3.1 wrapper. Later launches skip Gradle when the source paths,
+source contents, build files, wrapper and APK match the last successful
+build. Removing the APK or its adjacent `.inputs` file forces a build
+check. No ADB server, AVD, system image or VM acceleration is needed.
+The explicit `--apksim` flag is still accepted.
+
+This experiment targets Android CLI 1.1.17205650 on Apple silicon macOS
+(with `lsof`) and x86_64 Linux (with EGL and GLES, including Mesa
+llvmpipe). It depends on the apksim instance layout and the mapping of
+abstract sockets to temporary files on macOS. The app session argument
+is visible to local process inspection. Use it on a trusted development
+machine. The fixture uses a 480 dpi profile, Compose layer capture and
+explicit RGBA packing. It skips WebView.
+
+### Android emulator
+
+Use `--emulator` for Android 15, system services, Activity lifecycle
+and PixelCopy checks. This route uses SwiftShader by default, runs Gradle
+on each regular launch and works without Android CLI. Install an arm64
+image on Apple silicon or replace `arm64-v8a` with `x86_64` on Linux
+with KVM.
+
+```sh
+sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;arm64-v8a"
+```
+
+See the [iOS](ios-stories.md), [Android](android-stories.md) and
+[host graphics](android-capture.md) experiments for details.
+
+## Doctor
 
 ```sh
 python3 experiments/stories.py doctor
 python3 experiments/stories.py doctor --only ios
 python3 experiments/stories.py doctor --only android
+python3 experiments/stories.py doctor --only android --emulator
 ```
 
-The viewer runs the same checks before starting. Doctor shows successes,
-all detected failures and suggested fixes. It does not run Gradle, install
-packages, build the bridge, start ADB or create devices. It checks the
-launcher JDK from JAVA_HOME or PATH, the bundled wrapper, Android SDK
-packages for the selected CPU and API, emulator acceleration, and the
-active Xcode, Simulator runtime and iPhone type. A separate Gradle daemon
-JDK override takes effect during the build.
+The viewer runs the same checks before starting. Doctor reports setup
+issues together with suggested fixes. It does not install packages, run
+Gradle or start devices. For apksim it checks the host and command paths,
+and checks the Android build tools only if the APK needs a build. Use
+smoke to check that the pack and graphics stack work together.
 
 Add `--smoke` to exercise a complete session. This requires Node.js 22+,
 npm and Chrome or Chromium. Set CHROMIUM_PATH to the browser executable
@@ -40,8 +115,9 @@ python3 experiments/stories.py doctor --only android --smoke
 The browser checks the first frame, presses, drags, releases and resets
 using the rendered pixels. With both platforms it also tests simultaneous
 touches. After shutdown, the launcher verifies removal of the temporary
-iPhone and checks the emulator processes, ADB serial and AVD. Set
-WHIT_STORIES_SCREENS to a dedicated directory to keep browser screenshots.
+iPhone, apksim process and instance directory. With `--emulator` it
+checks the emulator processes, ADB serial and AVD instead. Set
+`WHIT_STORIES_SCREENS` to a dedicated directory to keep browser screenshots.
 
 If the iOS crop stays unchanged for 250 ms after input, the host checks
 the last touch recorded by the pad. It retries the latest move once only
@@ -66,6 +142,7 @@ complete browser checks and stops each device between trials. Omit
 ```sh
 python3 experiments/stories.py doctor --smoke --benchmark --only ios
 python3 experiments/stories.py doctor --smoke --benchmark --only android
+python3 experiments/stories.py doctor --smoke --benchmark --only android --emulator
 ```
 
 - **iOS** creates one iPhone (`seed`), then boots it from shutdown six
@@ -78,7 +155,10 @@ python3 experiments/stories.py doctor --smoke --benchmark --only android
   view in the launched process. It clears probe files after shutdown.
   A missing app or a changed directory fails the trial. A final `clone`
   boots a copy of the stopped phone with the fixture removed, then installs it.
-- **Android** compares a fresh AVD after Gradle (`cold`) with a fresh AVD
+- **Android with apksim** starts three independent processes and private
+  instances. The APK is checked before each timed trial. Compare the first
+  press with the emulator's `prepared` trials on the same host.
+- **Android with `--emulator`** compares a fresh AVD after Gradle (`cold`) with a fresh AVD
   booted alongside Gradle (`parallel`). A third boot (`seed`) saves a
   named snapshot before installation. Two `warm` trials load it alongside
   Gradle. Two more (`prepared`) install the same APK saved during `seed`
@@ -89,14 +169,16 @@ python3 experiments/stories.py doctor --smoke --benchmark --only android
   once before comparing, as in CI.
 
 Each `[startup]` JSON line reports seconds from the native launch script.
-This includes native builds, installation and browser interaction. The
-doctor checks, Playwright setup and shared Rust build precede this clock.
+Doctor checks, Playwright setup, the shared Rust build and apksim APK
+preparation precede this clock. It includes the iOS build and each Gradle
+invocation in the emulator trials.
 `ready` marks bridge discovery, `frame` the centered blue marker, and
 **`press` the first off-center mint marker after pressing in Chrome**.
-Compare `press` within each platform on successful runs. The seed on Android
-also pays for writing the snapshot. `boot` covers device selection or
-creation through bootstatus on iOS, and emulator launch through screen
-configuration on Android. `built` marks Gradle completion in the same timeline.
+Compare `press` within each platform on successful runs. The emulator
+seed also pays for writing the snapshot. `boot` covers device selection
+through bootstatus on iOS, simulator launch through discovery of the app
+socket on apksim, or emulator launch through screen configuration on the
+AVD. `built` marks Gradle completion for an emulator trial.
 
 For iOS, `installed` marks completion of `simctl install`, `container`
 marks the data directory lookup and `reused` marks a validated handoff.
@@ -110,51 +192,16 @@ Regular viewer and smoke runs still use disposable devices. A push with
 `[stories-startup]` in the commit message on the experiment branch selects
 the comparison in the Stories viewer workflow.
 
-## Start
-
-For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator
-runtime for iPhone 17, Python 3.9+, stable Rust, JDK 17–25 and the Android SDK
-command-line tools. The Android fixture uses its own Gradle wrapper. It
-downloads Gradle 9.3.1 on first use and checks the distribution checksum.
-Use an Apple silicon Mac with VM acceleration. Select Xcode with
-DEVELOPER_DIR if needed. Use the usual Android Studio SDK location or set
-ANDROID_HOME. Stories also accepts ANDROID_SDK_ROOT as a fallback. When
-both are set they must resolve to the same directory, and only ANDROID_HOME
-is passed to the build. Install the arm64 image and build tools with
-
-```sh
-sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;arm64-v8a"
-```
-
-From the repository root run
-
-```sh
-python3 experiments/stories.py
-```
-
-Open the printed private loopback URL in one Chromium tab. Each preview
-becomes interactive on its first frame. The terminal shows per-platform
-startup logs. If one launcher fails, the other stays usable. Stop with
-Ctrl+C to remove the temporary simulator and AVD. Closing the tab allows
-reconnection and keeps the devices alive. Build caches and the shared ADB
-server have independent lifetimes. Forced process termination can bypass
-cleanup.
-
 After an Xcode update, a CoreSimulator connection can drop even after
 the device reports that it booted. The launcher retries `simctl install`
 and `get_app_container` on exit 53 only, after one and two seconds, on
 the same temporary device. A persistent failure reports the command name.
 
-Use `--only ios` or `--only android` to run one side. Linux with KVM
-can run the Android side with the x86_64 image. For detailed setup see
-the [iOS](ios-stories.md) and [Android](android-stories.md) experiments.
-Android uses PixelCopy and SwiftShader by default. The optional
-[host graphics check](android-capture.md) is separate from viewer testing.
-
 ## Connections
 
 The [launcher](stories.py) builds the [Rust bridge](ios-device/bridge/main.rs)
-once and starts both fixtures in parallel. It serves the shared UI and
+once, prepares the apksim APK if needed, then starts both fixtures
+in parallel. It serves the shared UI and
 answers discovery requests on a random loopback port under an unguessable
 session path. Each bridge checks the exact viewer Origin, its own Host
 and its own random path. The page connects directly to each WebSocket.
@@ -184,14 +231,11 @@ checks that the Android pad and the row under the pointer stay in place.
 Run the launcher tests without native SDKs with
 `python3 -m unittest discover -s experiments -p 'test_stories*.py'`.
 
-The [native jobs](../.github/workflows/stories.yml) run UIKit on a
-macOS host and Compose on a Linux host independently on ordinary viewer
-pushes. On `codex/android-stories`, include `[stories-both]` in the tip
-commit message of a push matching the workflow paths to run both on
-one Intel Mac instead. The Android emulator uses software graphics.
-Check `startup.png` in the `viewer-both` artifact for the state of both
-streams. The driver saves `together.png` only when it reaches the
-overlapping drag and verifies both pressed markers.
+The [native jobs](../.github/workflows/stories.yml) exercise both controls
+on one Apple silicon Mac. Separate jobs cover UIKit recovery, Linux
+apksim and an Android 15 AVD. On `codex/android-stories` use
+`[stories-both]` for just the paired run. In the `viewer-both` artifact,
+`together.png` records both pressed markers during the overlapping drag.
 
 The [input isolation job](../.github/workflows/viewer-pair.yml) runs both
 real bridge processes together with [deterministic test frames](test_viewer_pair.py).
@@ -206,8 +250,9 @@ It checks the browser and both connections without either device.
 | [Compose lifecycle](https://github.com/toqoz/whit/actions/runs/50716530507) | Four runs matched 139 browser contacts each. The gesture continued after Activity recreation. |
 | [Joint native run](https://github.com/toqoz/whit/actions/runs/50716530532) | On the hosted Intel Mac, UIKit delivered a frame. The Android 15 emulator missed its 600 s boot deadline. Its processes, ADB serial and temporary AVD were removed. The browser never reached the paired gesture. |
 
-Simultaneous interaction with both native devices still needs a run on
-a Mac that can boot both. The normal Android startup budget remains 300 s.
+The [paired Apple silicon run](https://github.com/toqoz/whit/actions/runs/50808116810)
+verified simultaneous touches in UIKit and Compose with apksim, independent
+resets and a stable Android drag while the iOS stream reconnected.
 
 ### Check both live devices locally
 

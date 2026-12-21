@@ -4,7 +4,11 @@ from pathlib import Path
 import platform
 import re
 import shlex
+import shutil
+import sys
 import zipfile
+
+import fixture
 
 
 HERE = Path(__file__).resolve().parent
@@ -52,6 +56,29 @@ def system_image(api, abi):
 def check(env, report):
     from stories_probe import probe
 
+    apksim = env.get('WHIT_STORIES_APKSIM') == '1'
+    if apksim:
+        supported = (sys.platform, platform.machine()) in (('linux', 'x86_64'), ('darwin', 'arm64'))
+        report(supported, 'apksim host', 'Use Linux x86_64 or macOS arm64, or pass --emulator.')
+        report(shutil.which('android', path=env.get('PATH')), 'Android CLI on PATH',
+               'Install Android CLI (see experiments/viewer.md) or pass --emulator.')
+        if sys.platform == 'darwin':
+            report(shutil.which('lsof', path=env.get('PATH')), 'lsof', 'Include /usr/sbin on PATH.')
+        if fixture.current():
+            report(True, 'Android Stories APK up to date', '')
+            return
+        report(True, 'Android Stories APK will be built on launch', '')
+
+    # Only Gradle needs the SDK. Give it a single canonical path even when
+    # Home Manager exports both names through different symlinks.
+    sdk = sdk_root(env)
+    legacy = env.pop('ANDROID_SDK_ROOT', None)
+    if sdk:
+        env['ANDROID_HOME'] = str(sdk)
+    if legacy and Path(legacy).resolve() != sdk:
+        report(False, f'ANDROID_HOME={sdk} conflicts with ANDROID_SDK_ROOT={legacy}',
+               'Set ANDROID_HOME to the intended SDK and unset ANDROID_SDK_ROOT.')
+
     # Follow gradlew's JAVA_HOME precedence. Running the wrapper itself can
     # download Gradle and populate a local cache, even for --version.
     java = Path(env['JAVA_HOME'])/'bin/java' if env.get('JAVA_HOME') else 'java'
@@ -75,13 +102,13 @@ def check(env, report):
     report(bool(valid), 'Gradle 9.3.1 wrapper',
            'Restore gradlew and gradle/wrapper in experiments/android-device.')
 
-    try:
-        api, abi, _ = device(env)
-        image = system_image(api, abi)
-    except ValueError as error:
-        report(False, 'Emulator settings', str(error))
-        image = None
-    sdk = sdk_root(env)
+    if not apksim:
+        try:
+            api, abi, _ = device(env)
+            image = system_image(api, abi)
+        except ValueError as error:
+            report(False, 'Emulator settings', str(error))
+            image = None
     report(bool(sdk and sdk.is_dir()), f'Android SDK {sdk or "unavailable"}',
            'Set ANDROID_HOME to your Android SDK directory.')
     if not sdk or not sdk.is_dir():
@@ -96,10 +123,12 @@ def check(env, report):
                else f'Install {name} in Android Studio SDK Manager.')
         report(present, label or name, fix)
 
-    package('cmdline-tools;latest', executable(manager), 'Command-line tools (avdmanager)')
-    package('platform-tools', executable(sdk/'platform-tools/adb'), 'Platform tools (adb)')
     package('platforms;android-36', (sdk/'platforms/android-36/android.jar').is_file())
     package('build-tools;35.0.0', executable(sdk/'build-tools/35.0.0/aapt2'))
+    if apksim:
+        return
+    package('cmdline-tools;latest', executable(manager), 'Command-line tools (avdmanager)')
+    package('platform-tools', executable(sdk/'platform-tools/adb'), 'Platform tools (adb)')
     package('emulator', executable(emulator))
     if image:
         package(image, (sdk.joinpath(*image.split(';'))/'system.img').is_file())
