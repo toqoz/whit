@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch, call
@@ -27,14 +28,44 @@ class CacheTest(unittest.TestCase):
             with ios_cache.locked(), self.assertRaisesRegex(RuntimeError, 'in use'):
                 ios_cache.main('clean')
             with ios_cache.locked() as root:
-                self.assertEqual(root, self.pool)
+                self.assertEqual(root, self.pool/'whit-stories-ios')
         self.assertTrue(self.seed.exists())
+
+    def test_clean_leaves_files_in_the_supplied_parent_alone(self):
+        for name in ('fixture.json', 'fixture.tmp', 'lock'):
+            (self.pool/name).write_text('unrelated')
+        with patch.dict(os.environ, WHIT_STORIES_IOS_CACHE=str(self.pool)):
+            ios_cache.main('clean')
+        for name in ('fixture.json', 'fixture.tmp', 'lock'):
+            self.assertEqual((self.pool/name).read_text(), 'unrelated')
+        self.assertTrue(self.seed.exists())
+
+    @patch('ios_pool.sim')
+    @patch('ios_pool.inventory')
+    def test_lost_create_and_inventory_recover_after_service_restarts(self, inventory, sim):
+        other = self.pool/'other'
+        other.mkdir()
+        inventory.side_effect = RuntimeError('Service disconnected')
+        sim.side_effect = subprocess.CalledProcessError(53, 'simctl')
+        with self.assertRaisesRegex(RuntimeError, 'disconnected'):
+            ios_cache.select(other, 'ios1')
+        name = sim.call_args.args[1]
+        record = other/'seed.json'
+        self.assertIsNone(json.loads(record.read_text())['udid'])
+        found = {'ios1': [dict(self.device, name=name, deviceTypeIdentifier=ios_pool.DEVICE)]}
+        inventory.side_effect = [found, found, {'ios1': []}]
+        sim.side_effect = None
+        ios_cache.select(other)
+        self.assertFalse(record.exists())
+        sim.assert_called_with('delete', self.udid)
+        self.assertEqual(sim.call_count, 2)
 
     @patch('ios_pool.sim')
     @patch('ios_pool.inventory')
     def test_neither_clean_nor_launch_touches_a_mismatched_or_running_phone(self, inventory, sim):
         for devices in ({'ios1': [dict(self.device, state='Booted')]},
                         {'ios1': [dict(self.device, name='My iPhone')]},
+                        {'ios1': [dict(self.device, deviceTypeIdentifier='another model')]},
                         {'ios2': [self.device]}):
             inventory.return_value = devices
             for runtime in (None, 'ios1'):

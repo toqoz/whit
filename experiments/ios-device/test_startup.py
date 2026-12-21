@@ -3,9 +3,11 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 
@@ -151,6 +153,34 @@ esac
             self.assertFalse((self.root/'name').exists())
             self.assertEqual((self.root/'calls').read_text().splitlines().count('delete'), 1)
 
+    def test_viewer_signal_holds_the_lock_through_shutdown_and_allows_reuse(self):
+        here = Path(__file__).parent
+        bridge = self.root/'bridge'
+        script = bridge.read_text()
+        bridge.write_text('#!/bin/bash\necho ready\ntouch "$TEST/live"\nexec sleep 60\n')
+        command = [sys.executable, here/'ios_cache.py', 'run', self.root/'active']
+        with subprocess.Popen(command, env=self.env, start_new_session=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as viewer:
+            try:
+                deadline = time.monotonic() + 10
+                while not (self.root/'live').exists():
+                    if viewer.poll() is not None or time.monotonic() > deadline:
+                        self.fail('Viewer never reached the bridge')
+                    time.sleep(.05)
+                clean = subprocess.run([sys.executable, here.parent/'stories.py', 'clean'],
+                                       env=self.env, text=True, capture_output=True, timeout=10)
+                self.assertNotEqual(clean.returncode, 0)
+                self.assertIn('in use', clean.stderr)
+                os.killpg(viewer.pid, signal.SIGTERM)
+                output, _ = viewer.communicate(timeout=10)
+                self.assertEqual(viewer.returncode, 143, output)
+            finally:
+                if viewer.poll() is None:
+                    os.killpg(viewer.pid, signal.SIGKILL)
+                bridge.write_text(script)
+        self.assertEqual((self.root/'state').read_text().strip(), 'Shutdown')
+        self.cached_viewer(reuse=True)
+
     def test_cached_viewer_rebuilds_for_changed_bundle_flags_or_container(self):
         self.cached_viewer()
         (self.root/'Pad.app/Pad').write_text('replaced')
@@ -169,6 +199,8 @@ esac
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(calls.count('launch'), 1)
         self.assertIn('shutdown', calls)
+        docs = Path((self.root/'app').read_text().strip())/'Documents'
+        self.assertEqual(list(docs.iterdir()), [])
         self.cached_viewer()
 
     def test_reuse_installed_fixture_across_shutdowns_and_hot_relaunches(self):

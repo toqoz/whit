@@ -1,4 +1,4 @@
-"""One privately owned, stopped Stories iPhone. No lookup by device name."""
+"""One privately owned, stopped Stories iPhone."""
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -17,9 +17,9 @@ PREFIX = 'Whit Stories'
 
 @contextmanager
 def locked():
-    root = Path(os.environ.get('WHIT_STORIES_IOS_CACHE',
-                               Path.home()/'Library/Application Support/whit/stories/ios'))
-    if not root.is_absolute() or root.is_symlink():
+    base = os.environ.get('WHIT_STORIES_IOS_CACHE')
+    root = Path(base)/'whit-stories-ios' if base else Path.home()/'Library/Application Support/whit/stories/ios'
+    if not root.is_absolute() or root.is_symlink() or (base and Path(base).is_symlink()):
         raise RuntimeError('Expected an absolute, private Stories cache directory')
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
     if root.stat().st_uid != os.getuid() or root.stat().st_mode & 0o077:
@@ -36,23 +36,26 @@ def locked():
 def select(pool, runtime=None):
     """Return the matching stopped device, or forget a confirmed deletion."""
     seed = pool/'seed.json'
-    if seed.exists():
-        record = json.loads(seed.read_text())
+    record = json.loads(seed.read_text()) if seed.exists() else None
+    if record is not None:
         if not record['name'].startswith(PREFIX + ' '):
             raise RuntimeError('Not a Stories cache device')
+        if record['udid'] is None and not ios_pool.recover(seed, record):
+            record = None
+    if record is not None:
         udid, state = ios_pool.inspect(seed)
         if state == 'Shutdown':
-            if runtime == record['runtime']:
+            if runtime == record['runtime'] and record['udid'] is not None:
                 return udid
-            # Only an explicit clean or a change of runtime reaches here.
+            # A clean, a runtime change or an interrupted creation.
             ios_pool.sim('delete', udid)
             if ios_pool.inspect(seed)[1] is not None:
                 raise RuntimeError(f'Could not verify removal of Stories iPhone {udid}')
             print(f'Removed Stories iPhone {udid}', file=sys.stderr)
         elif state is not None:
             raise RuntimeError(f'Stories iPhone {udid} is {state}. Shut it down or use --fresh.')
+        (pool/'fixture.json').unlink(missing_ok=True)
         seed.unlink()
-    (pool/'fixture.json').unlink(missing_ok=True)
     if runtime:
         return ios_pool.acquire(pool, 'seed', runtime, prefix=PREFIX)
 
@@ -94,20 +97,21 @@ def verify(out, udid, docs, bundle, installing):
     return True
 
 
-def stopped(pool, out, udid, docs):
+def stopped(pool, out, udid, docs, fresh):
     device, state = ios_pool.inspect(pool/'seed.json')
     if device != udid or state != 'Shutdown':
         raise RuntimeError(f'Could not verify shutdown of Stories iPhone {udid}')
-    if docs is not None:
+    if (out/'verified.json').is_file():
         verified = json.loads((out/'verified.json').read_text())
         if verified['container'] != ios_pool.container_id(udid, docs):
             raise RuntimeError('Stories container changed before shutdown')
         ios_pool.clear_session(docs)
-        tmp = pool/'fixture.tmp'
-        tmp.write_text(json.dumps(verified))
-        tmp.replace(pool/'fixture.json')
+        if fresh:
+            ios_pool.publish(pool/'fixture.json', verified)
+    elif fresh:
+        raise RuntimeError('Missing verification for the installed fixture')
     (out/'cleanup.json').write_text(json.dumps(dict(
-        udid=udid, state=state, retained=docs is not None, ok=docs is not None)))
+        udid=udid, state=state, retained=fresh, ok=fresh)))
 
 
 def run(pool, out):
@@ -143,7 +147,7 @@ def main(action, *args):
     elif action == 'verify':
         return int(not verify(out, args[1], Path(args[2]), Path(args[3]), args[4] == 'install'))
     elif action == 'stopped':
-        stopped(pool, out, args[1], Path(args[2]) if args[2] else None)
+        stopped(pool, out, args[1], Path(args[2]), args[3] == '1')
     else:
         raise ValueError('Unknown Stories cache command')
 

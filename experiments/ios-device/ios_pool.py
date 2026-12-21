@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
 
@@ -27,7 +28,35 @@ def inventory():
         if isinstance(devices, dict) and devices and all(
                 valid_list(group, 'udid') for group in devices.values()):
             return devices
-    raise RuntimeError('Could not verify benchmark iPhone')
+    raise RuntimeError('Could not verify Stories iPhone')
+
+
+def publish(path, item, *, exclusive=False):
+    # Keep the previous complete record on disk until the new one is ready.
+    with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
+        tmp = Path(scratch)/path.name
+        tmp.write_text(json.dumps(item))
+        if exclusive:
+            os.link(tmp, path)
+        else:
+            tmp.replace(path)
+
+
+def recover(record, item):
+    # A lost create reply can be followed by a lost inventory reply. Leave
+    # the pending random identity in place until the service answers.
+    name, runtime = item['name'], item['runtime']
+    if not re.fullmatch(r'Whit (?:Trial|Stories) [0-9a-f]{32}', name):
+        raise RuntimeError('Invalid pending iPhone name')
+    matches = [d for d in inventory().get(runtime, []) if d.get('name') == name
+               and d.get('deviceTypeIdentifier') == DEVICE]
+    if not matches:
+        record.unlink()
+        return False
+    if len(matches) != 1:
+        raise RuntimeError(f'Ambiguous pending iPhone {name}')
+    publish(record, dict(item, udid=str(uuid.UUID(matches[0]['udid'])).upper()))
+    return True
 
 
 def inspect(record, runtime=None):
@@ -36,11 +65,11 @@ def inspect(record, runtime=None):
     name, udid = item['name'], item['udid']
     if (str(uuid.UUID(udid)) != udid.lower() or not re.fullmatch(r'Whit (?:Trial|Stories) [0-9a-f]{32}', name)
             or (runtime and item['runtime'] != runtime)):
-        raise RuntimeError('Invalid benchmark iPhone identity')
+        raise RuntimeError('Invalid Stories iPhone identity')
     for version, entries in inventory().items():
         for d in entries:
             if d['udid'].lower() == udid.lower():
-                if version != item['runtime'] or d['name'] != name:
+                if version != item['runtime'] or d['name'] != name or d.get('deviceTypeIdentifier', DEVICE) != DEVICE:
                     raise RuntimeError(f'Refusing to use mismatched iPhone {udid}')
                 return udid, d['state']
     return udid, None
@@ -66,35 +95,18 @@ def acquire(pool, trial, runtime, *, prefix='Whit Trial'):
         if trial != 'clone':
             raise RuntimeError('Unknown benchmark trial')
         command = ('clone', udid, name)
-    # Reserve the record before creation. The shell masks signals through
-    # this handoff so the outer benchmark can always clean up the new UDID.
+    # Reserve the random device identity before creation. The shell masks
+    # signals through this handoff. Never retry a create or clone command.
     path = pool/(trial+'.json')
-    with path.open('x') as record:
-        lost = None
-        try:
-            udid = str(uuid.UUID(sim(*command))).upper()
-        except (OSError, subprocess.SubprocessError, ValueError) as error:
-            # CoreSimulator can lose a reply after creating the device.
-            # Use the random name generated here only to recover a unique
-            # identity for teardown. Never boot it or repeat the command.
-            print(f'Checking for an incomplete {command[0]} of {name}', file=sys.stderr)
-            entries = inventory().get(runtime, [])
-            matches = [d for d in entries if d.get('name') == name and
-                       d.get('deviceTypeIdentifier') == DEVICE]
-            if len(matches) != 1:
-                path.unlink()
-                raise
-            udid = str(uuid.UUID(matches[0]['udid'])).upper()
-            lost = error
-        try:
-            json.dump(dict(name=name, udid=udid, runtime=runtime), record)
-            record.flush()
-        except OSError:
-            sim('delete', udid)
-            path.unlink()
-            raise
-        if lost:
-            raise lost
+    pending = dict(name=name, runtime=runtime, udid=None)
+    publish(path, pending, exclusive=True)
+    try:
+        udid = str(uuid.UUID(sim(*command))).upper()
+    except (OSError, subprocess.SubprocessError, ValueError):
+        print(f'Checking for an incomplete {command[0]} of {name}', file=sys.stderr)
+        recover(path, pending)
+        raise
+    publish(path, dict(pending, udid=udid))
     return udid
 
 
@@ -145,6 +157,9 @@ def stopped(pool, out, udid, removed, retained=None, *, booted=False):
 
 def delete(record):
     if not record.exists():
+        return
+    item = json.loads(record.read_text())
+    if item['udid'] is None and not recover(record, item):
         return
     udid, state = inspect(record)
     # An interrupted hot trial may leave the device running. If the service

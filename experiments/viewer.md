@@ -53,9 +53,12 @@ Simulator is needed between sessions.
 
 The private directory `~/Library/Application Support/whit/stories/ios`
 holds the device identity, manifest and lock. Set `WHIT_STORIES_IOS_CACHE`
-to an absolute private directory to isolate a checkout. Only the recorded
+to an absolute directory to isolate a checkout in its private
+`whit-stories-ios` subdirectory. Only the recorded
 UDID with its matching random name and runtime is eligible for reuse or
-removal. A runtime upgrade replaces the stopped phone. If another viewer
+removal. After a lost creation reply, Stories can recover the UDID for
+cleanup from a unique match on the pending random name, runtime and device
+type. A runtime upgrade replaces the stopped phone. If another viewer
 holds the lock or the phone is already running, use `--fresh` to create
 a temporary iPhone without touching the cache. After a forced exit, shut
 down the listed Stories iPhone before starting again or running `clean`.

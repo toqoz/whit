@@ -95,8 +95,7 @@ cleanup() {
     if [[ -n "$pass" ]]; then collect_traces; fi
     if [[ -n "$udid" && "$cached" == 1 ]]; then
         "${sim[@]}" shutdown "$udid" || code=1
-        if ((!fresh_session)); then docs=; fi
-        python3 ios_cache.py stopped "$out" "$udid" "$docs" || code=1
+        python3 ios_cache.py stopped "$out" "$udid" "${docs:-}" "$fresh_session" || code=1
     elif [[ -n "$udid" && -n "$trial" && "$trial" != clone ]]; then
         # The next reuse trial owns this exact installation. The outer
         # benchmark deletes the device even on interruption.
