@@ -525,7 +525,10 @@ impl Driver {
         if kind == JobKind::Sync {
             self.refresh = false;
             self.sync = false;
-            self.sync_retry.alarm.take_due(now);
+            // An early refresh takes over the pending pull retry. Otherwise
+            // a resume during this job would schedule another sync.
+            // Keep the failure count for the next backoff.
+            self.sync_retry.alarm.take();
         }
         self.next_job += 1;
         let job = Job(self.next_job);
