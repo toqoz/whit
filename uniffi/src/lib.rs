@@ -1,6 +1,9 @@
 //! Foreign callbacks are observers, not part of the operation they observe.
 #![forbid(unsafe_code)]
 
+#[doc(hidden)]
+pub mod boundary;
+
 /// Declare a component-local error for a fallible UniFFI callback.
 ///
 /// Use it as the error in a callback method's `Result`. UniFFI can then

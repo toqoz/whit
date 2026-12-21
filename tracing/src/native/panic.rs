@@ -1,4 +1,4 @@
-use super::LogQueue;
+use super::{LogQueue, PanicDelivery};
 use std::cell::Cell;
 use std::io;
 use std::panic::PanicHookInfo;
@@ -64,6 +64,11 @@ impl PanicReporter {
     /// Call from the application's panic hook before unwinding. Only capture
     /// data here. Symbolization, formatting and native callbacks run later.
     pub fn report(&self, info: &PanicHookInfo<'_>) {
+        self.report_tracked(info, &PanicDelivery::begin());
+    }
+
+    /// Share completion with another record from this same hook invocation.
+    pub fn report_tracked(&self, info: &PanicHookInfo<'_>, delivery: &PanicDelivery) {
         let Some(queue) = &self.queue else { return };
         if REPORTER_THREAD.try_with(Cell::get).unwrap_or(true) {
             return;
@@ -84,11 +89,14 @@ impl PanicReporter {
                 .unwrap_or("<non-string>");
             bounded(text, 768)
         });
-        queue.try_send(Report {
-            location,
-            message,
-            backtrace: self.options.backtrace.then(whit_stack_capture::capture),
-        });
+        queue.try_send_tracked(
+            Report {
+                location,
+                message,
+                backtrace: self.options.backtrace.then(whit_stack_capture::capture),
+            },
+            delivery,
+        );
     }
 }
 

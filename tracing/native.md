@@ -249,6 +249,46 @@ When opting out, check the previous hook before chaining it. To suppress
 unexpected messages in foreign exceptions too, see the
 [optional UniFFI adapter](../uniffi/redacted).
 
+## When Swift or Kotlin can terminate after an unwind
+
+A generated Swift `try!` can end the process before the worker runs.
+[Catalog](../examples/catalog/Cargo.toml) uses a runtime alias for
+synchronous exports. Replace the component's direct UniFFI dependency
+and keep using its macros and binding generator.
+
+```toml
+uniffi = { package = "whit-uniffi-runtime", path = "../vendor/whit/uniffi/runtime" }
+```
+
+The alias preserves exception messages. The [redacted adapter](../uniffi/redacted)
+includes the same delivery behavior and removes unexpected messages.
+Both target UniFFI 0.33.0. Use the same checkout for the adapter and reporter.
+
+`reporter.report(info)` automatically tracks the report. If a hook also
+sends a fixed diagnostic, share a single ticket across both queues.
+
+```rust,ignore
+std::panic::set_hook(Box::new(move |info| {
+    let delivery = whit_tracing::native::PanicDelivery::begin();
+    queue.try_send_tracked("rust.panic", &delivery);
+    reporter.report_tracked(info, &delivery);
+}));
+```
+
+After UniFFI catches the unwind, the adapter gives the latest report
+in that call a shared 20 ms budget for the sink callbacks to return.
+The hook never waits for delivery. A full queue drops its record and
+a stopped worker releases pending tickets. A log worker never waits for
+its own queue. Avoid sinks that need the calling thread to make progress.
+Scheduling can delay the caller further. A completed callback cannot
+guarantee that the OS will retain a line.
+
+A normal return, including a declared error, discards the pending wait
+for any panic caught within Rust. Nested calls have separate scopes.
+Plain UniFFI and asynchronous exports do not participate. The boundary
+cannot wait if control never returns, including abort builds, a second
+panic during unwinding, or unwinding into a non-unwinding ABI.
+
 ## Debug LogBox
 
 Forward the same reporter lines to the [SwiftUI](swift/) or [Compose](android/)

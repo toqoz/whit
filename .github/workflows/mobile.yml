@@ -228,7 +228,7 @@ jobs:
         run: |
           xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Release \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/release" ARCHS=arm64 WHIT_CATALOG_CI_PANIC=1 \
+            -derivedDataPath "$RUNNER_TEMP/release" ARCHS=arm64 WHIT_CATALOG_CI_PANIC=1 SWIFT_ACTIVE_COMPILATION_CONDITIONS=WHIT_CATALOG_CI_PANIC \
             DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
           products="$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator"
           app="$products/Catalog.app/Catalog"
@@ -240,5 +240,6 @@ jobs:
       - name: Recover the Release panic and measure OSLog after Swift try! exits
         timeout-minutes: 9
         run: |
+          python3 -B examples/catalog/mobile/ios/test_panic_metrics.py
           python3 examples/catalog/mobile/ios/check-logbox.py \
             "$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator" --release --fatal-trials 10
