@@ -126,18 +126,28 @@ def run(server, work, commands, only):
         if all(value is False for value in server.sessions.values()):
             wake()
 
-    previous = {s: signal.signal(s, interrupt) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     children = []
+
+    def track(name, child):
+        reader_thread = threading.Thread(target=monitor, args=(name, child), daemon=True)
+        children.append((child, reader_thread))
+        reader_thread.start()
+
+    previous = {s: signal.signal(s, interrupt) for s in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         print(env['WHIT_VIEWER_ORIGIN'] + server.prefix, flush=True)
         if build:
-            target = work / 'target'
+            # Reuse Cargo build products across launches. Device state stays disposable.
+            target = WEB / 'bridge' / 'target'
             env['WHIT_BRIDGE'] = str(target / 'release/whit-ios-probe')
             args = ['cargo', 'build', '--locked', '--release', '--target-dir', target,
                     '--manifest-path', WEB / 'bridge/Cargo.toml']
-            cargo = subprocess.Popen(args, cwd=HERE.parent, stdout=sys.stderr, start_new_session=True)
-            children.append(cargo)
-            threading.Thread(target=monitor, args=('cargo', cargo), daemon=True).start()
+            try:
+                cargo = subprocess.Popen(args, cwd=HERE.parent, stdout=sys.stderr, start_new_session=True)
+            except OSError as e:
+                print(f'[cargo] {e}', file=sys.stderr)
+                return status
+            track('cargo', cargo)
             serve()
             if status != 1 or cargo.returncode:
                 return status
@@ -152,21 +162,21 @@ def run(server, work, commands, only):
                 print(f'[{name}] {e}', file=sys.stderr)
                 server.sessions[name] = False
                 continue
-            children.append(child)
-            threading.Thread(target=monitor, args=(name, child), daemon=True).start()
+            track(name, child)
         if not all(value is False for value in server.sessions.values()):
             serve()
         return status
     finally:
-        for child in children:
+        for child, _ in children:
             if child.poll() is None:
                 stop_group(child, signal.SIGTERM)
-        for child in children:
+        for child, thread in children:
             try:
                 child.wait(timeout=45)
             except subprocess.TimeoutExpired:
                 stop_group(child, signal.SIGKILL)
                 child.wait()
+            thread.join(timeout=1)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         reader.close()

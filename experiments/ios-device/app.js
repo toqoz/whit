@@ -72,7 +72,6 @@
 
   const options = new URLSearchParams(location.search);
   const standalone = document.body.dataset.standalone;
-  const size = document.getElementById('size');
   const check = options.has('check');
   // The comparison runner can turn individual optimizations off. Interactive
   // sessions use both by default, with pointermove on unsupported browsers.
@@ -104,7 +103,7 @@
       el('reset').disabled = value !== 'Live';
       card.querySelector('.placeholder').textContent = {
         Starting: 'Waiting for ' + name + '…',
-        Unavailable: name + ' did not start. Check the launcher output.',
+        Unavailable: name + ' is not running.',
         Disconnected: 'Connection lost. Reload to reconnect.',
       }[value] ?? '';
     }
@@ -261,10 +260,14 @@
 
   const platforms = standalone ? [standalone] : ['ios', 'android'];
   const previews = new Map(platforms.map(key => [key, preview(key)]));
-  size.addEventListener('click', () => {
-    for (const pad of previews.values()) pad.end();
-    size.setAttribute('aria-pressed', String(size.getAttribute('aria-pressed') !== 'true'));
-  });
+  const scales = document.querySelectorAll('.scale button');
+  for (const scale of scales) {
+    scale.addEventListener('click', () => {
+      if (scale.getAttribute('aria-pressed') === 'true') return;
+      for (const pad of previews.values()) pad.end();
+      for (const option of scales) option.setAttribute('aria-pressed', String(option === scale));
+    });
+  }
 
   async function start() {
     if (standalone) {

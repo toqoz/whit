@@ -44,9 +44,9 @@
     button:enabled:hover { background: #f1f4f8; }
     button:disabled { cursor: default; color: #9099a7; }
     button:focus-visible { outline: 3px solid #3163da; outline-offset: 2px; }
-    #size { padding: 3px; border-radius: 10px; gap: 1px; align-self: end; }
-    #size span { border-radius: 7px; padding: 5px 11px; min-width: 48px; color: var(--muted); }
-    #size[aria-pressed="false"] .native, #size[aria-pressed="true"] .expanded { color: white; background: #1b2639; }
+    .scale { display: flex; border: var(--line); background: white; padding: 3px; border-radius: 10px; gap: 1px; align-self: end; }
+    .scale button { justify-content: center; border: none; border-radius: 7px; padding: 5px 11px; min-width: 48px; color: var(--muted); }
+    .scale button[aria-pressed="true"] { color: white; background: #1b2639; }
     .previews { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px; }
     body[data-standalone] .previews { grid-template-columns: minmax(0,1fr); }
     section { background: white; border: var(--line); border-radius: 16px; box-shadow: 0 2px 4px #15263c05; }
@@ -94,9 +94,9 @@
     @media (max-width: 540px) {
       .masthead { height: 56px; }
       .title { margin-bottom: 18px; display: grid; grid-template-columns: 1fr auto; }
-      .title div { display: contents; }
+      .title > div:first-child { display: contents; }
       .title p { grid-area: 2/1/3/3; margin: 0; font-size: 14px; }
-      #size span { min-width: 38px; padding: 4px 6px; }
+      .scale button { min-width: 38px; padding: 4px 6px; }
       .framework { display: none; }
       .spec { font-size: 11px; }
       dl { margin: 14px 0; }
@@ -123,9 +123,10 @@
         <h1>Position pad</h1>
         <p id="guide">Drag on either pad to move its marker. Each platform keeps its own state.</p>
       </div>
-      <button type="button" id="size" aria-pressed="false" aria-label="Expanded view">
-        <span class="native">1×</span><span class="expanded">1.5×</span>
-      </button>
+      <div class="scale" role="group" aria-label="Preview scale">
+        <button type="button" aria-pressed="true">1×</button>
+        <button type="button" id="size" aria-pressed="false">1.5×</button>
+      </div>
     </div>
     <div class="previews"></div>
     <template id="preview">

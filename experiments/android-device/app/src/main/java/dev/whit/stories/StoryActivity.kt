@@ -29,8 +29,15 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.platform.ComposeView
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.FileOutputStream
 import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -43,11 +50,71 @@ private const val W = 960
 private const val H = 576
 private fun ms() = SystemClock.elapsedRealtimeNanos() / 1e6
 
+// A boot-time configuration change can replace the Activity even after the
+// bridge has received a frame. Keep the authenticated socket with the task.
+// A bounded inbox pauses the reader while the new view mounts.
+internal class StorySession : ViewModel() {
+    val endpoint = "whit_" + UUID.randomUUID()
+    private val server = LocalServerSocket(endpoint)
+    private val inbox = Channel<String>(16)
+    private val connected = CompletableDeferred<LocalSocket?>()
+    @Volatile private var connection: LocalSocket? = null
+    @Volatile private var closed = false
+    private var started = false
+    var testRecreated = false
+    val generation = mutableIntStateOf(0)
+
+    fun start(token: String, log: File) {
+        if (started) return
+        started = true
+        log.writeText("")
+        thread(name = "whit-contacts") {
+            try {
+                val socket = server.accept()
+                connection = socket
+                if (closed) {
+                    socket.close()
+                    return@thread
+                }
+                val input = socket.inputStream.bufferedReader()
+                if (input.readLine() != token || closed) return@thread
+                Log.i("WhitStory", "Bridge connected")
+                connected.complete(socket)
+                while (!closed) {
+                    val line = input.readLine() ?: break
+                    if (inbox.trySendBlocking(line).isFailure) break
+                }
+            } catch (e: Exception) {
+                if (!closed) Log.e("WhitStory", "Input stream failed", e)
+            } finally {
+                connected.complete(null)
+                inbox.close()
+                connection?.close()
+            }
+        }
+    }
+
+    suspend fun socket() = connected.await()
+
+    suspend fun listen(handle: (String) -> Unit) {
+        for (line in inbox) handle(line)
+    }
+
+    override fun onCleared() {
+        closed = true
+        inbox.cancel()
+        connection?.close()
+        // Closing a file descriptor alone can leave accept() blocked on Linux.
+        runCatching { Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR) }
+        server.close()
+    }
+}
+
 // This is a dedicated fixture. It can only see its own window and has no
 // Internet, input injection or screen capture permission.
 class StoryActivity : ComponentActivity() {
     private lateinit var pad: ComposeView
-    private lateinit var server: LocalServerSocket
+    private lateinit var session: StorySession
     private lateinit var trace: PrintWriter
     private val main = Handler(Looper.getMainLooper())
     private val writer = HandlerThread("whit-crop").apply { start() }
@@ -58,8 +125,7 @@ class StoryActivity : ComponentActivity() {
     private var useLayer = false
     private val layerDrawn = Runnable { requestCrop() }
     private var previous: Bitmap? = null
-    private val generation = mutableIntStateOf(0)
-    @Volatile private var connection: LocalSocket? = null
+    private val generation get() = session.generation
     @Volatile private var client: LocalSocket? = null
     @Volatile private var closed = false
     private var serial = 0
@@ -81,12 +147,11 @@ class StoryActivity : ComponentActivity() {
         setTurnScreenOn(true)
         val token = requireNotNull(intent.getStringExtra("session"))
         require(token.matches(Regex("[0-9a-f]{32}")))
-        // Android can recreate the Activity while the previous accept() is
-        // still unwinding. Give each instance its own rendezvous point.
-        val endpoint = "whit_" + UUID.randomUUID()
-        server = LocalServerSocket(endpoint)
+        session = ViewModelProvider(this)[StorySession::class.java]
+        val log = File(filesDir, "contacts.csv")
+        session.start(token, log)
         useLayer = intent.getStringExtra("capture") == "layer"
-        trace = File(filesDir, "contacts.csv").printWriter()
+        trace = PrintWriter(FileOutputStream(log, true))
         val surround = FrameLayout(this).apply { setBackgroundColor(Color.MAGENTA) }
         pad = ComposeView(this).apply {
             setContent {
@@ -130,70 +195,36 @@ class StoryActivity : ComponentActivity() {
         pad.viewTreeObserver.addOnPreDrawListener(draw)
         // A posted runnable can run while boot-time insets and keyguard
         // still obscure the Activity. Wait for a real foreground frame.
-        val exerciseRecreate = savedInstanceState == null && intent.getBooleanExtra("recreate", false)
-        if (exerciseRecreate) {
-            pad.post { if (!closed) recreate() }
-        } else {
-            val ready = object : ViewTreeObserver.OnPreDrawListener {
-                override fun onPreDraw(): Boolean {
-                    if (!pad.hasWindowFocus() || pad.width != W || pad.height != H) return true
-                    pad.viewTreeObserver.removeOnPreDrawListener(this)
-                    pad.viewTreeObserver.registerFrameCommitCallback {
-                        // Insets can still move while the launch animation
-                        // finishes. Publish after the first settled layout.
-                        main.postDelayed({ if (!closed) publishBounds(endpoint) }, 500)
-                    }
-                    return true
+        val ready = object : ViewTreeObserver.OnPreDrawListener {
+            override fun onPreDraw(): Boolean {
+                if (!pad.hasWindowFocus() || pad.width != W || pad.height != H) return true
+                pad.viewTreeObserver.removeOnPreDrawListener(this)
+                pad.viewTreeObserver.registerFrameCommitCallback {
+                    main.postDelayed({ if (!closed) publishBounds(session.endpoint) }, 500)
                 }
-            }
-            pad.viewTreeObserver.addOnPreDrawListener(ready)
-        }
-        thread(name = "whit-contacts") {
-            try {
-                val socket = server.accept()
-                connection = socket
-                if (closed) {
-                    socket.close()
-                    return@thread
-                }
-                val input = socket.inputStream.bufferedReader()
-                if (input.readLine() != token || closed) {
-                    socket.close()
-                    return@thread
-                }
-                Log.i("WhitStory", "Bridge connected")
-                client = socket
-                main.post {
-                    if (useLayer) requestCrop() else pad.invalidate()
-                    scheduleRecovery()
-                }
-                while (!closed) {
-                    val line = input.readLine() ?: break
-                    if (line == "reset") {
-                        main.post {
-                            if (down == null) {
-                                serial = 0
-                                dispatched = 0.0
-                                generation.intValue++
-                                scheduleRecovery()
-                            }
-                        }
-                        continue
-                    }
-                    val parts = line.split(' ')
-                    val phase = parts[0].toInt()
-                    val x = parts[1].toFloat()
-                    val y = parts[2].toFloat()
-                    val id = parts[3].toInt()
-                    require(phase in 0..2 && x in 0f..1f && y in 0f..1f && id > 0)
-                    main.post { deliver(phase, x, y, id) }
-                }
-            } catch (e: Exception) {
-                if (!closed) Log.e("WhitStory", "Input stream failed", e)
-            } finally {
-                main.post { if (!closed) finish() }
+                return true
             }
         }
+        pad.viewTreeObserver.addOnPreDrawListener(ready)
+    }
+
+    private fun command(line: String) {
+        if (line == "reset") {
+            if (down == null) {
+                serial = 0
+                dispatched = 0.0
+                generation.intValue++
+                scheduleRecovery()
+            }
+            return
+        }
+        val parts = line.split(' ')
+        val phase = parts[0].toInt()
+        val x = parts[1].toFloat()
+        val y = parts[2].toFloat()
+        val id = parts[3].toInt()
+        require(phase in 0..2 && x in 0f..1f && y in 0f..1f && id > 0)
+        deliver(phase, x, y, id)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -215,6 +246,30 @@ class StoryActivity : ComponentActivity() {
             check(renameTo(File(filesDir, "bounds")))
         }
         Log.i("WhitStory", "Committed $bounds")
+        lifecycleScope.launch {
+            try {
+                val socket = session.socket() ?: return@launch finish()
+                // Exercise recreation after authentication on the same socket,
+                // before the test can start sending input.
+                if (intent.getBooleanExtra("recreate", false) && !session.testRecreated) {
+                    session.testRecreated = true
+                    recreate()
+                    return@launch
+                }
+                client = socket
+                if (useLayer) requestCrop() else pad.invalidate()
+                scheduleRecovery()
+                session.listen(::command)
+                if (!closed) finish()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                if (!closed && !isChangingConfigurations) {
+                    Log.e("WhitStory", "Contact stream ended", e)
+                    finish()
+                }
+            }
+        }
     }
 
     private fun deliver(phase: Int, x: Float, y: Float, id: Int) {
@@ -302,7 +357,11 @@ class StoryActivity : ComponentActivity() {
             check(frame.width == W && frame.height == H)
             val last = previous
             if (last == null || !frame.sameAs(last)) {
-                encoder.write(frame, client!!, id, start, sampled)
+                val socket = checkNotNull(client)
+                synchronized(socket) {
+                    if (closed) return
+                    encoder.write(frame, socket, id, start, sampled)
+                }
                 if (last == null) Log.i("WhitStory", "Sent initial crop")
                 previous = frame
                 if (useLayer) last?.recycle() else image = last
@@ -335,10 +394,6 @@ class StoryActivity : ComponentActivity() {
         captureLayer = null
         main.removeCallbacksAndMessages(null)
         if (pad.viewTreeObserver.isAlive) pad.viewTreeObserver.removeOnPreDrawListener(draw)
-        connection?.close()
-        // Closing a file descriptor alone can leave accept() blocked on Linux.
-        runCatching { Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR) }
-        server.close()
         writer.quitSafely()
         trace.close()
         super.onDestroy()

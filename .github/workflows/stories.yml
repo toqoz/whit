@@ -1,9 +1,11 @@
 name: Stories viewer
 on:
+  workflow_dispatch:
   push:
     branches: [codex/android-stories]
     paths:
       - 'experiments/stories*'
+      - 'experiments/test_stories.py'
       - 'experiments/ios-device/**'
       - 'experiments/android-device/**'
       - '.github/workflows/stories.yml'
@@ -14,17 +16,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: ubuntu-latest, mode: android }
-          - { runner: macos-26, mode: ios }
-          # Software graphics here. This is a joint functional check only.
-          - { runner: macos-26-intel, mode: both }
-    runs-on: ${{ matrix.runner }}
+        # Keep the slower Intel VM for explicit joint checks only. It uses
+        # software graphics and does not measure host GPU performance.
+        mode: ${{ fromJSON(github.event_name == 'workflow_dispatch' && '["both"]' || '["android","ios"]') }}
+    runs-on: ${{ matrix.mode == 'android' && 'ubuntu-latest' || matrix.mode == 'ios' && 'macos-26' || 'macos-26-intel' }}
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+      - run: python3 experiments/test_stories.py
       - uses: actions/setup-java@v5
         if: matrix.mode != 'ios'
         with:
