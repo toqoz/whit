@@ -31,6 +31,15 @@ private final class ProbeMeter: @unchecked Sendable {
         counts = mapping.bindMemory(to: UInt32.self, capacity: Self.words)
         counts.initialize(repeating: 0, count: Self.words)
         counts[0] = UInt32(pid) // Setup sentinel even when no line reaches the sink.
+        // simctl can return only the launch PID for a short-lived process.
+        // Keep the Rust probe and the Swift terminal diagnostic in the same file.
+        if ProcessInfo.processInfo.environment["WHIT_CATALOG_CI_FATAL"] == "1" {
+            let log = open(path + ".stderr", O_CREAT | O_EXCL | O_WRONLY, 0o600)
+            if log >= 0 {
+                _ = dup2(log, STDERR_FILENO)
+                close(log)
+            }
+        }
     }
 
     deinit { munmap(counts, Self.size) }

@@ -16,6 +16,22 @@ image = "macho 0123456789abcdef0123456789abcdef aarch64"
 
 
 class Metrics(unittest.TestCase):
+    def test_pid_only_console_requires_a_matching_terminal_diagnostic(self):
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "trial-17.stderr"
+            diagnostic = "Catalog fatal probe pid=17\nFatal error: 'try!'"
+            terminal = probe["terminal"]
+            path.write_text(diagnostic)
+            self.assertEqual(terminal(path.parent, "trial", "dev.whit.catalog: 17"), (17, diagnostic))
+            self.assertFalse(path.exists())
+            for data in ("", "Catalog fatal probe pid=17", diagnostic.replace("17", "18")):
+                path.write_text(data)
+                with self.assertRaises(RuntimeError):
+                    terminal(path.parent, "trial", "dev.whit.catalog: 17")
+            path.write_text(diagnostic)
+            with self.assertRaises(RuntimeError):
+                terminal(path.parent, "trial", "dev.whit.catalog: 19")
+
     def test_zero_deliveries_need_a_valid_meter_for_this_launch(self):
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "trial-17"
