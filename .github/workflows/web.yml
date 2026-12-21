@@ -1,0 +1,34 @@
+name: Whit Web
+
+on:
+  push:
+    branches: [main]
+    paths: ['web/**', '.github/workflows/web.yml']
+  pull_request:
+    paths: ['web/**', '.github/workflows/web.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  chromium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: web
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+      - run: rustup target add wasm32-unknown-unknown
+      - run: rustfmt --edition 2021 --check example/product.rs
+      - run: npm ci --ignore-scripts
+      - name: Exercise the adapter in the runner’s Chrome
+        run: |
+          CHROMIUM=$(command -v google-chrome)
+          export CHROMIUM
+          npm test

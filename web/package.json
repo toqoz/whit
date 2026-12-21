@@ -1,0 +1,15 @@
+{
+  "name": "whit-web",
+  "private": true,
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "scripts": {
+    "build": "tsc && rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -O -C strip=symbols example/product.rs -o dist/product.wasm",
+    "test": "npm run build && node --test test/*.test.mjs"
+  },
+  "devDependencies": {
+    "lit": "3.3.3",
+    "playwright-core": "1.66.1",
+    "typescript": "5.9.3"
+  }
+}
