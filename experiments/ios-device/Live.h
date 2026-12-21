@@ -176,7 +176,7 @@ static int writePacket(NSData *packet, LiveHeader header, NSMutableData *buffer,
 typedef struct {
     char line[128];
     size_t used;
-    BOOL down;
+    BOOL down, moving;
     double x, y;
     LiveHeader header;
 } LiveInput;
@@ -209,14 +209,48 @@ static int readContact(LiveInput *in, LiveCrop g, Contact send) {
         in->y = (g.top + MIN(v * g.h, g.h - 1)) / g.screenH;
         in->header.serial = serial;
         in->header.sent = liveMs();
-        send(phase, in->x, in->y);
         in->down = phase != 2;
+        in->moving = phase == 1;
+#ifdef WHIT_TEST_REDRAW
+        // Omit the first move in the second drag, before it reaches UIKit.
+        if (in->moving && serial == 8) {
+            fprintf(stderr, "Stories omitted move id=8\n");
+            continue;
+        }
+#endif
+        send(phase, in->x, in->y);
     }
     return 0;
 }
 
-// Ask the mounted Stories pad to redisplay its own current state. Never
-// replay a HID event, replace the view, or send coordinates over this pipe.
+// Only consult the fixture's last flushed contact on a stall. A stationary
+// finger or a delayed draw alone is never a reason to repeat a move.
+static BOOL behindMove(const char *path, LiveCrop g, const LiveInput *in) {
+    if (!in->down || !in->moving) return NO;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+    if (fd < 0) return NO;
+    char tail[160];
+    struct stat st;
+    ssize_t n = -1;
+    if (!fstat(fd, &st) && S_ISREG(st.st_mode)) {
+        off_t start = MAX((off_t)0, st.st_size - (off_t)sizeof(tail));
+        n = pread(fd, tail, sizeof(tail), start);
+    }
+    close(fd);
+    if (n <= 0 || tail[n-1] != '\n') return NO;
+    tail[n-1] = 0;
+    const char *line = strrchr(tail, '\n');
+    char phase;
+    double timestamp, x, y;
+    if (sscanf(line ? line+1 : tail, "%c,%lf,%lf,%lf", &phase, &timestamp, &x, &y) != 4 ||
+        (phase != 'B' && phase != 'M')) return NO;
+    // The trace uses pad coordinates. HID uses full-screen coordinates.
+    // Allow one physical pixel for the Simulator's coordinate rounding.
+    return fabs(x * g.w + g.left - in->x * g.screenW) > 1 ||
+           fabs(y * g.h + g.top - in->y * g.screenH) > 1;
+}
+
+// Ask the mounted Stories pad to redisplay its own current state.
 static BOOL requestRedraw(const char *path) {
     int fd = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW);
     if (fd < 0) return NO;
@@ -266,8 +300,9 @@ static int liveStream(Contact send, const char *path) {
     double due = 0, refreshAt = 0, seenInput = 0, activeUntil = 0;
     // A changed seed is a fast hint, not proof that pixels are unchanged.
     // Re-open and lock independently if an input hasn't produced new pixels.
-    double verifyAt = INFINITY, redrawAt = INFINITY;
+    double verifyAt = INFINITY, recoverAt = INFINITY;
     const char *commands = getenv("WHIT_RESET_FIFO");
+    NSString *contacts = [@(path).stringByDeletingLastPathComponent stringByAppendingPathComponent:@"touches.csv"];
     BOOL staleTest = [NSProcessInfo.processInfo.environment[@"WHIT_TEST_STALE"] isEqualToString:@"1"];
     int observed = -1;
     id surface = nil;
@@ -288,7 +323,7 @@ static int liveStream(Contact send, const char *path) {
             activeUntil = MAX(activeUntil, t + (seenInput != in.header.sent ? 160 : 12));
             if (!view && seenInput != in.header.sent) {
                 verifyAt = MIN(verifyAt, t + 32);
-                if (commands) redrawAt = t + 250;
+                if (commands) recoverAt = t + 250;
             }
             seenInput = in.header.sent;
             observed = callbacks;
@@ -312,18 +347,24 @@ static int liveStream(Contact send, const char *path) {
         BOOL changed = view ? viewPixels(view, next, &in.header)
                             : livePixels(g, surface, next.mutableBytes, &in.header, verify);
         if (!changed || (last && [next isEqualToData:last])) {
-            if (t >= redrawAt) {
-                // Forced surface reads still show the old crop. One request
-                // per stalled input, even when the gesture is held still.
-                redrawAt = INFINITY;
-                fprintf(stderr, "Stories redraw id=%u hid=%.3f at=%.3f sent=%d\n",
-                        in.header.serial, in.header.sent, t, requestRedraw(commands));
+            if (t >= recoverAt) {
+                // Recover at most once for the latest input. New input and
+                // release are processed on this same serial queue.
+                recoverAt = INFINITY;
+                if (behindMove(contacts.fileSystemRepresentation, g, &in)) {
+                    fprintf(stderr, "Stories retry move id=%u hid=%.3f at=%.3f\n",
+                            in.header.serial, in.header.sent, t);
+                    send(1, in.x, in.y);
+                } else {
+                    fprintf(stderr, "Stories redraw id=%u hid=%.3f at=%.3f sent=%d\n",
+                            in.header.serial, in.header.sent, t, requestRedraw(commands));
+                }
             }
             continue;
         }
         if (notified) notifiedFrames++;
         if (fault) fprintf(stderr, "Recovered first press by forced readback\n");
-        verifyAt = redrawAt = INFINITY;
+        verifyAt = recoverAt = INFINITY;
         NSMutableData *reuse = last;
         last = next;
         next = reuse ?: [NSMutableData dataWithLength:bytes];

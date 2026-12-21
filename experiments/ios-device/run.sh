@@ -197,6 +197,9 @@ PLIST
 codesign --force --sign - "$app"
 if [[ "$backend" != serve-sim ]]; then
     flags=("-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation)
+    if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 && "${WHIT_TEST_REDRAW:-0}" == 1 ]]; then
+        flags+=(-DWHIT_TEST_REDRAW)
+    fi
     if ((metal)); then
         flags+=(-DWHIT_PRESENTATION -framework QuartzCore -framework Metal)
     fi

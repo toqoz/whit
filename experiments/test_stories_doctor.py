@@ -111,7 +111,8 @@ class DoctorTest(unittest.TestCase):
 
     def test_ios_redraw_requires_same_point_without_replaying_the_touch(self):
         guest = self.root/'guest.csv'
-        (self.root/'host.log').write_text('private\nStories redraw id=4\n')
+        (self.root/'host.log').write_text('private\nStories redraw id=4\nStories omitted move id=8\n'
+                                         'Stories retry move id=8 hid=99\n')
         for events, ok in [('MSRDE', True), ('MSE', False), ('MSRMDE', False),
                            ('MSRXE', False)]:
             guest.write_text(''.join(f'{e},1,.625,.4\n' if e != 'X' else 'D,1,.5,.5\n'
@@ -122,6 +123,14 @@ class DoctorTest(unittest.TestCase):
                 self.assertIn('M,1,.625,.4', logged)
                 self.assertIn('Stories redraw id=4', logged)
                 self.assertNotIn('private', logged)
+
+    def test_ios_recovery_requires_exactly_one_retry_for_the_dropped_move(self):
+        (self.root/'guest.csv').write_text('S,1,.625,.4\nR,2,.625,.4\nD,3,.625,.4\n')
+        for count in (0, 1, 2):
+            (self.root/'host.log').write_text('Stories omitted move id=8\n' +
+                                             'Stories retry move id=8 hid=12\n' * count)
+            with self.subTest(count=count), patch('stories.print'):
+                self.assertEqual(stories.ios_trace(self.root, False, True), count == 1)
 
     def test_smoke_requires_driver_and_teardown(self):
         self.tool('npm', 'exit 0')

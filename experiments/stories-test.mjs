@@ -76,6 +76,9 @@ async function drag(name, width) {
       pressed.add(name);
       console.log('['+name+'] OK  First press');
     }
+    // This is a paced drag. Allow UIKit to deliver each distinct sample
+    // even when the previous frame reached the browser in under one vsync.
+    if (name === 'ios') await new Promise(resolve => setTimeout(resolve,35));
   }
   await page.mouse.up();
   await marker(name,x,y,orange);

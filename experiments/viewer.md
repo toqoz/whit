@@ -43,11 +43,14 @@ touches. After shutdown, the launcher verifies removal of the temporary
 iPhone and checks the emulator processes, ADB serial and AVD. Set
 WHIT_STORIES_SCREENS to a dedicated directory to keep browser screenshots.
 
-If the iOS crop stays unchanged for 250 ms after input, the host asks
-UIKit to redraw the current view once. It never replays the touch. A smoke
-failure prints recent UIKit contacts and draws alongside the host's redraw
-requests. A final `E` can be a release on disconnect. Check for the preceding
-`M` (move) and `D` (draw) at the expected point.
+If the iOS crop stays unchanged for 250 ms after input, the host checks
+the last touch recorded by the pad. It retries the latest move once only
+if the drag is still active and UIKit is at a different point. Otherwise
+it asks UIKit for one redraw. It never retries a press or release. The
+smoke driver spaces iOS drag steps by 35 ms after checking each point.
+This delay starts after the first press measurement and only affects the
+test. On failure, check the recent UIKit events for a move (`M`) and draw
+(`D`) at the expected point. A final `E` can be a release on disconnect.
 
 Doctor exits nonzero if any requested platform fails, including a missing
 cleanup confirmation. If only one platform passes preflight, the viewer

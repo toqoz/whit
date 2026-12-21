@@ -278,7 +278,12 @@ def cleaned(work, name):
 def ios_trace(directory, failed, test_redraw):
     guest = directory / 'guest.csv'
     events = guest.read_text(errors='replace').splitlines() if guest.is_file() else []
-    # CI drops a single invalidation. Require a redraw of the same point
+    host = directory / 'host.log'
+    lines = host.read_text(errors='replace').splitlines() if host.is_file() else []
+    for line in lines:
+        if line.startswith(('Stories redraw ', 'Stories retry move ', 'Stories omitted move ')):
+            print('[ios]', line, file=sys.stderr)
+    # CI drops one invalidation. Require a redraw of the same point
     # before any further touch. The browser checks the actual crop separately.
     ok = True
     if test_redraw:
@@ -286,11 +291,11 @@ def ios_trace(directory, failed, test_redraw):
                  and a.split(',')[2:] == b.split(',')[2:] == c.split(',')[2:]
                  for a, b, c in zip(events, events[1:], events[2:]))
         print(f"[ios] {'OK' if ok else 'FAIL'}  Redraw after skipped invalidation", flush=True)
-    host = directory / 'host.log'
-    if host.is_file():
-        for line in host.read_text(errors='replace').splitlines():
-            if line.startswith('Stories redraw '):
-                print('[ios]', line, file=sys.stderr)
+        # A separate drag misses a move altogether. Require one retry.
+        recovered = ('Stories omitted move id=8' in lines and
+                     sum(line.startswith('Stories retry move id=8 ') for line in lines) == 1)
+        print(f"[ios] {'OK' if recovered else 'FAIL'}  Retry missing move", flush=True)
+        ok &= recovered
     if failed or not ok:
         print('[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw):', file=sys.stderr)
         for event in events[-12:]:
