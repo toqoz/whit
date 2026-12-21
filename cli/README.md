@@ -101,8 +101,11 @@ contents differ, the CLI lists the conflicting files and refuses to choose.
 - Add `--strict` to fail on any unresolved frame or scan warning. An invalid
   frame, unreadable explicit input, conflicting symbols, missing component
   build, no frames or only external frames always gives a nonzero exit status.
-  Older `[whit:v1 …]` frames carry no role, so every such frame must resolve
-  in either mode.
+
+If Whit reports `component image ID unavailable`, check that the shipped
+binary has an ELF Build ID or Mach-O UUID. A bare `<unavailable>` means the
+reporter could not capture a usable frame address and image ID. Neither
+case can be recovered by searching more symbol directories.
 
 ## Android
 

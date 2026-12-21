@@ -118,8 +118,8 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     result = symbolize(ok=False)
     assert "--symbols" in result.stderr and "--auto" in result.stderr, result
     line = SOURCE[:SOURCE.index("panic!(")].count("\n") + 1
-    legacy = frame.replace("v2 component", "v1").rstrip() + " <unknown>\n"
-    for result in (symbolize("--symbols", symbols, "--strict"), symbolize("--auto", text=legacy)):
+    debug = frame.rstrip() + " <unknown>\r\n"
+    for result in (symbolize("--symbols", symbols, "--strict"), symbolize("--auto", text=debug)):
         assert "private_panic_site" in result.stdout and f"src/lib.rs:{line}" in result.stdout, result
 
     # The complete log includes libffi and system frames.
@@ -128,11 +128,14 @@ whit-tracing = {{ path = "{ROOT / 'tracing'}" }}
     assert result.stdout.count(" => ") == log.count("[whit:v2 component "), result
     symbolize("--symbols", symbols, "--strict", text=log, ok=False)
     jit = "rust.backtrace 29: [whit:v2 external <unavailable>]\n"
-    assert "unresolved" in symbolize("--auto", text=frame + jit).stdout
+    assert "external image ID unavailable" in symbolize("--auto", text=frame + jit).stdout
     symbolize("--auto", "--strict", text=frame + jit, ok=False)
-    symbolize("--auto", text=frame + jit.replace("external", "component"), ok=False)
+    missing = symbolize("--auto", text=frame + jit.replace("external", "component"), ok=False)
+    assert "component image ID unavailable" in missing.stderr, missing
+    absent = symbolize("--auto", text=frame + "rust.backtrace 0: <unavailable>\n", ok=False)
+    assert "no frame address or image ID captured" in absent.stderr, absent
     symbolize("--auto", text=frame.replace("v2 component", "v2 external") + outside, ok=False)
-    symbolize("--auto", text=legacy + outside.replace("v2 external", "v1"), ok=False)
+    symbolize("--auto", text=frame + jit.replace("]", "]]"), ok=False)
     mixed = symbolize("--auto", text=frame + other + "\n", ok=False)
     assert "private_panic_site" in mixed.stdout and "unresolved" in mixed.stdout, mixed
 

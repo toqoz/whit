@@ -33,7 +33,7 @@ def check(directory):
     target_dir = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
 
     def symbolize(uuid, arch, pc):
-        frame = f"rust.backtrace 0: [whit:v1 macho {uuid} {arch} 0x{pc}] <unknown>\n"
+        frame = f"rust.backtrace 0: [whit:v2 component macho {uuid} {arch} 0x{pc}]\n"
         return subprocess.run([target_dir / "debug/whit", "symbolize", "--symbols", "Probe.dSYM"],
                               cwd=directory, input=frame, text=True, capture_output=True, timeout=30)
 
