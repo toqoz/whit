@@ -187,13 +187,11 @@ class StoryActivity : ComponentActivity() {
                 } else Modifier
                 key(generation.intValue) {
                     PositionPad(capture, session.padState) { phase, x, y ->
-                        if (restoring) {
-                            // This down belongs to a new view, not a new browser press.
-                            Log.i("WhitStory", "Restored contact $serial")
-                        } else {
-                            trace.println("$serial,$phase,$x,$y,${ms()},${generation.intValue}")
-                            trace.flush()
-                        }
+                        // Correlate the old view's cancel with the new view's
+                        // down using the original contact ID and coordinates.
+                        val event = if (restoring && phase == 'B') 'R' else phase
+                        trace.println("$serial,$event,$x,$y,${ms()},${generation.intValue}")
+                        trace.flush()
                     }
                 }
             }

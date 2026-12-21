@@ -94,8 +94,17 @@ def preview(tmp, out, capture, compare):
             verify(out, 0, 0)
             sp.run(['node', 'session.mjs', tmp, out, endpoint], timeout=120, check=True)
             rows = list(csv.reader(guest('contacts.csv').splitlines()))
-            assert [row[1] + row[5] for row in rows[-30:]] == [
-                phase+str(i) for i in range(1, 11) for phase in 'BME']
+            swipe = (out/'with-android-swipe.csv').read_text().splitlines()
+            remounts = rows[len(swipe):]
+            # The first down is cancelled on the old view and restored on the
+            # new one. Both must refer to that same browser press.
+            expected = [(1, 'B', 1), (1, 'C', 1), (1, 'R', 1), (2, 'M', 1), (3, 'E', 1)]
+            expected += [(3*i-2+j, phase, i) for i in range(2, 11)
+                         for j, phase in enumerate('BME')]
+            actual = [(int(r[0]), r[1], int(r[5])) for r in remounts]
+            assert actual == expected, actual
+            assert remounts[0][2:4] == remounts[1][2:4] == remounts[2][2:4]
+            print('Verified cancel, restore, move and release through Activity recreation', flush=True)
             if sys.platform == 'linux':
                 idle(out)
             (out/'guest-memory.txt').write_bytes(adb('shell', 'dumpsys', 'meminfo', PKG))

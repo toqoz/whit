@@ -70,11 +70,6 @@ try {
     await marker(240,360,0x45f0af);
     await page.mouse.move(rect.x+220,rect.y+60);
     await marker(660,180,0x45f0af);
-    if (i===0) {
-      const log = adb('logcat','-d','--pid='+result.pid,'-s','WhitStory:I').toString();
-      assert.match(log,/Restored contact 1\b/);
-      console.log('Verified move after Activity recreation during press');
-    }
     if (i===9) {
       await sleep(350);
       // The full screen stays in test memory. Compare only the component.
