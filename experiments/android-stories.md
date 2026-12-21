@@ -27,8 +27,10 @@ launch Android only.
 ## Run one session
 
 Use Linux with KVM or an Apple silicon Mac with virtualization support.
-Install JDK 17, Python 3, stable Rust and Android command-line tools.
-The included wrapper downloads Gradle 8.14.3 on first use.
+Install JDK 17–25, Python 3, stable Rust and Android command-line tools.
+The included wrapper downloads Gradle 9.3.1 on first use. Run
+`experiments/android-device/gradlew --version` from the repository root
+to check which JVM Gradle is using. The app still targets Java 17 bytecode.
 Set ANDROID_HOME to the SDK directory. Install the image matching the host
 with sdkmanager. On Apple silicon substitute arm64-v8a for x86_64.
 

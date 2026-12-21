@@ -1,7 +1,7 @@
 plugins {
-    id("com.android.application") version "8.12.3"
-    kotlin("android") version "2.2.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.2.21"
+    id("com.android.application") version "8.13.2"
+    kotlin("android") version "2.3.21"
+    id("org.jetbrains.kotlin.plugin.compose") version "2.3.21"
 }
 
 android {

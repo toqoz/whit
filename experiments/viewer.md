@@ -11,9 +11,9 @@ See [the same gesture captured independently on each platform](android-stories.m
 ## Start
 
 For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator
-runtime for iPhone 17, Python 3.9+, stable Rust, JDK 17 and the Android SDK
+runtime for iPhone 17, Python 3.9+, stable Rust, JDK 17–25 and the Android SDK
 command-line tools. The Android fixture uses its own Gradle wrapper. It
-downloads Gradle 8.14.3 on first use and checks the distribution checksum.
+downloads Gradle 9.3.1 on first use and checks the distribution checksum.
 Use an Apple silicon Mac with VM acceleration. Select Xcode with
 DEVELOPER_DIR if needed. Use the usual Android Studio SDK location or set
 ANDROID_HOME. Install the arm64 image and build tools with
