@@ -64,6 +64,76 @@ impl Push<String, String> for Transport {
     }
 }
 
+// Check events separately from the unit tests. Parallel scans there
+// can first register them on a thread without our scoped subscriber.
+#[test]
+fn report_unsupported_once_per_batch_and_quarantine_only_committed_rows() {
+    use whit_sync::{SCHEMA, events};
+
+    let dir = tempfile::tempdir().unwrap();
+    // Force the first move to fail at COMMIT, after reserve has succeeded.
+    let db = Database::open(
+        dir.path().join("test.db"),
+        Config::default(),
+        &[
+            SCHEMA,
+            "CREATE TABLE blocker(id INTEGER REFERENCES sync_outbox(seq)
+                DEFERRABLE INITIALLY DEFERRED)",
+        ],
+    )
+    .unwrap();
+    let sink = Transport;
+    let queue = Outbox::<String, String>::new("messages");
+    db.write(|tx| {
+        for key in ["a", "b", "c", "d"] {
+            queue.enqueue(tx, key.into(), sink.owner(), &key.to_owned())?;
+        }
+        tx.execute(
+            "UPDATE sync_outbox SET payload=x'ff' WHERE target IN ('a','b')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE sync_outbox SET payload_version=2 WHERE target IN ('c','d')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO blocker SELECT seq FROM sync_outbox WHERE target='a'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    // All four rows must be skipped, so one next() scans the entire batch.
+    let scan = |batch: &mut Batch| -> Result<(), Error> {
+        assert!(queue.deliveries(&db, &sink, batch).next()?.is_none());
+        Ok(())
+    };
+    let (tx, rx) = mpsc::channel();
+    let subscriber =
+        whit_tracing::event_names(&[events::QUARANTINED, events::UNSUPPORTED], move |name| {
+            tx.send(name).unwrap();
+        });
+    tracing::subscriber::with_default(subscriber, || {
+        let mut batch = Batch::default();
+        assert!(scan(&mut batch).is_err());
+        assert_eq!(batch.quarantined, 0);
+        assert!(rx.try_recv().is_err());
+        db.write(|tx| tx.execute("DELETE FROM blocker", []).map(|_| ()))
+            .unwrap();
+        scan(&mut batch).unwrap();
+        scan(&mut batch).unwrap();
+        assert_eq!((batch.quarantined, batch.unsupported), (2, 2));
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            ["sync.quarantined", "sync.quarantined", "sync.unsupported"]
+        );
+        let mut next = Batch::default();
+        scan(&mut next).unwrap();
+        assert_eq!((next.quarantined, next.unsupported), (0, 2));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.unsupported"]);
+    });
+}
+
 #[test]
 fn traces_cross_transport_without_exposing_payloads_or_leaking_context() {
     use whit_tracing::http::{Method, Request, Response};
