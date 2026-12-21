@@ -90,7 +90,8 @@ idempotent operation or a stable server-side deduplication key.
   request for replay. A later edit survives acknowledgement of that
   request. Check `Revision::Superseded` before applying remote data.
 - Return `Prepare::Skip` when no work remains. For an invalid unsent edit,
-  record its failure in the transaction and return `Prepare::Reject`.
+  record its failure in the transaction and return `Prepare::Reject("edit.invalid")`
+  with a fixed, non-sensitive code.
   Both consume only the revision being prepared and continue the scan
   without a transport call. Only a committed rejection increments
   `batch.rejected`. Return `Err` to roll back and stop the scan, for
@@ -445,7 +446,7 @@ tracing = ["whit-sync/tracing", "dep:tracing"]
 | `sync.pull.commit` | Cursor validation, application import and cursor update in one transaction. |
 | `sync.unsupported` | Once per batch that finds a newer format. The row stays queued, so another batch can report it again. |
 | `sync.quarantined` | Once per unreadable request after the move to quarantine commits. |
-| `sync.prepare_rejected` | Once per unsent revision rejected by the app, after commit. |
+| `sync.prepare_rejected` | Once per unsent revision rejected by the app, after commit. Includes the static `reason` code. |
 | `sync.worker_failed` | Once per abnormal worker termination, after releasing waiters and before calling `Handler::worker_failed`. |
 
 For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED`, `PREPARE_REJECTED` and
@@ -453,6 +454,8 @@ For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED`, `PREPARE_REJECT
 `(target, name)` pair available with the `tracing` feature. For counts,
 read `batch.unsupported`, `batch.quarantined` and `batch.rejected` in
 `Handler::finished`. The rejected total also includes `Decision::Rejected` from settlement.
+A name-only subscriber never sees event fields. Use `Push::on_prepare_rejected`
+to receive the fixed code after commit, including builds without tracing.
 Ordinary job errors and deliberate shutdown never emit `WORKER_FAILED`.
 
 A run ends with `drained`, `scan_limit`, `interrupted` or `failed`.

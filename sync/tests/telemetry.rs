@@ -47,7 +47,7 @@ impl Push<String, String> for Transport {
     }
     fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
         assert_eq!(key, "bad-edit", "immutable commands are already frozen");
-        Ok(Prepare::Reject)
+        Ok(Prepare::Reject("edit.invalid"))
     }
     fn apply(
         &self,
@@ -159,6 +159,26 @@ fn report_unsupported_once_per_batch_and_recovery_only_after_commit() {
         assert_eq!(next.rejected, 1);
         assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.prepare_rejected"]);
     });
+
+    let output = Capture::default();
+    let writer = output.clone();
+    let subscriber = whit_tracing::detailed_subscriber(move || writer.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        db.write(|tx| queue.schedule(tx, "bad-edit".into(), sink.owner()))
+            .unwrap();
+        scan(&mut Batch::default()).unwrap();
+    });
+    let log = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("sync.prepare_rejected")
+                && line.contains(r#"reason="edit.invalid""#)),
+        "{log}"
+    );
+    assert!(
+        !log.contains("bad-edit") && !log.contains(sink.owner()),
+        "{log}"
+    );
 }
 
 #[test]

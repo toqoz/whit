@@ -12,6 +12,7 @@ type PrepareFn = fn(&Session<'_>, &str) -> SqlResult<Prepare<String>>;
 struct Sink {
     prepare: Option<PrepareFn>,
     sent: RefCell<Vec<String>>,
+    rejections: RefCell<Vec<&'static str>>,
     fail_apply: Cell<bool>,
     retry: Cell<bool>,
     reschedule: Cell<bool>,
@@ -29,6 +30,9 @@ impl Push<String, String> for Sink {
             return prepare(tx, key);
         }
         Ok(Prepare::Ready(format!("snapshot of {key}")))
+    }
+    fn on_prepare_rejected(&self, reason: &'static str) {
+        self.rejections.borrow_mut().push(reason);
     }
     fn apply(
         &self,
@@ -259,7 +263,7 @@ fn local_rejection_commits_with_its_receipt_and_does_not_stop_the_scan() {
         prepare: Some(|tx, key| match key {
             "invalid" => {
                 tx.execute("INSERT INTO receipts VALUES('local failure')", [])?;
-                Ok(Prepare::Reject)
+                Ok(Prepare::Reject("edit.invalid"))
             }
             "gone" => Ok(Prepare::Skip),
             _ => Ok(Prepare::Ready(key.into())),
@@ -274,6 +278,7 @@ fn local_rejection_commits_with_its_receipt_and_does_not_stop_the_scan() {
         (1, 1, 0, 0)
     );
     assert_eq!(*sink.sent.borrow(), ["valid"]);
+    assert_eq!(*sink.rejections.borrow(), ["edit.invalid"]);
     drop(db);
     let db = open(&dir);
     assert!(db.read(|tx| STATUS.keys(tx)).unwrap().is_empty());
@@ -327,7 +332,7 @@ fn preparation_consumes_only_its_own_revision() {
             }
             STATUS.schedule(tx, key.into(), "user")?;
             Ok(match key {
-                "reject" => Prepare::Reject,
+                "reject" => Prepare::Reject("edit.stale"),
                 "skip" => Prepare::Skip,
                 _ => Prepare::Ready("old ready".into()),
             })
@@ -343,6 +348,7 @@ fn preparation_consumes_only_its_own_revision() {
         assert!(db.read(|tx| STATUS.keys(tx)).unwrap().is_empty());
     }
     assert_eq!((batch.rejected, batch.sent), (1, 4));
+    assert_eq!(*sink.rejections.borrow(), ["edit.stale"]);
     assert_eq!(
         *sink.sent.borrow(),
         ["new reject", "new skip", "old ready", "new ready"]

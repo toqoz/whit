@@ -251,7 +251,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned> Outbox<K, R> {
         // consume or freeze the revision we handed to it.
         let request = match push.prepare(tx, key)? {
             Prepare::Ready(request) => request,
-            outcome @ (Prepare::Skip | Prepare::Reject) => {
+            outcome @ (Prepare::Skip | Prepare::Reject(_)) => {
                 let removed = tx.execute(
                     "DELETE FROM sync_outbox WHERE seq=?1 AND revision=?2 AND frozen IS NULL",
                     params![seq, revision],
@@ -272,7 +272,10 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned> Outbox<K, R> {
                     false
                 };
                 return Ok(Reservation::Consumed {
-                    rejected: matches!(outcome, Prepare::Reject),
+                    rejection: match outcome {
+                        Prepare::Reject(reason) => Some(reason),
+                        _ => None,
+                    },
                     rescheduled,
                 });
             }
@@ -404,15 +407,20 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
                         continue;
                     }
                     Reservation::Consumed {
-                        rejected,
+                        rejection,
                         rescheduled,
                     } => {
                         self.batch.forget((seq, revision));
                         self.rescan |= rescheduled;
-                        if rejected {
+                        if let Some(reason) = rejection {
                             self.batch.rejected += 1;
                             #[cfg(feature = "tracing")]
-                            diagnostics::report!(PREPARE_REJECTED);
+                            diagnostics::report!(PREPARE_REJECTED, reason);
+                            // Diagnostics must not interrupt a committed scan.
+                            let push = self.push;
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                push.on_prepare_rejected(reason);
+                            }));
                         }
                         continue;
                     }
@@ -627,7 +635,10 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
 enum Reservation<R> {
     Ready(Attempt<R>),
     Skipped,
-    Consumed { rejected: bool, rescheduled: bool },
+    Consumed {
+        rejection: Option<&'static str>,
+        rescheduled: bool,
+    },
     Quarantined,
     Unsupported(i64, i64),
 }
@@ -801,7 +812,8 @@ pub enum Prepare<R> {
     Skip,
     /// Persist a local failure in the same transaction and consume this
     /// revision. After commit the batch counts one rejection and scans on.
-    Reject,
+    /// Supply a fixed, non-sensitive diagnostic code. Never include user data.
+    Reject(&'static str),
 }
 
 pub enum Decision<E> {
@@ -841,6 +853,9 @@ pub trait Push<K, R> {
     /// failure specific to this revision. Returning an error rolls back
     /// the transaction and stops the scan.
     fn prepare(&self, tx: &Session<'_>, key: &K) -> Result<Prepare<R>, Self::Error>;
+    /// Receive the fixed reason once the rejection commits, outside the
+    /// transaction. This diagnostic hook runs even without tracing.
+    fn on_prepare_rejected(&self, _reason: &'static str) {}
     /// For Superseded, preserve newer edits while advancing remote metadata.
     fn apply(
         &self,
