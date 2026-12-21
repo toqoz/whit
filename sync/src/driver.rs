@@ -7,6 +7,9 @@
 //! New work and earlier failures are tracked separately. New work starts a
 //! push at once. A failed delivery, a failed pull and a failed job each keep
 //! their own retry deadline, which new work does not move.
+#[cfg(test)]
+mod model;
+
 use crate::Batch;
 use std::time::{Duration, Instant};
 
@@ -227,6 +230,7 @@ pub enum JobKind {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Running {
     job: Job,
     kind: JobKind,
@@ -307,6 +311,7 @@ impl Alarm {
 /// A job kind that failed as a whole: its failure count and the alarm
 /// that starts its retry.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct JobRetry {
     failures: Failures,
     alarm: Alarm,
@@ -325,6 +330,7 @@ impl JobRetry {
 /// Every request is failing. New work waits too, until `until` passes or
 /// the connection is resumed.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Outage {
     failures: Failures,
     until: Option<NotBefore>,
@@ -350,6 +356,7 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 /// One per account, next to its [`Runner`](crate::Runner). Not thread-safe
 /// by itself: keep it behind the executor's lock.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub struct Driver {
     backoff: Backoff,
     /// New work that has not been pushed yet.

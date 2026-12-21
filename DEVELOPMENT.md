@@ -50,3 +50,40 @@ reports 100 samples per path.
 This measures CPU work in Rust only. Use the [mobile checklist](examples/catalog/mobile/README.md#device-checklist)
 to measure input latency, native allocations, FFI copies, rendering and
 frame times in an app.
+
+## Check sync scheduling
+
+[Whit Machine](machine/README.md) runs as a development dependency of
+Whit Sync. The workspace tests explore the real Driver with a simulated
+clock and a separate history of requests. Run the focused checks with
+
+```sh
+cargo test --locked -p whit-machine
+cargo test --locked -p whit-sync --lib driver::model::check_driver -- --exact
+```
+
+The [Driver model](sync/src/driver/model.rs) covers one account, manual
+refresh, foreground or reconnect, successful pushes, and pulls that
+succeed, defer or fail transiently. It assumes time advances, available
+jobs can start and running jobs complete. It checks the returned job
+and wake time, including polls that start nothing. The existing worker,
+SQLite and randomized tests cover behavior outside this model.
+
+Two additional checks are available when changing the scheduling rules.
+
+```sh
+TLA_JAR=/path/to/tla2tools.jar python3 sync/model/check.py
+python3 sync/model/mutations.py
+```
+
+The first command uses Java and [TLC 2.19 from TLA+ 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4).
+It checks the [independent specification](sync/model/Resume.tla) and compares
+the initial state and all distinct labeled edges with Rust. The comparison
+includes explicit self-loops and excludes implicit stuttering. TLC does
+not observe the return value of a poll that starts no work.
+
+The second command uses a temporary copy of the Git-tracked working files.
+It checks the baseline, then changes one part of the Driver at a time.
+Each change must fail the model test for the expected reason. Update the
+source fragments if the corresponding implementation moves. Neither check
+requires modifying the working tree.

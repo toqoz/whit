@@ -1,0 +1,8 @@
+[package]
+name = "whit-machine"
+version = "0.1.0"
+description = "Finite-state checks for Whit's deterministic policies"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+publish = false
