@@ -44,6 +44,17 @@ class PoolTest(unittest.TestCase):
 
     @patch('ios_pool.sim')
     @patch('ios_pool.listing')
+    @patch('ios_pool.time.sleep')
+    def test_retry_unavailable_inventory_but_require_confirmation(self, sleep, listing, sim):
+        listing.side_effect = [None, {}, {self.runtime: [self.item]}, None, {}, None]
+        ios_pool.stopped(self.pool, self.pool, self.udid, True)
+        with self.assertRaises(RuntimeError):
+            ios_pool.delete(self.seed)
+        sim.assert_not_called()
+        self.assertEqual(listing.call_count, 6)
+
+    @patch('ios_pool.sim')
+    @patch('ios_pool.listing')
     def test_lost_clone_reply_is_recovered_only_for_deletion(self, listing, sim):
         clone = str(uuid.uuid4()).upper()
         entries = [self.item]

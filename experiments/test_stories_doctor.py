@@ -66,6 +66,13 @@ class DoctorTest(unittest.TestCase):
             self.assertEqual(stories.main(doctor=True, smoke=True), 1)
             self.assertEqual(run.call_args.args[3], ['android'])
 
+    def test_loopback_launch_never_waits_for_reverse_dns(self):
+        with patch('socket.getfqdn', side_effect=TimeoutError('stalled resolver')), \
+             patch('stories.run', return_value=0) as run:
+            self.assertEqual(stories.session(None, ['ios'], {}, False), 0)
+            server = run.call_args.args[0]
+            self.assertEqual(server.authority, f'127.0.0.1:{server.server_port}')
+
     def test_sdk_default_matches_the_launcher(self):
         with patch.dict(os.environ, {}, clear=True), patch('sys.platform', 'darwin'), \
              patch('stories_probe.Path.home', return_value=self.root):

@@ -6,6 +6,7 @@ import re
 import secrets
 import subprocess
 import sys
+import time
 import uuid
 
 from ios_tools import DEVICE, listing, valid_list
@@ -15,6 +16,20 @@ def sim(*args):
     return subprocess.check_output(['xcrun', 'simctl', *args], text=True, timeout=90).strip()
 
 
+def inventory():
+    # The service can briefly stop responding during shutdown. Repeat
+    # only the read, without inferring anything from an empty response.
+    for attempt in range(3):
+        if attempt:
+            print('Retrying simctl list devices', file=sys.stderr)
+            time.sleep(attempt)
+        devices = listing(os.environ, 'devices')
+        if isinstance(devices, dict) and devices and all(
+                valid_list(group, 'udid') for group in devices.values()):
+            return devices
+    raise RuntimeError('Could not verify benchmark iPhone')
+
+
 def inspect(record, runtime=None):
     # Never accept a device name, a simctl alias or a UDID alone as authority.
     item = json.loads(record.read_text())
@@ -22,11 +37,7 @@ def inspect(record, runtime=None):
     if (str(uuid.UUID(udid)) != udid.lower() or not re.fullmatch(r'Whit Trial [0-9a-f]{32}', name)
             or (runtime and item['runtime'] != runtime)):
         raise RuntimeError('Invalid benchmark iPhone identity')
-    devices = listing(os.environ, 'devices')
-    if not isinstance(devices, dict) or not devices or not all(
-            valid_list(group, 'udid') for group in devices.values()):
-        raise RuntimeError('Could not verify benchmark iPhone')
-    for version, entries in devices.items():
+    for version, entries in inventory().items():
         for d in entries:
             if d['udid'].lower() == udid.lower():
                 if version != item['runtime'] or d['name'] != name:
@@ -61,8 +72,7 @@ def acquire(pool, trial, runtime):
             # Use the random name generated here only to recover a unique
             # identity for teardown. Never boot it or repeat the command.
             print(f'Checking for an incomplete {command[0]} of {name}', file=sys.stderr)
-            devices = listing(os.environ, 'devices')
-            entries = devices.get(runtime, []) if isinstance(devices, dict) else []
+            entries = inventory().get(runtime, [])
             matches = [d for d in entries if d.get('name') == name and
                        d.get('deviceTypeIdentifier') == DEVICE]
             if len(matches) != 1:

@@ -10,6 +10,7 @@ import secrets
 from select import select
 import signal
 from socket import socketpair
+from socketserver import TCPServer
 import subprocess
 import sys
 import tempfile
@@ -21,6 +22,14 @@ from stories_probe import PLATFORMS, diagnose, environment
 HERE = Path(__file__).resolve().parent
 WEB = HERE / 'ios-device'
 ENDPOINT = re.compile(r'http://127\.0\.0\.1:([0-9]{1,5})/[0-9a-f]{32}/')
+
+
+class LoopbackServer(ThreadingHTTPServer):
+    def server_bind(self):
+        # We advertise the bound IPv4 literal. HTTPServer's reverse lookup
+        # can block startup before the viewer even prints its address.
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address
 
 
 class Viewer(BaseHTTPRequestHandler):
@@ -136,6 +145,10 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                     mark('boot_end')
                 elif line.startswith('BUILD SUCCESSFUL'):
                     mark('built')
+                elif line == 'Fixture installed':
+                    mark('installed')
+                elif line == 'Fixture launched':
+                    mark('launched')
                 line = ENDPOINT.sub('<session>', line)
                 if smoke:
                     tail.append(line)
@@ -265,7 +278,7 @@ def cleaned(work, name):
 def session(commands, platforms, env, smoke, failed=False, timings=None):
     with tempfile.TemporaryDirectory(prefix='whit-stories-') as tmp:
         work = Path(tmp)
-        with ThreadingHTTPServer(('127.0.0.1', 0), Viewer) as server:
+        with LoopbackServer(('127.0.0.1', 0), Viewer) as server:
             server.authority = '127.0.0.1:' + str(server.server_port)
             server.prefix = '/' + secrets.token_hex(16) + '/'
             status = run(server, work, commands, platforms, env, smoke, timings)

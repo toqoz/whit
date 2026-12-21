@@ -222,6 +222,7 @@ BOOT
 if [[ -n "$trial" ]]; then echo "Boot complete"; fi
 echo "Booted iPhone $udid"
 prepare_app install "$udid" "$app" >/dev/null
+if [[ -n "$trial" ]]; then echo "Fixture installed"; fi
 data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data)
 docs="$data/Documents"
 if [[ "$data" != /* || ! -d "$docs" ]]; then
@@ -326,6 +327,7 @@ elif [[ "$backend" == browser ]]; then
         else
             "${sim[@]}" launch "$udid" dev.whit.probe.pad
         fi
+        if [[ -n "$trial" ]]; then echo "Fixture launched"; fi
         if [[ "${TEST_BROWSER:-0}" == 1 && ( -e "$pass/web.json" || -e "$pass/watch.csv" || -e "$pass/metal.csv" ) ]]; then
             echo "Use a fresh output directory for each run" >&2
             pass=
