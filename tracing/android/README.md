@@ -65,4 +65,6 @@ adb shell am start -S -n dev.whit.catalog/.MainActivity --ez logbox true
 ```
 
 Add `--ez logboxOff true` on a fresh launch to keep Logcat output without
-feeding the overlay. The release app skips installation and does not compile the LogBox sources.
+feeding the overlay. The Release app installs the reporter with message
+capture disabled and omits the LogBox sources. It logs source locations
+and image markers for offline decoding.

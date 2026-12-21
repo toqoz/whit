@@ -5,26 +5,32 @@ import WhitRestore
 
 #if DEBUG
 import WhitLogBox
+#endif
 
 private final class CatalogPanicLog: WhitLogSink, Sendable {
     private let system = WhitSystemLog(subsystem: "dev.whit.catalog")
+    #if DEBUG
     private let box: WhitLogBox?
 
     init(_ box: WhitLogBox?) { self.box = box }
+    #endif
 
     func writeLine(line: String) {
         system.writePanicLine(line)
+        #if DEBUG
         box?.report(line)
+        #endif
     }
 }
-#endif
 
 @main @MainActor
 struct CatalogApp: App {
     #if DEBUG
     fileprivate static let logBox = WhitLogBox()
+    #endif
 
     init() {
+        #if DEBUG
         let args = ProcessInfo.processInfo.arguments
         let box = args.contains("-whit-logbox-off") ? nil : Self.logBox
         if !installCatalogPanicReports(sink: CatalogPanicLog(box)) {
@@ -32,8 +38,10 @@ struct CatalogApp: App {
         } else if args.contains("-whit-logbox-demo") {
             demoCatalogPanic()
         }
+        #else
+        _ = installCatalogPanicReports(sink: CatalogPanicLog())
+        #endif
     }
-    #endif
 
     var body: some Scene {
         WindowGroup {

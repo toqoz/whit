@@ -21,7 +21,7 @@ private fun installReports(show: Boolean) =
         }
     })
 
-internal fun installLogBox(launch: Intent?, fresh: Boolean) {
+internal fun installDiagnostics(launch: Intent?, fresh: Boolean) {
     val show = launch?.getBooleanExtra("logboxOff", false) != true
     val active = installed ?: installReports(show).also { installed = it }
     if (!active && show) {

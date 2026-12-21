@@ -25,7 +25,7 @@ import uniffi.whit_catalog.*
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        installLogBox(intent, fresh = savedInstanceState == null)
+        installDiagnostics(intent, fresh = savedInstanceState == null)
         setContent {
             MaterialTheme {
                 var catalog by remember { mutableStateOf<Catalog?>(null) }
