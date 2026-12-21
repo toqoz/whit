@@ -1,113 +1,114 @@
-"""Exercise the real Compose pad in a disposable apksim instance without ADB."""
-import io
+"""Connect one private, headless apksim process to the existing Stories bridge."""
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
-import socket
 import subprocess as sp
 import sys
 import tempfile
 import time
 
-from PIL import Image
+import emulator
 
-CLI = ['android', '--no-metrics', 'apksim', '--']
+APK = Path(__file__).resolve().parent / 'app/build/outputs/apk/debug/app-debug.apk'
 PROFILE = dict(name='whit', width=1080, height=1920, densityDpi=480, locale='en-US',
-               night=False, fontScale=1, refreshRate=60, apiLevel=37, systemBars=False)
+               night=False, fontScale=1.0, refreshRate=60, apiLevel=37, systemBars=False)
 
 
-def control(root, command):
-    with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(4)
-        conn.connect(str(root / 'control.sock'))
-        conn.sendall(command.encode() + b'\n')
-        with conn.makefile('rb') as stream:
-            status, length = stream.readline(128).split()
-            size = int(length)
-            if not 0 <= size <= 16 * 1024 * 1024:
-                raise ValueError('Unexpected control response size')
-            data = stream.read(size)
-            if status != b'OK' or len(data) != size:
-                raise RuntimeError(f'{command}: {status!r} {data[:140]!r}')
-            return data
+def mac_socket(table, root):
+    # apksim maps Android abstract sockets to private names on macOS. Only
+    # the process that owns this instance's control socket can be our app.
+    paths = {}
+    for row in table.splitlines():
+        if row.startswith('p'):
+            pid = int(row[1:])
+            paths[pid] = []
+        elif row.startswith('n'):
+            paths[pid].append(row[1:])
+    matches = [path for pid, names in paths.items() if str(root/'control.sock') in names
+               for path in names if re.fullmatch(rf'/tmp/ds-abs-{pid}-[0-9a-f]+\.sock', path)]
+    if len(matches) != 1:
+        raise RuntimeError('Expected exactly one app socket for this apksim process')
+    return matches[0]
 
 
-def exercise(apk, work):
-    instance = 'whit-' + secrets.token_hex(6)
-    root = Path.home() / '.apksim/run' / instance
-    root.mkdir(mode=0o700, exist_ok=False, parents=True)
-    profile = work / 'profile.json'
-    profile.write_text(json.dumps(PROFILE))
-    files = root / 'data/data/dev.whit.stories/files'
+def endpoint(proc, root):
+    bounds = root/'data/data/dev.whit.stories/files/bounds'
+    deadline = time.monotonic() + 45
+    while not bounds.is_file():
+        if emulator.stopping:
+            raise SystemExit(128 + emulator.stopping)
+        if proc.poll() is not None:
+            raise RuntimeError(f'apksim exited ({proc.returncode}) before the first commit')
+        if time.monotonic() >= deadline:
+            raise TimeoutError('No committed Compose view. Check the apksim renderer and EGL.')
+        time.sleep(.025)
+    geometry, _, name = bounds.read_text().rpartition(' ')
+    if geometry != '60 672 960 576' or not re.fullmatch(r'whit_[0-9a-f-]{36}', name):
+        raise RuntimeError('Unexpected Compose bounds or endpoint')
+    if sys.platform == 'linux':
+        return '@' + name
+    table = sp.check_output(['lsof', '-n', '-a', '-g', str(proc.pid), '-U', '-Fpn'],
+                            text=True, timeout=5)
+    return mac_socket(table, root)
+
+
+def launch(out, root):
     token = secrets.token_hex(16)
-    command = CLI + [str(apk), '--instance', instance, '--profile', str(profile), '--headless',
-                     '--activity', 'dev.whit.stories.StoryActivity', '--timeout', '40',
-                     '--', '--es', 'session', token]
-    log = work / 'app.log'
-    began = time.monotonic()
-    with log.open('w') as out:
-        app = sp.Popen(command, stdout=out, stderr=sp.STDOUT, start_new_session=True)
-    timing = {}
-
-    def check(deadline, state):
-        if app.poll() is not None:
-            raise RuntimeError(f'apksim exited ({app.returncode}) during {state}')
-        if time.monotonic() > deadline:
-            raise TimeoutError(state)
-
-    def marker(label, x, y, rgb):
-        deadline = time.monotonic() + 6
-        actual = None
-        while True:
-            check(deadline, f'{label} at {x},{y} expected {rgb}, got {actual}')
-            with Image.open(io.BytesIO(control(root, 'screenshot'))) as image:
-                if image.size != (1080, 1920):
-                    raise ValueError(image.size)
-                actual = image.getpixel((x, y))[:3]
-            if max(abs(a-b) for a, b in zip(actual, rgb)) < 6:
-                timing[label] = round(time.monotonic()-began, 3)
-                return
-            time.sleep(.02)
-
+    profile = out/'profile.json'
+    profile.write_text(json.dumps(PROFILE))
+    command = ['android', '--no-metrics', 'apksim', '--', str(APK),
+               '--instance', root.name, '--profile', str(profile), '--headless',
+               '--activity', 'dev.whit.stories.StoryActivity',
+               '--', '--es', 'session', token, '--es', 'capture', os.environ.get('WHIT_CAPTURE','layer')]
+    log = out/'app.log'
+    app = bridge = None
     try:
-        while not (files / 'contacts.csv').is_file() or not (root / 'control.sock').is_socket():
-            check(began+20, 'Activity startup')
-            time.sleep(.02)
-        marker('frame', 540, 960, (101, 159, 255))
-        for action, x, y in [('down', 300, 816), ('move', 780, 1104), ('up', 780, 1104)]:
-            control(root, f'input {action} {x} {y}')
-            marker(action, x, y, (255, 146, 92) if action == 'up' else (69, 240, 175))
-        contacts = [line.split(',')[1:4] for line in (files / 'contacts.csv').read_text().splitlines()]
-        if contacts != [['B','0.25','0.25'], ['M','0.75','0.75'], ['E','0.75','0.75']]:
-            raise ValueError(contacts)
-        print('[apksim] Verified pixels and contacts', json.dumps(timing), flush=True)
-        time.sleep(.7)
-        print('bounds', (files/'bounds').is_file())
-        if sys.platform == 'darwin':
-            proc = sp.run(['lsof', '-n', '-a', '-g', str(app.pid), '-U'], capture_output=True, text=True)
-            print('\n'.join(l for l in proc.stdout.splitlines() if 'whit_' in l or instance in l or 'apksim' in l)[:560])
-        control(root, 'quit')
-        if app.wait(5) != 0:
-            raise RuntimeError('apksim failed during exit')
+        print('Boot starting', flush=True)
+        with log.open('w') as stream:
+            app = sp.Popen(command, env=dict(os.environ, ANDROID_CLI_APKSIM='1'),
+                           stdout=stream, stderr=sp.STDOUT, start_new_session=True)
+        path = endpoint(app, root)
+        print('Boot complete', flush=True)
+        print('Booted apksim', root.name, flush=True)
+        bridge = sp.Popen([os.environ['WHIT_BRIDGE'], '--android', path],
+                          env=dict(os.environ, WHIT_SOCKET_TOKEN=token), start_new_session=True)
+        while not emulator.stopping and app.poll() is None and bridge.poll() is None:
+            time.sleep(.2)
+        if not emulator.stopping:
+            raise RuntimeError(f'apksim ended early: app={app.poll()}, bridge={bridge.poll()}')
+        return 128 + emulator.stopping
     finally:
-        if app.poll() is None:
-            os.killpg(app.pid, signal.SIGTERM)
-            app.wait(6)
-        lines = log.read_text(errors='replace').replace(token, '<session>').splitlines()
-        for line in lines:
-            if any(s in line for s in ('DROIDSIM-GPU', 'DROIDSIM-WARN gpu', 'renderer=', 'WhitStory:', 'Caused by:', 'DROIDSIM-RUN crash', 'device-props.sh:')):
-                print(line[:230])
-        if not timing:
-            print('\n'.join(s[:220] for s in lines[-6:]))
-        import shutil
-        shutil.rmtree(root)
+        bridge_gone = emulator.stop_group(bridge)
+        if app and app.poll() is None:
+            try:
+                app.wait(timeout=2)
+            except sp.TimeoutExpired:
+                pass
+        app_gone = emulator.stop_group(app)
+        if log.is_file():
+            for line in log.read_text(errors='replace').splitlines():
+                if any(s in line for s in ('DROIDSIM-RUN renderer=', 'WhitStory:', 'Caused by:',
+                                           'DROIDSIM-RUN crash', 'device-props.sh:')):
+                    print(line.replace(token, '<session>')[:230], flush=True)
+        if not bridge_gone or not app_gone:
+            raise RuntimeError('Could not confirm apksim cleanup')
+
+
+def main(out):
+    out.mkdir(parents=True, exist_ok=True)
+    for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sig, emulator.request_stop)
+    parent = Path.home()/'.apksim/run'
+    parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='whit-', dir=parent) as tmp:
+        root = Path(tmp)
+        status = launch(out, root)
+    (out/'cleanup.json').write_text(json.dumps(dict(ok=not root.exists())))
+    return status
 
 
 if __name__ == '__main__':
-    os.environ['ANDROID_CLI_APKSIM'] = '1'
-    apk = Path('app-debug.apk').resolve()
-    for _ in range(3):
-        with tempfile.TemporaryDirectory(prefix='whit-apksim-') as tmp:
-            exercise(apk, Path(tmp))
+    sys.exit(main(Path(sys.argv[1]).resolve()))

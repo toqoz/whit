@@ -38,7 +38,8 @@ def compare(name, env, session):
         signals = signal.SIGTERM, signal.SIGHUP, signal.SIGINT
         previous = {s: signal.signal(s, interrupt) for s in signals}
         try:
-            trials = TRIALS[name]
+            apksim = name == 'android' and env.get('WHIT_STORIES_APKSIM') == '1'
+            trials = ('apksim',) * 3 if apksim else TRIALS[name]
             presses = {'warm': [], 'prepared': [], 'direct': []}
             for i, trial in enumerate(trials, 1):
                 child = dict(env, WHIT_STORIES_POOL=str(pool), WHIT_STORIES_TRIAL=trial)

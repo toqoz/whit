@@ -347,7 +347,17 @@ async fn run() -> io::Result<()> {
     if android {
         let path = args.next().expect("ADB socket");
         let token = env::var("WHIT_SOCKET_TOKEN").expect("ADB session");
-        let mut stream = std::os::unix::net::UnixStream::connect(path)?;
+        use std::os::unix::net::UnixStream;
+        #[cfg(target_os = "linux")]
+        let mut stream = if let Some(name) = path.to_str().and_then(|s| s.strip_prefix('@')) {
+            use std::os::linux::net::SocketAddrExt;
+            let addr = std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())?;
+            UnixStream::connect_addr(&addr)?
+        } else {
+            UnixStream::connect(path)?
+        };
+        #[cfg(not(target_os = "linux"))]
+        let mut stream = UnixStream::connect(path)?;
         writeln!(stream, "{token}")?;
         pixels = Box::new(stream.try_clone()?);
         controls = Box::new(stream);

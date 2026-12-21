@@ -82,6 +82,9 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
     if commands is None:
         commands = {p: ['bash', HERE / (p + '-device/run.sh'), work / p] for p in platforms}
 
+        if 'android' in commands and env.get('WHIT_STORIES_APKSIM') == '1':
+            commands['android'] = [sys.executable, HERE/'android-device/apksim.py', work/'android']
+
     server.sessions = {p: None if p in commands else False for p in PLATFORMS}
     # Sleep until actual HTTP traffic, a process exit or a stop signal. In
     # particular, there is no periodic work while both previews are idle.
@@ -324,9 +327,10 @@ def session(commands, platforms, env, smoke, failed=False, timings=None):
         return status or int(failed)
 
 
-def main(commands=None, only=None, *, doctor=False, smoke=False, benchmark=False):
+def main(commands=None, only=None, *, doctor=False, smoke=False, benchmark=False, apksim=False):
     """Tests can supply launcher commands to exercise the viewer without a build."""
     env = environment()
+    env['WHIT_STORIES_APKSIM'] = '1' if apksim else '0'
     requested = [only] if only else list(PLATFORMS)
     platforms = (list(commands) if commands is not None else
                  diagnose(env, requested, verbose=doctor, smoke=smoke))
@@ -349,13 +353,18 @@ if __name__ == '__main__':
     parser.add_argument('command', nargs='?', choices=['doctor'],
                         help='check prerequisites without building or starting devices')
     parser.add_argument('--only', choices=PLATFORMS, help='select one native fixture')
+    parser.add_argument('--apksim', action='store_true',
+                        help='run the prebuilt Android fixture in experimental apksim')
     parser.add_argument('--smoke', action='store_true',
                         help='also boot, drive the viewer in Chrome and verify cleanup')
     parser.add_argument('--benchmark', action='store_true',
                         help='compare cold and reused devices with --smoke, one platform at a time')
     args = parser.parse_args()
+    if args.apksim and args.only == 'ios':
+        parser.error('--apksim requires Android')
     if args.smoke and not args.command:
         parser.error('--smoke requires doctor')
     if args.benchmark and not args.smoke:
         parser.error('--benchmark requires doctor --smoke')
-    sys.exit(main(only=args.only, doctor=bool(args.command), smoke=args.smoke, benchmark=args.benchmark))
+    sys.exit(main(only=args.only, doctor=bool(args.command), smoke=args.smoke, benchmark=args.benchmark,
+                  apksim=args.apksim))

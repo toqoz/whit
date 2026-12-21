@@ -93,6 +93,16 @@ def diagnose(env, platforms, *, verbose, smoke):
             report(False, 'iOS requires macOS', 'Use a Mac or pass --only android.')
             continue
         if group == 'android':
+            if env.get('WHIT_STORIES_APKSIM') == '1':
+                import platform
+                supported = (sys.platform, platform.machine()) in (('linux', 'x86_64'), ('darwin', 'arm64'))
+                report(supported, 'apksim host', 'Use Linux x86_64 or macOS arm64.')
+                for name in (['android', 'lsof'] if sys.platform == 'darwin' else ['android']):
+                    report(shutil.which(name, path=env.get('PATH')), name, 'Install Android CLI and lsof.')
+                report((HERE/'android-device/app/build/outputs/apk/debug/app-debug.apk').is_file(),
+                       'Prebuilt Android Stories APK',
+                       'Run experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug')
+                continue
             # environment() has promoted the legacy fallback to ANDROID_HOME.
             # Gradle compares path strings even for a symlink and its target.
             legacy = env.pop('ANDROID_SDK_ROOT', None)

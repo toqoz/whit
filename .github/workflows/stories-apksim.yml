@@ -21,6 +21,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: stories-apksim
+          path: experiments/android-device/app/build/outputs/apk/debug
           github-token: ${{ github.token }}
           run-id: 50805653191
       - name: Install Android CLI and its apksim pack
@@ -34,8 +35,10 @@ jobs:
           "$RUNNER_TEMP/android" --no-metrics --version
           "$RUNNER_TEMP/android" --no-metrics apksim -- version
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Exercise StoryActivity in three isolated instances
+      - name: Enable Mesa on the Linux runner
+        if: runner.os == 'Linux'
         run: |
-          python3 -m venv "$RUNNER_TEMP/driver"
-          "$RUNNER_TEMP/driver/bin/pip" install -q Pillow
-          "$RUNNER_TEMP/driver/bin/python" experiments/android-device/apksim.py
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri
+      - name: Exercise the existing viewer and measure startup
+        run: python3 experiments/stories.py doctor --only android --apksim --smoke --benchmark
