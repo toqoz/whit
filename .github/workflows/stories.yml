@@ -28,6 +28,8 @@ jobs:
         with:
           persist-credentials: false
       - run: python3 experiments/test_stories.py
+      - run: python3 experiments/ios-device/test_startup.py
+        if: matrix.mode != 'ios'
       - run: python3 experiments/android-device/test_emulator.py
         if: matrix.mode != 'ios'
       - uses: actions/setup-java@v5
@@ -37,8 +39,6 @@ jobs:
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
         if: matrix.mode != 'ios'
-        with:
-          gradle-version: '8.14.3'
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
         if: matrix.mode == 'both'
         with:
@@ -54,7 +54,7 @@ jobs:
           sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           if [[ "$RUNNER_OS" == macOS ]]; then sdkmanager=$(command -v sdkmanager); fi
           "$sdkmanager" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;x86_64" > /dev/null
-          gradle -p experiments/android-device :app:assembleDebug --no-daemon
+          experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug --no-daemon
       - name: Build the shared bridge before starting the joint boot timer
         if: matrix.mode == 'both'
         run: cargo build --locked --release --manifest-path experiments/ios-device/bridge/Cargo.toml

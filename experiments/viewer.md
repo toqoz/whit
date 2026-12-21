@@ -11,11 +11,12 @@ See [the same gesture captured independently on each platform](android-stories.m
 ## Start
 
 For both platforms on one Mac, install Xcode with an iOS 26 or 27 simulator
-runtime for iPhone 17, Python 3.9+, stable Rust, JDK 17, Gradle 8.14.3 and
-the Android SDK command-line tools. Use an Apple silicon Mac with VM
-acceleration. Select Xcode with DEVELOPER_DIR if needed. Use the usual
-Android Studio SDK location or set ANDROID_HOME. Install the arm64 image
-and build tools with
+runtime for iPhone 17, Python 3.9+, stable Rust, JDK 17 and the Android SDK
+command-line tools. The Android fixture uses its own Gradle wrapper. It
+downloads Gradle 8.14.3 on first use and checks the distribution checksum.
+Use an Apple silicon Mac with VM acceleration. Select Xcode with
+DEVELOPER_DIR if needed. Use the usual Android Studio SDK location or set
+ANDROID_HOME. Install the arm64 image and build tools with
 
 ```sh
 sdkmanager "platform-tools" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;arm64-v8a"
@@ -34,6 +35,11 @@ Ctrl+C to remove the temporary simulator and AVD. Closing the tab allows
 reconnection and keeps the devices alive. Build caches and the shared ADB
 server have independent lifetimes. Forced process termination can bypass
 cleanup.
+
+After an Xcode update, a CoreSimulator connection can drop even after
+the device reports that it booted. The launcher retries `simctl install`
+and `get_app_container` on exit 53 only, after one and two seconds, on
+the same temporary device. A persistent failure reports the command name.
 
 Use `--only ios` or `--only android` to run one side. Linux with KVM
 can run the Android side with the x86_64 image. For detailed setup see

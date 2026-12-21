@@ -27,9 +27,10 @@ launch Android only.
 ## Run one session
 
 Use Linux with KVM or an Apple silicon Mac with virtualization support.
-Install JDK 17, Gradle 8.14.3, Python 3, stable Rust and Android command-line
-tools. Set ANDROID_HOME to the SDK directory. Install the image matching
-the host with sdkmanager. On Apple silicon substitute arm64-v8a for x86_64.
+Install JDK 17, Python 3, stable Rust and Android command-line tools.
+The included wrapper downloads Gradle 8.14.3 on first use.
+Set ANDROID_HOME to the SDK directory. Install the image matching the host
+with sdkmanager. On Apple silicon substitute arm64-v8a for x86_64.
 
 ```sh
 sdkmanager "platform-tools" "emulator" "platforms;android-36" "system-images;android-35;default;x86_64"

@@ -139,14 +139,16 @@ static Contact deviceInput(id phone) {
     };
 }
 
+static int callbacks;
+static BOOL surfaceChanged;
+static id panel;
+
+#ifndef PROBE_browser
 // Inspect only the center strip of the portrait screen, away from system UI.
 static CIContext *pixels;
 static FILE *frames;
 static char lastColor;
 static double lastX, lastY;
-static int callbacks;
-static BOOL surfaceChanged;
-static id panel;
 static void sample(void) {
     @autoreleasepool {
         id object = [panel framebufferSurface];
@@ -238,7 +240,7 @@ static void expect(char color, double x, double y, int step) {
     exit(1);
 }
 
-#ifdef PROBE_browser
+#else
 #include "Live.h"
 #ifdef WHIT_PRESENTATION
 #include "Metal.h"

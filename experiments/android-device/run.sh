@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 trap 'exit 129' HUP
-gradle :app:assembleDebug --no-daemon
+./gradlew :app:assembleDebug --no-daemon
 if [[ -z "${WHIT_BRIDGE:-}" ]]; then
     export CARGO_TARGET_DIR="$tmp/target"
     cargo build --locked --release --manifest-path ../ios-device/bridge/Cargo.toml

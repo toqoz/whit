@@ -34,6 +34,26 @@ if [[ "$backend" == metal ]]; then
     WHIT_MODE=metal
 fi
 sim=(xcrun simctl)
+# During an Xcode upgrade the service can disconnect even after bootstatus
+# has finished. Only repeat setup on our existing device, never create or launch.
+prepare_app() {
+    local result code delay=0
+    while :; do
+        if result=$("${sim[@]}" "$@"); then
+            printf '%s\n' "$result"
+            return 0
+        else
+            code=$?
+        fi
+        if ((code != 53 || delay >= 2)); then
+            echo "simctl $1 failed (exit $code)" >&2
+            return "$code"
+        fi
+        delay=$((delay + 1))
+        echo "simctl $1 lost its connection (exit 53), retrying in ${delay}s" >&2
+        sleep "$delay"
+    done
+}
 bridge_pid=
 pass=
 stop_bridge() {
@@ -64,7 +84,10 @@ cleanup() {
     if [[ -n "$pass" ]]; then collect_traces; fi
     if [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
-        "${sim[@]}" delete "$udid" || code=1
+        if ! "${sim[@]}" delete "$udid"; then
+            echo "Could not delete the temporary iPhone $udid" >&2
+            if ((code == 0)); then code=1; fi
+        fi
         if ((session)); then
             python3 lifetime.py "$out" "$udid" check || code=1
             cat "$out/cleanup.json"
@@ -180,9 +203,13 @@ import subprocess, sys
 subprocess.run(sys.argv[1:], check=True, timeout=420)
 BOOT
 echo "Booted iPhone $udid"
-"${sim[@]}" install "$udid" "$app"
-data=$("${sim[@]}" get_app_container "$udid" dev.whit.probe.pad data)
+prepare_app install "$udid" "$app" >/dev/null
+data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data)
 docs="$data/Documents"
+if [[ "$data" != /* || ! -d "$docs" ]]; then
+    echo "No usable Documents directory for the installed Pad app" >&2
+    exit 1
+fi
 if [[ "$backend" != browser ]]; then
     "${sim[@]}" launch "$udid" dev.whit.probe.pad
 fi
