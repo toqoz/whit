@@ -33,8 +33,8 @@ jobs:
         # This workflow lives on the experiment branch. A tagged push there
         # can request the joint test before dispatch is available on main.
         mode: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stories-both]')) && '["both"]' || '["android","ios"]') }}
-    runs-on: ${{ matrix.mode == 'android' && 'ubuntu-latest' || matrix.mode == 'ios' && 'macos-26' || 'macos-26-intel' }}
-    timeout-minutes: 25
+    runs-on: ${{ matrix.mode == 'android' && 'ubuntu-latest' || matrix.mode == 'ios' && (contains(github.event.head_commit.message, '[stories-startup]') && 'xcode-27' || 'macos-26') || 'macos-26-intel' }}
+    timeout-minutes: ${{ contains(github.event.head_commit.message, '[stories-startup]') && 45 || 25 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,16 +69,19 @@ jobs:
       - name: Exercise real native canvases from one browser
         env:
           MODE: ${{ matrix.mode }}
+          BENCHMARK: ${{ contains(github.event.head_commit.message, '[stories-startup]') }}
           WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == macOS ]]; then
+          if [[ "$RUNNER_OS" == macOS && "$BENCHMARK" != true ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           fi
           set --
           if [[ "$MODE" == both ]]; then
             # Two cold boots contend for the virtual Intel Mac's CPU.
             export WHIT_ANDROID_BOOT_SECONDS=600
+          elif [[ "$BENCHMARK" == true ]]; then
+            set -- --only "$MODE" --benchmark
           else
             set -- --only "$MODE"
           fi

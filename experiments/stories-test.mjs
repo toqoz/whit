@@ -12,6 +12,7 @@ const platforms = ['ios', 'android'];
 assert.ok(mode === 'both' || platforms.includes(mode));
 const requested = mode === 'both' ? platforms : [mode];
 const live = [];
+const pressed = new Set();
 mkdirSync(out, {recursive:true});
 const executablePath = process.env.CHROMIUM_PATH;
 const browser = await chromium.launch(executablePath ? {executablePath} : {channel:'chrome'});
@@ -56,6 +57,10 @@ async function drag(name, width) {
     await page.mouse.move(box.x+x*box.width,box.y+y*box.height);
     if (!i) await page.mouse.down();
     await marker(name,x,y,mint);
+    if (!pressed.has(name)) {
+      pressed.add(name);
+      console.log('['+name+'] OK  First press');
+    }
   }
   await page.mouse.up();
   await marker(name,x,y,orange);
@@ -143,7 +148,9 @@ try {
   }, null, {timeout:mode === 'both' ? 840000 : 600000}).finally(async () => {
     console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
       cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
-    await page.screenshot({path:resolve(out,'startup.png'),fullPage:true});
+    // Keep screenshot encoding off the measured path to the first press.
+    if (!process.env.WHIT_STORIES_TRIAL)
+      await page.screenshot({path:resolve(out,'startup.png'),fullPage:true});
   });
   for (const name of platforms) {
     const status = await card(name).locator('[data-field=status]').innerText();

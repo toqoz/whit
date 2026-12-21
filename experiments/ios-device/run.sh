@@ -14,11 +14,17 @@ udid=
 backend=${BACKEND:-native}
 session=0
 viewer=0
+trial=
 driver_pid=
 if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_ORIGIN:-}" ]]; then
     viewer=1
     WHIT_MODE=fast
     unset WHIT_TEST_STALE
+    if [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
+        case "${WHIT_STORIES_TRIAL:-}" in
+            seed|warm|clone) trial=$WHIT_STORIES_TRIAL ;;
+        esac
+    fi
 fi
 if [[ "$backend" == session ]]; then
     session=1
@@ -73,7 +79,7 @@ collect_traces() {
 }
 cleanup() {
     local code=$?
-    local deleted=1
+    local deleted=1 removed=1
     trap - EXIT
     trap '' INT TERM HUP
     set +e
@@ -83,7 +89,13 @@ cleanup() {
     fi
     stop_bridge
     if [[ -n "$pass" ]]; then collect_traces; fi
-    if [[ -n "$udid" ]]; then
+    if [[ -n "$udid" && ( "$trial" == seed || "$trial" == warm ) ]]; then
+        # Remove the app container, including its FIFO and last geometry.
+        # The outer benchmark deletes this device even on interruption.
+        "${sim[@]}" uninstall "$udid" dev.whit.probe.pad || removed=0
+        "${sim[@]}" shutdown "$udid" || code=1
+        python3 ios_pool.py stopped "$WHIT_STORIES_POOL" "$out" "$udid" "$removed" || code=1
+    elif [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
         if ! "${sim[@]}" delete "$udid"; then
             deleted=0
@@ -197,11 +209,17 @@ read -r device runtime <<< "$selection"
 echo "Runtime: $runtime"
 if ((session)); then "$tmp/usage" 3 > "$out/before.json"; fi
 # Let simctl finish returning the owned UDID even on a group-wide stop.
-udid=$(trap '' INT TERM HUP; "${sim[@]}" create "Whit Probe $$" "$device" "$runtime")
+if [[ -n "$trial" ]]; then
+    echo "Boot starting"
+    udid=$(trap '' INT TERM HUP; python3 ios_pool.py "$trial" "$WHIT_STORIES_POOL" "$runtime")
+else
+    udid=$(trap '' INT TERM HUP; "${sim[@]}" create "Whit Probe $$" "$device" "$runtime")
+fi
 python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
 import subprocess, sys
 subprocess.run(sys.argv[1:], check=True, timeout=420)
 BOOT
+if [[ -n "$trial" ]]; then echo "Boot complete"; fi
 echo "Booted iPhone $udid"
 prepare_app install "$udid" "$app" >/dev/null
 data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data)

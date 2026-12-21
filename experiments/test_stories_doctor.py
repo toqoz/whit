@@ -49,6 +49,7 @@ class DoctorTest(unittest.TestCase):
         self.assertNotIn('npm', result.stdout)
         self.assertFalse((self.root/'started').exists())
         self.assertEqual(self.cli('--smoke').returncode, 2)
+        self.assertEqual(self.cli('doctor', '--benchmark').returncode, 2)
 
     def test_all_missing_tools_reported_before_smoke(self):
         self.env.update(WHIT_BRIDGE='/missing', JAVA_HOME='/missing',
@@ -92,6 +93,9 @@ for _ in range(100):
         status = json.load(r)
     assert status['ios'] is False
     if status['android']:
+        print('[android] OK  First frame')
+        if 'NO_PRESS' not in os.environ:
+            print('[android] OK  First press')
         sys.exit(int(os.environ['DRIVER']))
     time.sleep(.02)
 sys.exit(2)
@@ -108,6 +112,11 @@ def stop(*_):
     sys.exit(143)
 signal.signal(signal.SIGTERM, stop)
 signal.alarm(45)
+if 'WHIT_STORIES_TRIAL' in os.environ:
+    with (Path(os.environ['TEST'])/'pool').open('a') as log:
+        print(os.environ['WHIT_STORIES_POOL'], file=log)
+    print('Boot starting')
+    print('Boot complete')
 print('http://127.0.0.1:5000/'+'a'*32+'/', flush=True)
 signal.pause()
 ''')
@@ -120,6 +129,17 @@ signal.pause()
                 self.assertIn('Temporary device cleanup', p.stdout)
                 self.assertNotIn('http://127.0.0.1', p.stdout)
                 self.assertNotIn('aaaaaaaaaaaa', p.stdout)
+
+        self.env.update(DRIVER='0', CLEANUP='{"ok":true}')
+        for skip in (False, True):
+            if skip:
+                self.env['NO_PRESS'] = '1'
+            p = self.cli('doctor', '--only', 'android', '--smoke', '--benchmark')
+            self.assertEqual(p.returncode, int(skip), p.stdout)
+            self.assertEqual(p.stdout.count('"press":'), 0 if skip else 5)
+            pools = (self.root/'pool').read_text().splitlines()
+            self.assertEqual(len(set(pools)), 2 if skip else 1)
+            self.assertFalse(any(Path(path).exists() for path in pools))
 
 
 if __name__ == '__main__':

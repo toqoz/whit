@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import signal
 import socket
@@ -79,7 +80,7 @@ def stop_group(proc):
     return False
 
 
-def wait_for_boot(emulator, serial, name):
+def wait_for_boot(emulator, serial, name, build=None):
     target = ('-s', serial, 'shell')
     deadline = time.monotonic() + int(os.environ.get('WHIT_ANDROID_BOOT_SECONDS', '300'))
     while time.monotonic() < deadline:
@@ -87,6 +88,8 @@ def wait_for_boot(emulator, serial, name):
             raise SystemExit(128+stopping)
         if emulator.poll() is not None:
             raise RuntimeError('Emulator quit during boot. See emulator.log')
+        if build and build.poll():
+            raise RuntimeError('Gradle failed during boot')
         try:
             if adb(*target, 'getprop', 'sys.boot_completed') == '1':
                 actual = (adb(*target, 'getprop', 'ro.boot.qemu.avd_name') or
@@ -107,7 +110,64 @@ def wait_for_boot(emulator, serial, name):
         adb(*target, *command.split(), timeout=30)
 
 
-def main(out, command):
+def create_avd(manager, tmp, name, image, api):
+    home = tmp/'.android'
+    avds = home/'avd'
+    avds.mkdir(parents=True)
+    avd = avds/(name+'.avd')
+    manager_env = dict(os.environ, ANDROID_USER_HOME=str(home), ANDROID_SDK_HOME=tmp,
+                       ANDROID_AVD_HOME=str(avds), ANDROID_EMULATOR_HOME=str(home))
+    sp.run([manager, 'create', 'avd', '-n', name, '-k', image,
+            '-d', 'pixel_6', '-p', avd], input='no\n', text=True, check=True,
+           env=manager_env, timeout=120)
+    if not (avd/'config.ini').is_file():
+        raise RuntimeError('Missing AVD configuration')
+    # Shrink the virtual display itself, keeping the pad at 960 x 576.
+    config = avd/'config.ini'
+    geometry = {'hw.lcd.width':'1008', 'hw.lcd.height':'1104', 'hw.lcd.density':'480',
+                'skin.name':'1008x1104', 'skin.path':'1008x1104'}
+    lines = [line for line in config.read_text().splitlines() if line.partition('=')[0].strip() not in geometry]
+    lines.extend(f'{key}={value}' for key,value in geometry.items())
+    config.write_text('\n'.join(lines)+'\n')
+    (avds/(name+'.ini')).write_text(f'path={avd}\ntarget=android-{api}\n')
+
+
+def benchmark_dir(trial):
+    # Only the smoke driver owns this short-lived pool. Do not adopt a user's AVD.
+    pool = Path(os.environ.get('WHIT_STORIES_POOL', ''))
+    if (trial not in ('seed', 'warm') or os.environ.get('WHIT_STORIES_SMOKE') != '1'
+            or not pool.is_absolute() or pool.is_symlink() or not pool.is_dir()
+            or pool.stat().st_uid != os.getuid() or pool.stat().st_mode & 0o077):
+        raise RuntimeError('Expected a private Stories benchmark directory')
+    tmp = pool/'avd'
+    if trial == 'seed':
+        tmp.mkdir(mode=0o700)
+    elif tmp.is_symlink() or not tmp.is_dir():
+        raise RuntimeError('Missing benchmark AVD')
+    return tmp
+
+
+def snapshot(trial, tmp, serial):
+    # Android may silently fall back to a cold boot. A restored kernel must
+    # have the seed's boot ID, and the snapshot must predate app installation.
+    guest = ('-s', serial, 'shell')
+    boot = adb(*guest, 'cat', '/proc/sys/kernel/random/boot_id')
+    if not re.fullmatch('[0-9a-f-]{36}', boot):
+        raise RuntimeError('Missing guest boot ID')
+    if trial == 'seed':
+        reply = adb('-s', serial, 'emu', 'avd', 'snapshot', 'save', 'whit_ready', timeout=90)
+        if 'KO' in reply:
+            raise RuntimeError(f'Could not save snapshot: {reply}')
+        (tmp/'boot').write_text(boot)
+        return 'saved'
+    if boot != (tmp/'boot').read_text():
+        raise RuntimeError('Snapshot restore fell back to a cold boot')
+    if adb(*guest, 'pm', 'list', 'packages', 'dev.whit.stories'):
+        raise RuntimeError('Snapshot already contains the Stories fixture')
+    return 'restored'
+
+
+def main(out, command, assemble=None):
     sdk = android_tools.sdk_root(os.environ)
     if not sdk:
         raise RuntimeError('Set ANDROID_HOME to your Android SDK directory')
@@ -122,46 +182,46 @@ def main(out, command):
     name = 'whit_' + secrets.token_hex(8)
     port = port_pair()
     serial = f'emulator-{port}'
-    emulator = child = None
-    workdir = tempfile.TemporaryDirectory(prefix='whit-avd-')
-    tmp = Path(workdir.name)
+    emulator = child = build = None
+    trial = os.environ.get('WHIT_STORIES_TRIAL', 'cold')
+    workdir = tempfile.TemporaryDirectory(prefix='whit-avd-') if trial in ('cold', 'parallel') else None
+    tmp = Path(workdir.name) if workdir else benchmark_dir(trial)
+    result = None
     try:
-        home = tmp/'.android'
-        avds = home/'avd'
-        avds.mkdir(parents=True)
-        avd = avds/(name+'.avd')
-        manager_env = dict(os.environ, ANDROID_USER_HOME=str(home), ANDROID_SDK_HOME=tmp,
-                           ANDROID_AVD_HOME=str(avds), ANDROID_EMULATOR_HOME=str(home))
-        sp.run([manager, 'create', 'avd', '-n', name, '-k', image,
-                '-d', 'pixel_6', '-p', avd], input='no\n', text=True, check=True,
-               env=manager_env, timeout=120)
-        if not (avd/'config.ini').is_file():
-            raise RuntimeError('Missing AVD configuration')
-        # Shrink the virtual display itself, keeping the pad at 960 x 576.
-        config = avd/'config.ini'
-        geometry = {'hw.lcd.width':'1008', 'hw.lcd.height':'1104', 'hw.lcd.density':'480',
-                    'skin.name':'1008x1104', 'skin.path':'1008x1104'}
-        lines = [line for line in config.read_text().splitlines() if line.partition('=')[0].strip() not in geometry]
-        lines.extend(f'{key}={value}' for key,value in geometry.items())
-        config.write_text('\n'.join(lines)+'\n')
-        (avds/(name+'.ini')).write_text(f'path={avd}\ntarget=android-{api}\n')
+        if assemble:
+            build = sp.Popen(assemble, start_new_session=True)
+        avds = tmp/'.android'/'avd'
+        if trial == 'warm':
+            name = (tmp/'name').read_text()
+            if not re.fullmatch('whit_[0-9a-f]{16}', name):
+                raise RuntimeError('Invalid benchmark AVD name')
+        else:
+            create_avd(manager, tmp, name, image, api)
+            if trial == 'seed':
+                (tmp/'name').write_text(name)
         if stopping:
             raise SystemExit(128+stopping)
         # Intel macOS lacks native GLES 3.1. The API 34 control uses the
         # host's GL path without silently substituting Vulkan software.
-        extra = []
+        extra = ['-no-snapshot'] if workdir else ['-no-snapshot-save']
+        if trial == 'warm':
+            extra.extend(['-snapshot', 'whit_ready'])
         if gpu == 'host':
             extra.extend(['-accel', 'on', '-cores', '2', '-show-kernel'])
             if api == '34':
                 extra.extend(['-feature', '-Vulkan'])
         with (out/'emulator.log').open('w') as log:
+            if 'WHIT_STORIES_TRIAL' in os.environ:
+                print('Boot starting', flush=True)
             emulator = sp.Popen([sdk/'emulator/emulator', '-avd', name, '-port', str(port),
-                                 '-no-window', '-no-audio', '-no-boot-anim', '-no-snapshot',
+                                 '-no-window', '-no-audio', '-no-boot-anim',
                                  '-gpu', gpu, '-memory', '2048', *extra],
                                 env=dict(os.environ, ANDROID_AVD_HOME=str(avds)),
                                 stdout=log, stderr=sp.STDOUT, start_new_session=True)
         try:
-            wait_for_boot(emulator, serial, name)
+            wait_for_boot(emulator, serial, name, build)
+            if 'WHIT_STORIES_TRIAL' in os.environ:
+                print('Boot complete', flush=True)
         except TimeoutError:
             print('Boot did not finish. Last emulator messages:', flush=True)
             for line in (out/'emulator.log').read_text(errors='replace').splitlines()[-25:]:
@@ -177,7 +237,21 @@ def main(out, command):
         if gpu == 'host' and (not renderer or any(word in renderer.lower() for word in
                 ('swiftshader', 'llvmpipe', 'lavapipe', 'software'))):
             raise RuntimeError('No confirmed host renderer. See renderer.txt')
-        print('Booted', serial, name, 'PID', emulator.pid, flush=True)
+        if not workdir:
+            result = snapshot(trial, tmp, serial)
+            if stopping:
+                raise SystemExit(128+stopping)
+        suffix = f' (snapshot {result})' if result else ''
+        print('Booted', serial, name, 'PID', str(emulator.pid) + suffix, flush=True)
+        if build:
+            while build.poll() is None and not stopping:
+                if emulator.poll() is not None:
+                    raise RuntimeError('Emulator quit during build')
+                time.sleep(.1)
+            if stopping:
+                raise SystemExit(128+stopping)
+            if build.returncode:
+                raise RuntimeError('Gradle failed before installation')
         env = dict(os.environ, ANDROID_SERIAL=serial, WHIT_SERIAL=serial, WHIT_ABI=abi,
                    WHIT_OUT=str(out), WHIT_EMULATOR_PID=str(emulator.pid))
         child = sp.Popen(command, env=env, start_new_session=True)
@@ -187,6 +261,7 @@ def main(out, command):
             time.sleep(.2)
         status = 128+stopping if stopping else child.returncode
     finally:
+        build_gone = build is None or build.poll() is not None or stop_group(build)
         child_gone = stop_group(child)
         emulator_gone = stop_group(emulator)
         absent = False
@@ -201,9 +276,13 @@ def main(out, command):
         cleanup = dict(serial=serial, child_gone=child_gone, emulator_gone=emulator_gone,
                        adb_gone=absent, emulator_pid=emulator.pid if emulator else None)
         # Write evidence on failed child runs and interrupted boots too.
-        workdir.cleanup()
+        if workdir:
+            workdir.cleanup()
+        else:
+            cleanup['snapshot'] = result
         cleanup['avd_deleted'] = not tmp.exists()
-        cleanup['ok'] = child_gone and emulator_gone and absent and cleanup['avd_deleted']
+        cleanup['ok'] = (build_gone and child_gone and emulator_gone and absent and
+                         (not workdir or cleanup['avd_deleted']))
         (out/'cleanup.json').write_text(json.dumps(cleanup, indent=2)+'\n')
         print('Cleanup', cleanup, flush=True)
     if not cleanup['ok']:
@@ -212,8 +291,9 @@ def main(out, command):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) < 4 or sys.argv[2] != '--':
-        sys.exit('Usage: python3 emulator.py OUTPUT -- command [arguments...]')
+    if '--' not in sys.argv[2:-1]:
+        sys.exit('Usage: python3 emulator.py OUTPUT [build command...] -- command [arguments...]')
+    split = sys.argv.index('--', 2)
     for sig in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, request_stop)
-    sys.exit(main(Path(sys.argv[1]).resolve(), sys.argv[3:]))
+    sys.exit(main(Path(sys.argv[1]).resolve(), sys.argv[split+1:], sys.argv[2:split]))

@@ -1,0 +1,107 @@
+"""Keep one stopped iPhone only between trials of a single Stories benchmark."""
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+import sys
+import uuid
+
+from ios_tools import DEVICE, listing, valid_list
+
+
+def sim(*args):
+    return subprocess.check_output(['xcrun', 'simctl', *args], text=True, timeout=90).strip()
+
+
+def inspect(record, runtime=None):
+    # Never accept a device name, a simctl alias or a UDID alone as authority.
+    item = json.loads(record.read_text())
+    name, udid = item['name'], item['udid']
+    if (str(uuid.UUID(udid)) != udid.lower() or not re.fullmatch(r'Whit Trial [0-9a-f]{32}', name)
+            or (runtime and item['runtime'] != runtime)):
+        raise RuntimeError('Invalid benchmark iPhone identity')
+    devices = listing(os.environ, 'devices')
+    if not isinstance(devices, dict) or not devices or not all(
+            valid_list(group, 'udid') for group in devices.values()):
+        raise RuntimeError('Could not verify benchmark iPhone')
+    for version, entries in devices.items():
+        for d in entries:
+            if d['udid'].lower() == udid.lower():
+                if version != item['runtime'] or d['name'] != name:
+                    raise RuntimeError(f'Refusing to use mismatched iPhone {udid}')
+                return udid, d['state']
+    return udid, None
+
+
+def acquire(pool, trial, runtime):
+    seed = pool/'seed.json'
+    name = 'Whit Trial ' + secrets.token_hex(16)
+    if trial == 'seed':
+        command = ('create', name, DEVICE, runtime)
+    else:
+        udid, state = inspect(seed, runtime)
+        if state != 'Shutdown':
+            raise RuntimeError(f'Benchmark iPhone {udid} is not shut down')
+        if trial == 'warm':
+            return udid
+        if trial != 'clone':
+            raise RuntimeError('Unknown benchmark trial')
+        command = ('clone', udid, name)
+    # Reserve the record before creation. The shell masks signals through
+    # this handoff so the outer benchmark can always clean up the new UDID.
+    path = pool/(trial+'.json')
+    with path.open('x') as record:
+        try:
+            udid = str(uuid.UUID(sim(*command))).upper()
+        except Exception:
+            path.unlink()
+            raise
+        try:
+            json.dump(dict(name=name, udid=udid, runtime=runtime), record)
+            record.flush()
+        except OSError:
+            sim('delete', udid)
+            path.unlink()
+            raise
+    return udid
+
+
+def stopped(pool, out, udid, removed):
+    device, state = inspect(pool/'seed.json')
+    ok = device == udid and state == 'Shutdown' and removed
+    (Path(out)/'cleanup.json').write_text(json.dumps(dict(
+        udid=udid, state=state, uninstalled=removed, ok=ok))+'\n')
+    if not ok:
+        raise RuntimeError(f'Could not verify uninstall and shutdown of {udid}')
+
+
+def delete(record):
+    if not record.exists():
+        return
+    udid, state = inspect(record)
+    if state is not None:
+        if state != 'Shutdown':
+            sim('shutdown', udid)
+        sim('delete', udid)
+        if inspect(record)[1] is not None:
+            raise RuntimeError(f'Benchmark iPhone {udid} still present')
+    print(f'[ios] OK  Removed benchmark iPhone {udid}', flush=True)
+
+
+if __name__ == '__main__':
+    action, root, *args = sys.argv[1:]
+    pool = Path(root)
+    if (not pool.is_absolute() or not pool.is_dir() or pool.is_symlink()
+            or pool.stat().st_uid != os.getuid() or pool.stat().st_mode & 0o077):
+        sys.exit('Expected a private benchmark directory')
+    if action == 'delete':
+        try:
+            delete(pool/'clone.json')
+        finally:
+            delete(pool/'seed.json')
+    elif action == 'stopped':
+        stopped(pool, args[0], args[1], args[2] == '1')
+    else:
+        print(acquire(pool, action, args[0]))

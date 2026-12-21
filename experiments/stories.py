@@ -66,7 +66,7 @@ def stop_group(proc, sig):
         pass
 
 
-def run(server, work, commands, platforms, env, smoke):
+def run(server, work, commands, platforms, env, smoke, timings=None):
     env.update(BACKEND='browser', WHIT_MODE='fast', TEST_BROWSER='0',
                WHIT_VIEWER_ORIGIN='http://' + server.authority)
     build = commands is None and not env.get('WHIT_BRIDGE')
@@ -80,6 +80,10 @@ def run(server, work, commands, platforms, env, smoke):
     writer.setblocking(False)
     server.timeout = 0
     status = 1
+
+    def mark(key):
+        if timings is not None:
+            timings.setdefault(key, round(time.monotonic() - started, 3))
 
     def wake():
         try:
@@ -106,6 +110,14 @@ def run(server, work, commands, platforms, env, smoke):
 
     def monitor(name, proc):
         if name not in PLATFORMS:
+            if name == 'browser' and timings is not None:
+                with proc.stdout:
+                    for line in proc.stdout:
+                        if line.strip() == f'[{platforms[0]}] OK  First frame':
+                            mark('frame')
+                        elif line.strip() == f'[{platforms[0]}] OK  First press':
+                            mark('press')
+                        print(line, end='', file=sys.stderr)
             proc.wait()
             wake()
             return
@@ -114,9 +126,16 @@ def run(server, work, commands, platforms, env, smoke):
             line = line.strip()
             match = ENDPOINT.fullmatch(line)
             if match and 0 < int(match[1]) <= 65535:
+                mark('ready')
                 server.sessions[name] = 'ws' + line[4:] + 'live'
                 print(f'[{name}] Ready', file=sys.stderr)
             elif line:
+                if line == 'Boot starting':
+                    mark('boot_start')
+                elif line == 'Boot complete':
+                    mark('boot_end')
+                elif line.startswith('BUILD SUCCESSFUL'):
+                    mark('built')
                 line = ENDPOINT.sub('<session>', line)
                 if smoke:
                     tail.append(line)
@@ -145,8 +164,11 @@ def run(server, work, commands, platforms, env, smoke):
         if status != 1:
             return False
         try:
+            capture = name == 'browser' and timings is not None
             proc = subprocess.Popen(args, cwd=HERE.parent, env=env, stdin=stdin,
-                                    stdout=sys.stderr, start_new_session=True)
+                                    stdout=subprocess.PIPE if capture else sys.stderr,
+                                    text=capture, errors='replace' if capture else None,
+                                    start_new_session=True)
         except OSError as e:
             print(f'[{name}] {e}', file=sys.stderr)
             return False
@@ -179,6 +201,7 @@ def run(server, work, commands, platforms, env, smoke):
             if not step('cargo', args, 300 if smoke else None):
                 return status
             env['WHIT_BRIDGE'] = str(target / 'release/whit-ios-probe')
+        started = time.monotonic()
         for name, cmd in commands.items():
             if status != 1:
                 break
@@ -209,7 +232,7 @@ def run(server, work, commands, platforms, env, smoke):
                 stop_group(child, signal.SIGTERM)
         for child, thread in children:
             try:
-                child.wait(timeout=45)
+                child.wait(timeout=100 if timings is not None else 45)
             except subprocess.TimeoutExpired:
                 print('Timed out waiting for launcher cleanup', file=sys.stderr)
                 if status == 0:
@@ -236,21 +259,13 @@ def cleaned(work, name):
     return ok
 
 
-def main(commands=None, only=None, *, doctor=False, smoke=False):
-    """Tests can supply launcher commands to exercise the viewer without a build."""
-    env = environment()
-    requested = [only] if only else list(PLATFORMS)
-    platforms = (list(commands) if commands is not None else
-                 diagnose(env, requested, verbose=doctor, smoke=smoke))
-    failed = platforms != requested
-    if (doctor and not smoke) or not platforms:
-        return int(failed)
+def session(commands, platforms, env, smoke, failed=False, timings=None):
     with tempfile.TemporaryDirectory(prefix='whit-stories-') as tmp:
         work = Path(tmp)
         with ThreadingHTTPServer(('127.0.0.1', 0), Viewer) as server:
             server.authority = '127.0.0.1:' + str(server.server_port)
             server.prefix = '/' + secrets.token_hex(16) + '/'
-            status = run(server, work, commands, platforms, env, smoke)
+            status = run(server, work, commands, platforms, env, smoke, timings)
         if smoke:
             for name in platforms:
                 if (work / name).exists() or not status:
@@ -265,6 +280,26 @@ def main(commands=None, only=None, *, doctor=False, smoke=False):
         return status or int(failed)
 
 
+def main(commands=None, only=None, *, doctor=False, smoke=False, benchmark=False):
+    """Tests can supply launcher commands to exercise the viewer without a build."""
+    env = environment()
+    requested = [only] if only else list(PLATFORMS)
+    platforms = (list(commands) if commands is not None else
+                 diagnose(env, requested, verbose=doctor, smoke=smoke))
+    failed = platforms != requested
+    if (doctor and not smoke) or not platforms:
+        return int(failed)
+    if benchmark:
+        from stories_benchmark import compare
+        for name in platforms:
+            status = compare(name, env, session)
+            if status >= 128:
+                return status
+            failed |= bool(status)
+        return int(failed)
+    return session(commands, platforms, env, smoke, failed)
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('command', nargs='?', choices=['doctor'],
@@ -272,7 +307,11 @@ if __name__ == '__main__':
     parser.add_argument('--only', choices=PLATFORMS, help='select one native fixture')
     parser.add_argument('--smoke', action='store_true',
                         help='also boot, drive the viewer in Chrome and verify cleanup')
+    parser.add_argument('--benchmark', action='store_true',
+                        help='compare cold and reused devices with --smoke, one platform at a time')
     args = parser.parse_args()
     if args.smoke and not args.command:
         parser.error('--smoke requires doctor')
-    sys.exit(main(only=args.only, doctor=bool(args.command), smoke=args.smoke))
+    if args.benchmark and not args.smoke:
+        parser.error('--benchmark requires doctor --smoke')
+    sys.exit(main(only=args.only, doctor=bool(args.command), smoke=args.smoke, benchmark=args.benchmark))

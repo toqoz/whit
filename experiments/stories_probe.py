@@ -23,7 +23,8 @@ def probe(env, *args, timeout=15):
 def environment():
     env = os.environ.copy()
     for name in ('WHIT_BASELINE', 'WHIT_WATCH', 'WHIT_TEST_STALE', 'WHIT_COMPARE',
-                 'WHIT_RUNS', 'WHIT_INTERRUPT_TEST', 'WHIT_RESET_FIFO', 'WHIT_STORIES_SMOKE'):
+                 'WHIT_RUNS', 'WHIT_INTERRUPT_TEST', 'WHIT_RESET_FIFO', 'WHIT_STORIES_SMOKE',
+                 'WHIT_STORIES_TRIAL', 'WHIT_STORIES_POOL'):
         env.pop(name, None)
     sdk = env.get('ANDROID_HOME') or env.get('ANDROID_SDK_ROOT')
     if not sdk and sys.platform == 'darwin':

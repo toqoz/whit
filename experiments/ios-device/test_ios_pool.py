@@ -1,0 +1,55 @@
+"""Ownership and shutdown gates for iOS startup comparisons."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+import uuid
+
+import ios_pool
+
+
+class PoolTest(unittest.TestCase):
+    def setUp(self):
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        self.pool = Path(root.name)
+        self.seed = self.pool/'seed.json'
+        self.udid = str(uuid.uuid4()).upper()
+        self.runtime = 'iOS'
+        with patch('ios_pool.sim', return_value=self.udid) as sim:
+            self.assertEqual(ios_pool.acquire(self.pool, 'seed', self.runtime), self.udid)
+            self.item = dict(udid=self.udid, name=sim.call_args.args[1], state='Shutdown')
+
+    @patch('ios_pool.sim')
+    @patch('ios_pool.listing')
+    def test_reboot_clone_and_final_removal(self, listing, sim):
+        listing.return_value = {self.runtime: [self.item]}
+        cleanup = self.pool/'cleanup.json'
+        with self.assertRaises(RuntimeError):
+            ios_pool.stopped(self.pool, self.pool, self.udid, False)
+        self.assertFalse(json.loads(cleanup.read_text())['ok'])
+        for _ in range(2):
+            ios_pool.stopped(self.pool, self.pool, self.udid, True)
+            self.assertTrue(json.loads(cleanup.read_text())['ok'])
+            self.assertEqual(ios_pool.acquire(self.pool, 'warm', self.runtime), self.udid)
+        sim.assert_not_called()
+        sim.return_value = str(uuid.uuid4()).upper()
+        self.assertEqual(ios_pool.acquire(self.pool, 'clone', self.runtime), sim.return_value)
+        self.assertEqual(sim.call_args.args[:2], ('clone', self.udid))
+        listing.side_effect = [{self.runtime: [self.item]}, {self.runtime: []}]
+        ios_pool.delete(self.seed)
+        sim.assert_called_with('delete', self.udid)
+
+    @patch('ios_pool.sim')
+    @patch('ios_pool.listing')
+    def test_never_adopt_or_delete_a_renamed_device(self, listing, sim):
+        listing.return_value = {self.runtime: [dict(self.item, name='personal')]}
+        with self.assertRaises(RuntimeError):
+            ios_pool.acquire(self.pool, 'warm', self.runtime)
+        with self.assertRaises(RuntimeError):
+            ios_pool.delete(self.seed)
+        listing.return_value = {self.runtime: [dict(self.item, state='Booted')]}
+        with self.assertRaises(RuntimeError):
+            ios_pool.acquire(self.pool, 'warm', self.runtime)
+        sim.assert_not_called()
