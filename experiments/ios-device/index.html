@@ -79,7 +79,10 @@
       box-shadow: 0 4px 10px #10213b12;
     }
     body:has(#size[aria-pressed="true"]) canvas { width: min(480px, 100%); }
-    section:not([data-state="Live"]) canvas, [data-state="Live"] .placeholder { display: none; }
+    /* Reserve the scaled canvas even before its first frame so a live pad below stays put. */
+    .stage > * { grid-area: 1 / 1; }
+    section:not([data-state="Live"]) canvas { visibility: hidden; }
+    [data-state="Live"] .placeholder { display: none; }
     .placeholder { font-size: 14px; color: var(--muted); text-align: center; text-wrap: balance; }
     dl { display: grid; grid-template-columns: 1.5fr 1.15fr .84fr; margin: 20px 0; }
     dl div { padding-left: clamp(12px, 2vw, 26px); }

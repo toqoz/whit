@@ -68,11 +68,19 @@ There is no new production CLI subcommand.
 [Browser checks](stories-test.mjs) read rendered marker colors during
 each drag, on release and after resetting. The paired case also compares
 the untouched canvas before and after each operation, then drives two
-overlapping touch contacts. Run the launcher tests without native SDKs
-with `python3 experiments/test_stories.py`.
+overlapping touch contacts. At 1.5× in a stacked layout, the test holds a
+drag on Android while delaying and then closing the iOS connection. It
+checks that the Android pad and the row under the pointer stay in place.
+Run the launcher tests without native SDKs with `python3 experiments/test_stories.py`.
 
 The [native jobs](../.github/workflows/stories.yml) run UIKit on a
-macOS host and Compose on a Linux host independently on push. The
+macOS host and Compose on a Linux host independently on ordinary viewer
+pushes. On `codex/android-stories`, include `[stories-both]` in the tip
+commit message of a push matching the workflow paths to run both on
+one Intel Mac instead. The `viewer-both` artifact includes `together.png`
+from the overlapping drag. The Android emulator uses software graphics.
+
+The
 [input isolation job](../.github/workflows/viewer-pair.yml) runs both
 real bridge processes together with [deterministic test frames](test_viewer_pair.py).
 It checks the browser and both connections without either device.

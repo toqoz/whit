@@ -96,6 +96,42 @@ async function twoFingers() {
   console.log('Verified overlapping contacts across both canvases');
 }
 
+// In the stacked layout, hold a drag on the lower canvas while the upper
+// stream connects and drops. The same screen Y must still hit the same row.
+async function changingPeer() {
+  const {ios} = await page.evaluate(() => fetch('sessions').then(r => r.json()));
+  const gate = Promise.withResolvers();
+  let peer;
+  await page.routeWebSocket(ios, async socket => {
+    peer = socket;
+    await gate.promise;
+    socket.connectToServer();
+  });
+  await page.setViewportSize({width:720,height:1200});
+  await page.reload();
+  await page.click('#size');
+  await canvas('android').waitFor();
+  const box = await canvas('android').boundingBox();
+  assert.equal(box.width,480);
+  assert.equal(await card('ios').getAttribute('data-state'),'Starting');
+  const move = x => page.mouse.move(box.x+x*box.width, box.y+box.height/2);
+  await move(.25);
+  await page.mouse.down();
+  await marker('android',.25,.5,mint);
+  gate.resolve();
+  await canvas('ios').waitFor();
+  assert.deepEqual(await canvas('android').boundingBox(),box,'Peer start shifted Android');
+  await move(.5);
+  await marker('android',.5,.5,mint);
+  await peer.close();
+  await card('ios').getByText('Disconnected',{exact:true}).waitFor();
+  assert.deepEqual(await canvas('android').boundingBox(),box,'Peer disconnect shifted Android');
+  await move(.75);
+  await page.mouse.up();
+  await marker('android',.75,.5,orange);
+  console.log('Verified stable drag while the other stream connects and disconnects');
+}
+
 try {
   await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
   await page.waitForFunction(() => {
@@ -127,6 +163,7 @@ try {
   }
   await page.screenshot({path:resolve(out,'narrow.png'),fullPage:true});
   console.log(mode, 'verified narrow layout and input');
+  if (mode === 'both') await changingPeer();
 } finally {
   await browser.close();
 }
