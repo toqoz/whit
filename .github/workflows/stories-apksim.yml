@@ -5,9 +5,37 @@ on:
     paths: ['.github/workflows/stories-apksim.yml', 'experiments/**']
 permissions:
   contents: read
-  actions: read
 jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check launcher and device lifecycle
+        run: |
+          python3 -m unittest discover -s experiments -p 'test_stories*.py'
+          python3 -m unittest discover -s experiments/android-device
+          python3 -m unittest discover -s experiments/ios-device
+          cargo test --locked --manifest-path experiments/ios-device/bridge/Cargo.toml
+      - name: Build the Stories APK once for both hosts
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+          experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stories-apksim
+          path: experiments/android-device/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 1
+          if-no-files-found: error
   probe:
+    needs: fixture
     strategy:
       fail-fast: false
       matrix:
@@ -22,8 +50,6 @@ jobs:
         with:
           name: stories-apksim
           path: experiments/android-device/app/build/outputs/apk/debug
-          github-token: ${{ github.token }}
-          run-id: 50805653191
       - name: Install Android CLI and its apksim pack
         env:
           ANDROID_CLI_APKSIM: '1'

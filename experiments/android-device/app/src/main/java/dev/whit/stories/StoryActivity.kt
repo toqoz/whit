@@ -121,7 +121,7 @@ class StoryActivity : ComponentActivity() {
     private val main = Handler(Looper.getMainLooper())
     private val writer = HandlerThread("whit-crop").apply { start() }
     private val worker = Handler(writer.looper)
-    private val encoder = Encoder()
+    private lateinit var encoder: Encoder
     private var image: Bitmap? = null
     private var captureLayer: ((Int, Double) -> Unit)? = null
     private var useLayer = false
@@ -154,6 +154,7 @@ class StoryActivity : ComponentActivity() {
         val log = File(filesDir, "contacts.csv")
         session.start(token, log)
         useLayer = intent.getStringExtra("capture") == "layer"
+        encoder = Encoder(intent.getBooleanExtra("portableColors", false))
         trace = PrintWriter(FileOutputStream(log, true))
         val surround = FrameLayout(this).apply { setBackgroundColor(Color.MAGENTA) }
         pad = ComposeView(this).apply {
@@ -430,15 +431,26 @@ class StoryActivity : ComponentActivity() {
 
 // The shared bridge accepts complete independent RGBA frames. Flat UI is
 // inexpensive to encode as runs. Fall back to deflate for detailed images.
-private class Encoder {
+private class Encoder(private val portableColors: Boolean) {
     private val pixels = IntBuffer.allocate(W*H)
     private val packet = ByteBuffer.allocate(40+W*H*4+4096).order(ByteOrder.LITTLE_ENDIAN)
     private val raw by lazy { ByteBuffer.allocate(W*H*4).order(ByteOrder.nativeOrder()) }
 
     fun write(bitmap: Bitmap, socket: LocalSocket, id: Int, start: Double, sampled: Double) {
-        pixels.clear()
-        bitmap.copyPixelsToBuffer(pixels)
         val data = pixels.array()
+        if (portableColors) {
+            // apksim can store BGRA. Read logical ARGB colors and pack RGBA
+            // explicitly so the bridge sees the same bytes on every renderer.
+            bitmap.getPixels(data, 0, W, 0, 0, W, H)
+            for (i in data.indices) {
+                val argb = data[i]
+                data[i] = (argb and 0xff00ff00.toInt()) or
+                    ((argb and 0xff) shl 16) or ((argb ushr 16) and 0xff)
+            }
+        } else {
+            pixels.clear()
+            bitmap.copyPixelsToBuffer(pixels)
+        }
         packet.clear()
         packet.position(40)
         packet.putInt(0x31454c52)
@@ -446,7 +458,7 @@ private class Encoder {
         while (i < data.size) {
             if (packet.remaining() < 8) {
                 raw.clear()
-                bitmap.copyPixelsToBuffer(raw)
+                if (portableColors) raw.asIntBuffer().put(data) else bitmap.copyPixelsToBuffer(raw)
                 val compressor = Deflater(1)
                 try {
                     compressor.setInput(raw.array())

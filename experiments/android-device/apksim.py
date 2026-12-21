@@ -74,13 +74,14 @@ def launch(out, root, cleanup):
     token = secrets.token_hex(16)
     profile = out/'profile.json'
     profile.write_text(json.dumps(PROFILE))
-    capture = os.environ.get('WHIT_CAPTURE', 'pixel')
+    capture = os.environ.get('WHIT_CAPTURE', 'layer')
     if capture not in ('layer', 'pixel'):
         raise ValueError('Expected WHIT_CAPTURE=layer or pixel')
     command = ['android', '--no-metrics', 'apksim', '--', str(APK),
                '--instance', root.name, '--profile', str(profile), '--headless', '--no-webview',
                '--activity', 'dev.whit.stories.StoryActivity',
-               '--', '--es', 'session', token, '--es', 'capture', capture]
+               '--', '--es', 'session', token, '--es', 'capture', capture,
+               '--ez', 'portableColors', 'true']
     log = out/'app.log'
     app = bridge = socket_file = None
     try:
