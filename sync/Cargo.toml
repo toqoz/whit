@@ -15,5 +15,6 @@ serde_json = "1"
 whit-sqlite = { path = "../sqlite" }
 
 [dev-dependencies]
+whit-machine = { path = "../machine" }
 whit-tracing = { path = "../tracing" }
 tempfile = "3"

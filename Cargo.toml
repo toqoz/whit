@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "cli",
+    "machine",
     "tracing",
     "tracing/stack-capture",
     "uniffi",

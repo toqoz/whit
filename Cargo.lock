@@ -1147,6 +1147,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-machine"
+version = "0.1.0"
+
+[[package]]
 name = "whit-query"
 version = "0.1.0"
 dependencies = [
@@ -1212,6 +1216,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tracing",
+ "whit-machine",
  "whit-sqlite",
  "whit-tracing",
 ]
