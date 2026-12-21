@@ -81,17 +81,12 @@ struct Entry: Identifiable, Sendable {
         return "\(site.file):\(site.line):\(site.column)"
     }
 
-    // Match inlined symbols too. A later frame can make the site ambiguous.
+    // A recursive caller can repeat the site. Keep the first match visible.
     var leadingFrameCount: Int {
         guard let site else { return 0 }
         let suffix = " at \(site.file):\(site.line)"
         let inline = suffix + " <- "
-        var match: Int?
-        for (index, frame) in frames.enumerated() where frame.hasSuffix(suffix) || frame.contains(inline) {
-            guard match == nil else { return 0 }
-            match = index
-        }
-        return match ?? 0
+        return frames.firstIndex { $0.hasSuffix(suffix) || $0.contains(inline) } ?? 0
     }
 
     // Put resolved names first in the narrow sheet. Keep the entire marker

@@ -16,8 +16,9 @@ the backtrace, copy the report or clear it and keep using Catalog.
 | [Android](../../../tracing/android/) | `adb shell am start -S -n dev.whit.catalog/.MainActivity --ez logbox true` | Append `--ez logboxOff true` |
 | [iOS](../../../tracing/swift/) | Add the Xcode launch argument `-whit-logbox-demo` | Add `-whit-logbox-off` |
 
-When exactly one frame matches the panic location, **Show earlier frames**
-expands the calls before it. Copying always includes the complete stack.
+LogBox starts at the first frame matching the panic location.
+**Show earlier frames** reveals the calls before it. Copying always
+includes the complete stack.
 
 ## Release panic logs
 
