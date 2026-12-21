@@ -34,19 +34,34 @@ def iphone():
     return max(choices)[2]
 
 
-def crash(device, env):
-    # --console waits for exit. Swift's terminal diagnostic confirms that we
-    # reached the fatal boundary even if the reporter wrote nothing to OSLog.
+def terminal(directory, token, output):
+    # Only one launch is in flight. Consuming its private file keeps stderr
+    # independent of console forwarding, even for an immediate crash.
+    paths = list(directory.glob(f"{token}-*.stderr"))
+    if len(paths) != 1:
+        raise RuntimeError(f"Expected one fatal stderr file, got {len(paths)}")
+    path, = paths
+    try:
+        diagnostic = path.read_text(errors="replace")
+    finally:
+        path.unlink(missing_ok=True)
+    probe = re.search(r"Catalog fatal probe pid=(\d+)", diagnostic)
+    if not probe or "try!" not in diagnostic:
+        raise RuntimeError(f"Missing Rust probe or Swift try! termination in {path.name}")
+    launched = re.findall(rf"{re.escape(BUNDLE)}: (\d+)", output)
+    if path.name != f"{token}-{probe[1]}.stderr" or (launched and launched != [probe[1]]):
+        raise RuntimeError("Simulator launch and fatal probe PIDs disagree")
+    return int(probe[1])
+
+
+def crash(device, env, directory, token):
+    # Keep --console for the process lifetime, including Swift termination.
     result = subprocess.run(
         ["xcrun", "simctl", "launch", "--terminate-running-process", "--console", device, BUNDLE],
         env={**env, "SIMCTL_CHILD_WHIT_CATALOG_CI_FATAL": "1"},
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=30,
     )
-    probe = re.search(r"Catalog fatal probe pid=(\d+)", result.stdout)
-    if not probe or "try!" not in result.stdout:
-        raise RuntimeError(f"Missing Swift try! termination (simctl {result.returncode}): "
-                           f"{result.stdout[-1500:]}")
-    return int(probe[1])
+    return terminal(directory, token, result.stdout)
 
 
 def read_meter(directory, token, pid):
@@ -132,7 +147,7 @@ def check(products, *, release, trials):
         token = str(uuid4())
         env["SIMCTL_CHILD_WHIT_CATALOG_CI_METER"] = token
         for _ in range(trials):
-            pid = crash(device, env)
+            pid = crash(device, env, directory, token)
             if pid in meters:
                 raise RuntimeError("Duplicate Catalog process ID during measurement")
             meters[pid] = read_meter(directory, token, pid)
