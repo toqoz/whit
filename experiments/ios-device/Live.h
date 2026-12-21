@@ -4,6 +4,7 @@
 #include <math.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -260,7 +261,24 @@ static BOOL requestRedraw(const char *path) {
     return sent;
 }
 
-static int liveStream(Contact send, const char *path) {
+static BOOL padPixel(const uint8_t *p, int rgb) {
+    return abs(p[0] - (rgb >> 16)) < 6 &&
+           abs(p[1] - ((rgb >> 8) & 255)) < 6 &&
+           abs(p[2] - (rgb & 255)) < 6;
+}
+
+// Layout can publish geometry while the simulator still shows the home
+// screen or launch animation. Require the initial marker and the pad's
+// own background all the way to the four corners of this same crop.
+static BOOL initialPad(LiveCrop g, const uint8_t *rgba) {
+    int bottom = (g.h - 1) * g.w;
+    return padPixel(rgba + 4 * ((g.h / 2) * g.w + g.w / 2), 0x659FFF) &&
+           padPixel(rgba, 0x101725) && padPixel(rgba + 4 * (g.w - 1), 0x101725) &&
+           padPixel(rgba + 4 * bottom, 0x101725) &&
+           padPixel(rgba + 4 * (bottom + g.w - 1), 0x101725);
+}
+
+static int liveStream(Contact send, const char *path, const char *commands) {
     LiveCrop g = liveGeometry(path);
     signal(SIGPIPE, SIG_IGN);
     CHECK(fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) == 0,
@@ -300,8 +318,9 @@ static int liveStream(Contact send, const char *path) {
     double due = 0, refreshAt = 0, seenInput = 0, activeUntil = 0;
     // A changed seed is a fast hint, not proof that pixels are unchanged.
     // Re-open and lock independently if an input hasn't produced new pixels.
-    double verifyAt = INFINITY, recoverAt = INFINITY;
-    const char *commands = getenv("WHIT_RESET_FIFO");
+    // Also retry startup readback if a display notification is missed.
+    double verifyAt = commands ? 0 : INFINITY, recoverAt = INFINITY;
+    double padDeadline = liveMs() + 10000;
     NSString *contacts = [@(path).stringByDeletingLastPathComponent stringByAppendingPathComponent:@"touches.csv"];
     BOOL staleTest = [NSProcessInfo.processInfo.environment[@"WHIT_TEST_STALE"] isEqualToString:@"1"];
     int observed = -1;
@@ -346,6 +365,10 @@ static int liveStream(Contact send, const char *path) {
         if (fault && !verify) continue;
         BOOL changed = view ? viewPixels(view, next, &in.header)
                             : livePixels(g, surface, next.mutableBytes, &in.header, verify);
+        if (commands && !last) {
+            CHECK(t < padDeadline, @"Timed out waiting for the initial Stories pad");
+            if (!changed || !initialPad(g, next.bytes)) continue;
+        }
         if (!changed || (last && [next isEqualToData:last])) {
             if (t >= recoverAt) {
                 // Recover at most once for the latest input. New input and

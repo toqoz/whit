@@ -253,7 +253,7 @@ static void sessionState(void) {
     [self mountPad];
 #ifdef WHIT_SESSION
     // No polling or service outside the fixture. Only a private FIFO in
-    // the disposable app container can request a replacement or redraw.
+    // the app container can request a replacement or redraw.
     NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/switch"];
     int fd = open(path.fileSystemRepresentation, O_RDWR | O_NONBLOCK | O_NOFOLLOW);
     struct stat st;

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Use a disposable iPhone. Never select, reset, or shut down a user's device.
+# Only use iPhones created by this launcher or the Stories owner.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 out=${1:-"$PWD/ios-observations"}
@@ -7,7 +7,8 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$here"
 export DEVELOPER_DIR=${DEVELOPER_DIR:-$(xcode-select -p)}
-xcodebuild -version
+xcode=$(xcodebuild -version)
+echo "$xcode"
 sw_vers
 tmp=$(mktemp -d)
 udid=
@@ -15,6 +16,7 @@ backend=${BACKEND:-native}
 session=0
 viewer=0
 trial=
+cached=0
 fresh_session=0
 driver_pid=
 if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_ORIGIN:-}" ]]; then
@@ -23,9 +25,10 @@ if [[ "$backend" == browser && "${TEST_BROWSER:-0}" == 0 && -n "${WHIT_VIEWER_OR
     unset WHIT_TEST_STALE
     if [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
         case "${WHIT_STORIES_TRIAL:-}" in
-            seed|warm|prepared|direct|clone) trial=$WHIT_STORIES_TRIAL ;;
+            seed|warm|prepared|direct|hot|clone) trial=$WHIT_STORIES_TRIAL ;;
         esac
     fi
+    if [[ -z "$trial" && -n "${WHIT_STORIES_IOS_POOL:-}" ]]; then cached=1; fi
 fi
 if [[ "$backend" == session ]]; then
     session=1
@@ -90,7 +93,11 @@ cleanup() {
     fi
     stop_bridge
     if [[ -n "$pass" ]]; then collect_traces; fi
-    if [[ -n "$udid" && -n "$trial" && "$trial" != clone ]]; then
+    if [[ -n "$udid" && "$cached" == 1 ]]; then
+        "${sim[@]}" shutdown "$udid" || code=1
+        if ((!fresh_session)); then docs=; fi
+        python3 ios_cache.py stopped "$out" "$udid" "$docs" || code=1
+    elif [[ -n "$udid" && -n "$trial" && "$trial" != clone ]]; then
         # The next reuse trial owns this exact installation. The outer
         # benchmark deletes the device even on interruption.
         if [[ "${WHIT_STORIES_KEEP_APP:-0}" == 1 && "$fresh_session" == 1 ]]; then
@@ -98,8 +105,16 @@ cleanup() {
         else
             "${sim[@]}" uninstall "$udid" dev.whit.probe.pad || removed=0
         fi
-        "${sim[@]}" shutdown "$udid" || code=1
-        python3 ios_pool.py stopped "$WHIT_STORIES_POOL" "$out" "$udid" "$removed" "${docs:-}" || code=1
+        if [[ "$removed" == keep && "${WHIT_STORIES_KEEP_BOOTED:-0}" == 1 ]]; then
+            if ! "${sim[@]}" terminate "$udid" dev.whit.probe.pad ||
+                ! python3 ios_pool.py running "$WHIT_STORIES_POOL" "$out" "$udid" keep "$docs"; then
+                "${sim[@]}" shutdown "$udid"
+                code=1
+            fi
+        else
+            "${sim[@]}" shutdown "$udid" || code=1
+            python3 ios_pool.py stopped "$WHIT_STORIES_POOL" "$out" "$udid" "$removed" "${docs:-}" || code=1
+        fi
     elif [[ -n "$udid" ]]; then
         "${sim[@]}" shutdown "$udid" >/dev/null 2>&1
         if ! "${sim[@]}" delete "$udid"; then
@@ -164,7 +179,6 @@ if ((web)); then
     fi
 fi
 app="$tmp/Pad.app"
-mkdir "$app"
 fixture_flags=("-DPROBE_${backend//-/_}")
 if ((session || viewer)); then fixture_flags+=(-DWHIT_SESSION); fi
 if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
@@ -175,7 +189,9 @@ if ((session)); then
     [[ ! -e "$out/owned.json" && ! -e "$out/session.json" ]] || { echo "Use a fresh output directory"; exit 1; }
     xcrun --sdk macosx clang -O2 -Wall Usage.c -o "$tmp/usage"
 fi
-xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$(uname -m)-apple-ios18.0-simulator" \
+build_fixture() {
+    mkdir "$app"
+    xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$(uname -m)-apple-ios18.0-simulator" \
     -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation -framework QuartzCore Fixture.m -o "$app/Pad"
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
@@ -199,7 +215,11 @@ cat > "$app/Info.plist" <<'PLIST'
 </dict>
 </dict></plist>
 PLIST
-codesign --force --sign - "$app"
+    codesign --force --sign - "$app"
+}
+if ((!cached)) && [[ "$trial" != prepared && "$trial" != direct && "$trial" != hot ]]; then
+    build_fixture
+fi
 if [[ "$backend" != serve-sim ]]; then
     flags=("-DPROBE_${backend//-/_}" -fobjc-arc -O2 -Wall -framework AppKit -framework Foundation)
     if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 && "${WHIT_TEST_REDRAW:-0}" == 1 ]]; then
@@ -221,25 +241,49 @@ read -r device runtime <<< "$selection"
 echo "Runtime: $runtime"
 if ((session)); then "$tmp/usage" 3 > "$out/before.json"; fi
 # Let simctl finish returning the owned UDID even on a group-wide stop.
-if [[ -n "$trial" ]]; then
-    echo "Boot starting"
+if ((cached)); then
+    sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+    udid=$(trap '' INT TERM HUP; python3 ios_cache.py acquire "$out" "$runtime" "$xcode" "$sdk" "${fixture_flags[@]}")
+elif [[ -n "$trial" ]]; then
+    if [[ "$trial" != hot ]]; then echo "Boot starting"; fi
     udid=$(trap '' INT TERM HUP; python3 ios_pool.py "$trial" "$WHIT_STORIES_POOL" "$runtime")
 else
     udid=$(trap '' INT TERM HUP; "${sim[@]}" create "Whit Probe $$" "$device" "$runtime")
 fi
-python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
+if [[ "$trial" == hot ]]; then
+    echo "Fixture already booted"
+else
+    python3 - "${sim[@]}" bootstatus "$udid" -b <<'BOOT'
 import subprocess, sys
 subprocess.run(sys.argv[1:], check=True, timeout=420)
 BOOT
-if [[ -n "$trial" ]]; then echo "Boot complete"; fi
+    if [[ -n "$trial" ]]; then echo "Boot complete"; fi
+fi
 echo "Booted iPhone $udid"
-if [[ "$trial" == direct ]]; then
+check_cached_fixture() {
+    local bundle
+    data=$(prepare_app get_app_container "$udid" dev.whit.probe.pad data) || return 1
+    bundle=$(prepare_app get_app_container "$udid" dev.whit.probe.pad app) || return 1
+    [[ "$data" == /* && "$bundle" == /* ]] || return 1
+    docs="$data/Documents"
+    python3 ios_cache.py verify "$out" "$udid" "$docs" "$bundle" "$1"
+}
+if ((cached)); then
+    if [[ -f "$out/expected.json" ]] && check_cached_fixture reuse; then
+        echo "Fixture reused"
+    else
+        build_fixture
+        prepare_app install "$udid" "$app" >/dev/null
+        check_cached_fixture install
+        echo "Fixture installed"
+    fi
+elif [[ "$trial" == direct ]]; then
     # Leave launch as the first simctl call after bootstatus. This tests
     # whether the prior wait was specific to get_app_container.
     docs=$(python3 ios_pool.py resume "$WHIT_STORIES_POOL" "$udid")
     echo "Fixture reused"
 else
-    if [[ "$trial" != prepared ]]; then
+    if [[ "$trial" != prepared && "$trial" != hot ]]; then
         prepare_app install "$udid" "$app" >/dev/null
         if [[ -n "$trial" ]]; then echo "Fixture installed"; fi
     fi
@@ -250,7 +294,7 @@ else
         exit 1
     fi
     if [[ -n "$trial" ]]; then echo "Fixture container located"; fi
-    if [[ "$trial" == prepared ]]; then
+    if [[ "$trial" == prepared || "$trial" == hot ]]; then
         docs=$(python3 ios_pool.py resume "$WHIT_STORIES_POOL" "$udid" "$docs")
         echo "Fixture reused"
     fi
@@ -309,7 +353,7 @@ elif [[ "$backend" == browser ]]; then
     wait_geometry() {
         for i in {1..600}; do
             if [[ -s "$docs/geometry.txt" ]]; then
-                if [[ -n "$trial" && "$(cat "$docs/session.txt")" != "${launch##*: } 1 0" ]]; then
+                if [[ ( -n "$trial" || "$cached" == 1 ) && "$(cat "$docs/session.txt")" != "${launch##*: } 1 0" ]]; then
                     echo "Expected a fresh UIKit view in the launched process" >&2
                     return 1
                 fi
@@ -357,7 +401,7 @@ elif [[ "$backend" == browser ]]; then
         elif [[ "$mode" == view || "$mode" == view-zlib ]]; then
             export WHIT_VIEW=1
             "${sim[@]}" launch "$udid" dev.whit.probe.pad -whitView
-        elif [[ -n "$trial" ]]; then
+        elif [[ -n "$trial" || "$cached" == 1 ]]; then
             launch=$("${sim[@]}" launch "$udid" dev.whit.probe.pad)
             echo "Fixture launched"
         else

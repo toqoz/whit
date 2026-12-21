@@ -24,7 +24,8 @@ def environment():
     env = os.environ.copy()
     for name in ('WHIT_BASELINE', 'WHIT_WATCH', 'WHIT_TEST_STALE', 'WHIT_COMPARE',
                  'WHIT_RUNS', 'WHIT_INTERRUPT_TEST', 'WHIT_RESET_FIFO', 'WHIT_STORIES_SMOKE',
-                 'WHIT_STORIES_TRIAL', 'WHIT_STORIES_POOL', 'WHIT_STORIES_KEEP_APP'):
+                 'WHIT_STORIES_TRIAL', 'WHIT_STORIES_POOL', 'WHIT_STORIES_KEEP_APP',
+                 'WHIT_STORIES_KEEP_BOOTED', 'WHIT_STORIES_IOS_POOL'):
         env.pop(name, None)
     sdk = env.get('ANDROID_HOME') or env.get('ANDROID_SDK_ROOT')
     if not sdk and sys.platform == 'darwin':

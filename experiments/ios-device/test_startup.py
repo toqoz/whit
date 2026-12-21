@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -14,15 +15,24 @@ class StartupTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         root = self.root = Path(tmp.name).resolve()
         (root/'pool').mkdir(mode=0o700)
-        for command in ('xcodebuild', 'sw_vers', 'codesign'):
+        for command in ('sw_vers', 'codesign'):
             (root/command).symlink_to(shutil.which('true'))
+        (root/'xcodebuild').write_text('#!/bin/bash\necho Xcode 27.3\necho Build version 27C47\n')
+        (root/'xcodebuild').chmod(0o755)
         tool = root/'xcrun'
         tool.write_text("""#!/bin/bash
 set -eu
-if [[ $1 == --sdk ]]; then exit 0; fi
+if [[ $1 == --sdk ]]; then
+    if [[ $3 == --show-sdk-version ]]; then echo 27.3
+    elif [[ $2 == iphonesimulator && $3 == clang ]]; then
+        echo compile >> "$TEST/calls"
+        echo binary > "${!#}"
+    fi
+    exit 0
+fi
 [[ $1 == simctl ]]
 echo "$2" >> "$TEST/calls"
-if [[ $2 == "$FAIL" && $(grep -cx "$FAIL" "$TEST/calls") -le $COUNT ]]; then
+if [[ $2 == "${FAIL:-none}" && $(grep -cx "$FAIL" "$TEST/calls") -le $COUNT ]]; then
     echo "partial output"
     exit "$CODE"
 fi
@@ -47,44 +57,60 @@ case $2 in
         echo Shutdown > "$TEST/state"
         echo "$UDID" ;;
     bootstatus) echo Booted > "$TEST/state" ;;
-    shutdown) echo Shutdown > "$TEST/state" ;;
-    delete) rm "$TEST/name" ;;
+    shutdown) echo Shutdown > "$TEST/state"; rm -f "$TEST/running" ;;
+    terminate) rm "$TEST/running" ;;
+    delete) rm "$TEST/name"; rm -f "$TEST/app" ;;
     install)
-        mktemp -d "$TEST/Data.XXXXXX" > "$TEST/app"
-        mkdir "$(cat "$TEST/app")/Documents" ;;
-    uninstall) rm "$TEST/app" ;;
-    get_app_container) cat "$TEST/app" ;;
+        mkdir -p "$TEST/Pad.app"
+        cp "$4/Pad" "$4/Info.plist" "$TEST/Pad.app/"
+        if [[ ! -f "$TEST/app" ]]; then
+            mktemp -d "$TEST/Data.XXXXXX" > "$TEST/app"
+            mkdir "$(cat "$TEST/app")/Documents"
+        fi ;;
+    uninstall) rm "$TEST/app"; rm -f "$TEST/running" ;;
+    get_app_container)
+        [[ -f "$TEST/app" ]]
+        case $5 in
+            data) cat "$TEST/app" ;;
+            app) echo "$TEST/Pad.app" ;;
+            *) exit 1 ;;
+        esac ;;
     launch)
         docs="$(cat "$TEST/app")/Documents"
-        [[ -p "$docs/switch" ]]
+        [[ -p "$docs/switch" && ! -e "$TEST/running" ]]
         for name in session.txt geometry.txt touches.csv guest.csv; do
             [[ ! -e "$docs/$name" ]]
         done
-        echo "${GUEST_PID:-12345} 1 0" > "$docs/session.txt"
+        touch "$TEST/running"
+        echo "${GUEST_PID:-$$} 1 0" > "$docs/session.txt"
         echo ready > "$docs/geometry.txt"
         echo contact > "$docs/touches.csv"
         echo draw > "$docs/guest.csv"
-        echo 'dev.whit.probe.pad: 12345' ;;
+        echo "dev.whit.probe.pad: $$" ;;
     *) exit 1 ;;
 esac
 """)
         tool.chmod(0o755)
         bridge = root/'bridge'
-        bridge.write_text('#!/bin/bash\necho ready\nsleep 1\n')
+        bridge.write_text('#!/bin/bash\necho ready\nsleep .4\n')
         bridge.chmod(0o755)
         self.env = dict(PATH=str(root)+os.pathsep+os.environ['PATH'], TEST=str(root),
                         UDID='4A7E0020-753E-4F97-A54F-8AE9F755E4DA', DEVELOPER_DIR=str(root),
                         BACKEND='browser', WHIT_VIEWER_ORIGIN='http://127.0.0.1:1234',
-                        WHIT_BRIDGE=str(bridge), TEST_BROWSER='0', WHIT_STORIES_POOL=str(root/'pool'))
+                        WHIT_BRIDGE=str(bridge), TEST_BROWSER='0', WHIT_STORIES_IOS_CACHE=str(root/'cache'))
 
-    def launch(self, operation='none', code=2, failures=1, smoke=False, trial='', keep=False):
+    def launch(self, operation='none', code=2, failures=1, smoke=False, trial='', keep=False,
+               booted=False, cached=False):
         env = dict(self.env, FAIL=operation, CODE=str(code), COUNT=str(failures),
                    WHIT_STORIES_SMOKE=str(int(smoke or bool(trial))), WHIT_STORIES_TRIAL=trial,
-                   WHIT_STORIES_KEEP_APP=str(int(keep)))
+                   WHIT_STORIES_KEEP_APP=str(int(keep)), WHIT_STORIES_KEEP_BOOTED=str(int(booted)))
+        if trial:
+            env['WHIT_STORIES_POOL'] = str(self.root/'pool')
         (self.root/'calls').write_text('')
         out = Path(tempfile.mkdtemp(dir=self.root))
-        result = subprocess.run(['bash', Path(__file__).with_name('run.sh'), out],
-                                env=env, text=True, capture_output=True, timeout=15)
+        here = Path(__file__).parent
+        cmd = [sys.executable, here/'ios_cache.py', 'run'] if cached else ['bash', here/'run.sh']
+        result = subprocess.run([*cmd, out], env=env, text=True, capture_output=True, timeout=15)
         return result, (self.root/'calls').read_text().splitlines(), out
 
     def run_viewer(self, operation, code, failures, smoke=False):
@@ -100,16 +126,64 @@ esac
             self.assertFalse((out/'cleanup.json').exists())
         return result, calls
 
-    def test_reuse_installed_fixture_across_shutdowns(self):
-        trials = [('seed', False), ('warm', True), ('prepared', True),
-                  ('direct', True), ('direct', True), ('prepared', False), ('warm', False)]
-        for i, (trial, keep) in enumerate(trials):
+    def cached_viewer(self, *, reuse=False, smoke=False):
+        result, calls, _ = self.launch(cached=True, smoke=smoke)
+        self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+        self.assertEqual(calls.count('compile'), int(not reuse))
+        self.assertEqual(calls.count('install'), int(not reuse))
+        self.assertIn('get_app_container', calls)
+        self.assertIn('Fixture reused' if reuse else 'Fixture installed', result.stdout)
+        self.assertEqual(calls.count('launch'), 1)
+        self.assertEqual(calls.count('shutdown'), 1)
+        self.assertNotIn('delete', calls)
+        self.assertNotIn('uninstall', calls)
+        self.assertEqual((self.root/'state').read_text().strip(), 'Shutdown')
+        return calls
+
+    def test_cached_viewer_reuses_the_installation_and_clean_is_idempotent(self):
+        self.assertIn('create', self.cached_viewer())
+        self.assertNotIn('create', self.cached_viewer(reuse=True))
+        for _ in range(2):
+            result = subprocess.run([sys.executable, Path(__file__).parents[1]/'stories.py',
+                                     'clean', '--only', 'ios'], env=self.env,
+                                    text=True, capture_output=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertFalse((self.root/'name').exists())
+            self.assertEqual((self.root/'calls').read_text().splitlines().count('delete'), 1)
+
+    def test_cached_viewer_rebuilds_for_changed_bundle_flags_or_container(self):
+        self.cached_viewer()
+        (self.root/'Pad.app/Pad').write_text('replaced')
+        self.assertNotIn('create', self.cached_viewer())
+        self.assertNotIn('create', self.cached_viewer(smoke=True))
+        docs = Path((self.root/'app').read_text().strip())/'Documents'
+        docs.rename(self.root/'old')
+        docs.mkdir()
+        self.assertNotIn('create', self.cached_viewer(smoke=True))
+        (self.root/'app').unlink()
+        self.assertNotIn('create', self.cached_viewer(smoke=True))
+
+    def test_cached_launch_failure_shuts_down_and_forces_rebuild(self):
+        self.cached_viewer()
+        result, calls, _ = self.launch('launch', cached=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls.count('launch'), 1)
+        self.assertIn('shutdown', calls)
+        self.cached_viewer()
+
+    def test_reuse_installed_fixture_across_shutdowns_and_hot_relaunches(self):
+        trials = ('seed', 'warm', 'prepared', 'direct', 'direct', 'prepared', 'hot', 'hot', 'warm')
+        for i, trial in enumerate(trials):
             with self.subTest(step=i, trial=trial):
-                result, calls, out = self.launch(trial=trial, keep=keep)
+                following = trials[i+1] if i+1 < len(trials) else None
+                keep = following in ('prepared', 'direct', 'hot')
+                booted = following == 'hot'
+                result, calls, out = self.launch(trial=trial, keep=keep, booted=booted)
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 self.assertEqual(calls.count('create'), int(i == 0))
-                self.assertEqual(calls.count('bootstatus'), 1)
-                reuse = trial in ('prepared', 'direct')
+                self.assertEqual(calls.count('bootstatus'), int(trial != 'hot'))
+                self.assertEqual('Fixture already booted' in result.stdout, trial == 'hot')
+                reuse = trial in ('prepared', 'direct', 'hot')
                 self.assertEqual(calls.count('install'), int(not reuse))
                 self.assertEqual(calls.count('get_app_container'), int(trial != 'direct'))
                 self.assertEqual('Fixture reused' in result.stdout, reuse)
@@ -118,13 +192,33 @@ esac
                 self.assertIn('Fixture launched', result.stdout)
                 self.assertEqual(calls.count('launch'), 1)
                 self.assertEqual(calls.count('uninstall'), int(not keep))
-                self.assertEqual(calls.count('shutdown'), 1)
+                self.assertEqual(calls.count('terminate'), int(booted))
+                self.assertEqual(calls.count('shutdown'), int(not booted))
                 self.assertNotIn('delete', calls)
                 cleanup = json.loads((out/'cleanup.json').read_text())
                 self.assertTrue(cleanup['ok'])
-                self.assertEqual(cleanup['state'], 'Shutdown')
+                self.assertEqual(cleanup['state'], 'Booted' if booted else 'Shutdown')
                 self.assertIs(cleanup['retained'], keep)
                 self.assertIs(cleanup['uninstalled'], not keep)
+
+    def test_failed_hot_relaunch_shuts_down_and_never_reinstalls(self):
+        result, _, _ = self.launch(trial='seed', keep=True, booted=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result, calls, _ = self.launch('launch', trial='hot', keep=True, booted=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('bootstatus', calls)
+        self.assertNotIn('install', calls)
+        self.assertEqual(calls.count('launch'), 1)
+        self.assertIn('shutdown', calls)
+
+    def test_terminate_failure_cannot_claim_a_hot_handoff(self):
+        result, calls, out = self.launch('terminate', trial='seed', keep=True, booted=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(calls.count('terminate'), 1)
+        self.assertIn('shutdown', calls)
+        self.assertFalse((self.root/'pool/retained.json').exists())
+        if (out/'cleanup.json').exists():
+            self.assertFalse(json.loads((out/'cleanup.json').read_text())['ok'])
 
     def test_missing_prepared_container_does_not_fall_back_to_install(self):
         result, _, _ = self.launch(trial='seed', keep=True)

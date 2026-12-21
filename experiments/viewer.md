@@ -28,12 +28,37 @@ affected side. Stories never retries with a different Android runtime.
 | Compose with the emulator | `python3 experiments/stories.py --only android --emulator` |
 | UIKit and the Android emulator | `python3 experiments/stories.py --emulator` |
 | UIKit alone | `python3 experiments/stories.py --only ios` |
+| Temporary iPhone | `python3 experiments/stories.py --only ios --fresh` |
+| Delete the saved iPhone | `python3 experiments/stories.py clean --only ios` |
 
 Open the printed private loopback URL in one Chromium tab. Each preview
 becomes interactive on its first frame. Closing the tab allows reconnection.
-Stop the launcher with Ctrl+C to remove the temporary instances. Build
-caches and the shared ADB server have independent lifetimes. Forced process
-termination can bypass cleanup.
+Stop the launcher with Ctrl+C. Stories shuts down its iPhone and removes
+the Android instance. Build caches and the shared ADB server have independent
+lifetimes. Forced process termination can bypass cleanup.
+
+### iOS reuse
+
+The first launch creates a dedicated iPhone and installs Pad. Later launches
+boot that phone from shutdown, ask Simulator for the app and data directories
+and start a fresh UIKit process. Look for `Fixture reused`. Changes to the
+fixture sources, build script, flags, architecture, Xcode or SDK invalidate
+the installation. A missing or changed app or data directory also triggers
+a rebuild and install. The host helper still builds on each launch.
+
+Stories checks the process ID and fresh mount, then waits for the centered
+blue marker and four background corners before sending a frame. Shutdown
+clears the contact traces, geometry, session file and reset pipe. No running
+Simulator is needed between sessions.
+
+The private directory `~/Library/Application Support/whit/stories/ios`
+holds the device identity, manifest and lock. Set `WHIT_STORIES_IOS_CACHE`
+to an absolute private directory to isolate a checkout. Only the recorded
+UDID with its matching random name and runtime is eligible for reuse or
+removal. A runtime upgrade replaces the stopped phone. If another viewer
+holds the lock or the phone is already running, use `--fresh` to create
+a temporary iPhone without touching the cache. After a forced exit, shut
+down the listed Stories iPhone before starting again or running `clean`.
 
 ### Setup
 
@@ -104,8 +129,10 @@ smoke to check that the pack and graphics stack work together.
 Add `--smoke` to exercise a complete session. This requires Node.js 22+,
 npm and Chrome or Chromium. Set CHROMIUM_PATH to the browser executable
 if needed. The test installs pinned playwright-core in a temporary directory,
-builds the fixtures and starts disposable devices. First use can also
-download build dependencies.
+builds the fixtures and starts disposable devices. The instrumented iOS
+build uses a temporary phone by default. Set `WHIT_STORIES_IOS_CACHE`
+to a separate private directory to test reuse across smoke runs. First use
+can also download build dependencies.
 
 ```sh
 python3 experiments/stories.py doctor --smoke
@@ -115,7 +142,8 @@ python3 experiments/stories.py doctor --only android --smoke
 The browser checks the first frame, presses, drags, releases and resets
 using the rendered pixels. With both platforms it also tests simultaneous
 touches. After shutdown, the launcher verifies removal of the temporary
-iPhone, apksim process and instance directory. With `--emulator` it
+iPhone (or shutdown and fixture cleanup for a saved iPhone), apksim
+process and instance directory. With `--emulator` it
 checks the emulator processes, ADB serial and AVD instead. Set
 `WHIT_STORIES_SCREENS` to a dedicated directory to keep browser screenshots.
 
@@ -136,7 +164,7 @@ for just one platform.
 ### Compare startup times
 
 Run each platform separately on the same host. The command runs several
-complete browser checks and stops each device between trials. Omit
+complete browser checks with fresh app processes. Omit
 `--only` to run the two series in sequence.
 
 ```sh
@@ -145,16 +173,16 @@ python3 experiments/stories.py doctor --smoke --benchmark --only android
 python3 experiments/stories.py doctor --smoke --benchmark --only android --emulator
 ```
 
-- **iOS** creates one iPhone (`seed`), then boots it from shutdown six
-  times in the order `warm`, `prepared`, `direct`, `direct`, `prepared`,
-  `warm`. Both `warm` controls install the app. The middle four boots keep
-  the first control's installation. `prepared` asks simctl for the app
-  container again. `direct` uses the saved directory so the first simctl
-  call after bootstatus is launch. Every trial builds and signs the fixture.
-  The launcher verifies the device, directory identity and fresh UIKit
-  view in the launched process. It clears probe files after shutdown.
-  A missing app or a changed directory fails the trial. A final `clone`
-  boots a copy of the stopped phone with the fixture removed, then installs it.
+- **iOS** creates one temporary iPhone (`seed`), then runs `warm`,
+  `prepared`, `direct`, `direct`, `prepared`, `hot`, `hot`, `warm`.
+  Both `warm` controls build and install Pad. The six trials in between
+  keep that installation and skip the app build. `prepared` boots the
+  phone and asks simctl for the data container. `direct` boots it and uses
+  the recorded directory. `hot` keeps the phone booted, terminates Pad,
+  looks up its container and launches a new process. All three verify
+  directory identity and a fresh UIKit view. A missing app or changed
+  directory fails the trial. A final `clone` boots a copy of the stopped
+  phone with the fixture removed, then builds and installs it.
 - **Android with apksim** starts three independent processes and private
   instances. The APK is checked before each timed trial. Compare the first
   press with the emulator's `prepared` trials on the same host.
@@ -170,7 +198,7 @@ python3 experiments/stories.py doctor --smoke --benchmark --only android --emula
 
 Each `[startup]` JSON line reports seconds from the native launch script.
 Doctor checks, Playwright setup, the shared Rust build and apksim APK
-preparation precede this clock. It includes the iOS build and each Gradle
+preparation precede this clock. It includes the iOS host build and each Gradle
 invocation in the emulator trials.
 `ready` marks bridge discovery, `frame` the centered blue marker, and
 **`press` the first off-center mint marker after pressing in Chrome**.
@@ -182,20 +210,21 @@ AVD. `built` marks Gradle completion for an emulator trial.
 
 For iOS, `installed` marks completion of `simctl install`, `container`
 marks the data directory lookup and `reused` marks a validated handoff.
+An already booted device reports `hot` instead of boot timestamps.
 Compare `launched - boot_end` across all three restart modes to see
 whether the wait shifted to another command. The final line compares
 mean time to first press for each mode on the same iPhone.
 
 The benchmark removes the private devices and snapshot at the end, including
 on a handled interrupt. It never reuses an existing developer device.
-Regular viewer and smoke runs still use disposable devices. A push with
+It leaves the regular viewer's iPhone untouched. A push with
 `[stories-startup]` in the commit message on the experiment branch selects
 the comparison in the Stories viewer workflow.
 
 After an Xcode update, a CoreSimulator connection can drop even after
 the device reports that it booted. The launcher retries `simctl install`
 and `get_app_container` on exit 53 only, after one and two seconds, on
-the same temporary device. A persistent failure reports the command name.
+the same device. A persistent failure reports the command name.
 
 ## Connections
 

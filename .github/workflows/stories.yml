@@ -30,7 +30,7 @@ jobs:
       matrix:
         # The paired job runs the ordinary viewer on Apple silicon. Keep
         # an explicit Android 15 AVD control and separate iOS recovery tests.
-        mode: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stories-both]')) && '["both"]' || contains(github.event.head_commit.message, '[stories-startup]') && '["android","emulator","ios"]' || '["android","emulator","ios","both"]') }}
+        mode: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stories-both]')) && '["both"]' || '["android","emulator","ios","both"]') }}
     runs-on: ${{ (matrix.mode == 'android' || matrix.mode == 'emulator') && 'ubuntu-latest' || (matrix.mode == 'ios' && contains(github.event.head_commit.message, '[stories-startup]')) && 'xcode-27' || 'macos-26' }}
     timeout-minutes: ${{ contains(github.event.head_commit.message, '[stories-startup]') && (matrix.mode == 'ios' && 60 || 45) || 25 }}
     steps:
@@ -85,7 +85,7 @@ jobs:
           WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
         shell: bash
         run: |
-          if [[ "$RUNNER_OS" == macOS && "$BENCHMARK" != true ]]; then
+          if [[ "$RUNNER_OS" == macOS && ( "$BENCHMARK" != true || "$MODE" == both ) ]]; then
             export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
           fi
           if [[ "$MODE" == ios ]]; then
@@ -105,7 +105,18 @@ jobs:
           if [[ "$BENCHMARK" == true && "$MODE" != both ]]; then
             set -- "$@" --benchmark
           fi
-          if [[ "$RUNNER_OS" == macOS ]]; then
+          if [[ "$MODE" == both ]]; then
+            # The paired smoke populates an isolated cache. Restart UIKit
+            # in a second launcher and require proof of a real cache hit.
+            export WHIT_STORIES_IOS_CACHE="$RUNNER_TEMP/stories-ios"
+            trap 'python3 experiments/stories.py clean --only ios' EXIT
+            caffeinate -du python3 experiments/stories.py doctor --smoke "$@"
+            WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
+              caffeinate -du python3 experiments/stories.py doctor --smoke --only ios 2>&1 | tee "$RUNNER_TEMP/reuse.log"
+            grep -Fx '[ios] Fixture reused' "$RUNNER_TEMP/reuse.log"
+            python3 experiments/stories.py clean --only ios
+            trap - EXIT
+          elif [[ "$RUNNER_OS" == macOS ]]; then
             # The Simulator display can stop updating on an idle Mac. Keep
             # it awake for this check, as in the presentation/session probes.
             caffeinate -du python3 experiments/stories.py doctor --smoke "$@"

@@ -80,8 +80,11 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                WHIT_VIEWER_ORIGIN='http://' + server.authority)
     build = commands is None and not env.get('WHIT_BRIDGE')
     apksim = commands is None and 'android' in platforms and env.get('WHIT_STORIES_APKSIM') == '1'
+    reuse_ios = commands is None and 'ios' in platforms and env.get('WHIT_STORIES_REUSE_IOS') == '1'
     if commands is None:
         commands = {p: ['bash', HERE / (p + '-device/run.sh'), work / p] for p in platforms}
+        if reuse_ios:
+            commands['ios'] = [sys.executable, WEB/'ios_cache.py', 'run', work/'ios']
         if apksim:
             commands['android'] = [sys.executable, HERE/'android-device/apksim.py', work/'android']
 
@@ -146,6 +149,8 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                     mark('boot_start')
                 elif line == 'Boot complete':
                     mark('boot_end')
+                elif line == 'Fixture already booted':
+                    mark('hot')
                 elif line.startswith('BUILD SUCCESSFUL'):
                     mark('built')
                 elif line == 'Fixture installed':
@@ -159,7 +164,7 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                 line = ENDPOINT.sub('<session>', line)
                 if smoke:
                     tail.append(line)
-                if not smoke or line.startswith(('Booted ', 'simctl ')):
+                if not smoke or line.startswith(('Booted ', 'simctl ', 'Fixture reused', 'Fixture installed')):
                     print(f'[{name}]', line, file=sys.stderr)
         proc.stdout.close()
         code = proc.wait()
@@ -217,7 +222,7 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
         else:
             print(url, flush=True)
         if build:
-            # Reuse Cargo build products across launches. Device state stays disposable.
+            # Reuse Cargo build products across launches.
             target = WEB / 'bridge' / 'target'
             args = ['cargo', 'build', '--locked', '--release', '--target-dir', target,
                     '--manifest-path', WEB / 'bridge/Cargo.toml']
@@ -262,7 +267,7 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                 stop_group(child, signal.SIGTERM)
         for child, thread in children:
             try:
-                child.wait(timeout=100 if timings is not None else 45)
+                child.wait(timeout=100 if timings is not None or reuse_ios else 45)
             except subprocess.TimeoutExpired:
                 print('Timed out waiting for launcher cleanup', file=sys.stderr)
                 if status == 0:
@@ -284,7 +289,8 @@ def cleaned(work, name):
     except (OSError, ValueError):
         data = None
     ok = isinstance(data, dict) and data.get('ok') is True
-    print(f"[{name}] {'OK' if ok else 'FAIL'}  Temporary device cleanup"
+    label = 'Fixture cleanup' if isinstance(data, dict) and data.get('retained') else 'Temporary device cleanup'
+    print(f"[{name}] {'OK' if ok else 'FAIL'}  {label}"
           + ('' if ok else ' could not be verified'), flush=True)
     return ok
 
@@ -334,10 +340,14 @@ def session(commands, platforms, env, smoke, failed=False, timings=None):
         return status or int(failed)
 
 
-def main(commands=None, only=None, *, doctor=False, smoke=False, benchmark=False, apksim=True):
+def main(commands=None, only=None, *, doctor=False, smoke=False, benchmark=False, apksim=True, fresh=False):
     """Tests can supply launcher commands to exercise the viewer without a build."""
     env = environment()
     env['WHIT_STORIES_APKSIM'] = '1' if apksim else '0'
+    # Smoke builds contain instrumentation. Keep the user's installed app
+    # intact unless a dedicated smoke cache was explicitly requested.
+    reuse = not (fresh or benchmark) and (not smoke or bool(env.get('WHIT_STORIES_IOS_CACHE')))
+    env['WHIT_STORIES_REUSE_IOS'] = '1' if reuse else '0'
     requested = [only] if only else list(PLATFORMS)
     platforms = (list(commands) if commands is not None else
                  diagnose(env, requested, verbose=doctor, smoke=smoke))
@@ -357,9 +367,10 @@ def main(commands=None, only=None, *, doctor=False, smoke=False, benchmark=False
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('command', nargs='?', choices=['doctor'],
-                        help='check prerequisites without building or starting devices')
+    parser.add_argument('command', nargs='?', choices=['doctor', 'clean'],
+                        help='check prerequisites (doctor) or remove the stopped Stories iPhone (clean)')
     parser.add_argument('--only', choices=PLATFORMS, help='select one native fixture')
+    parser.add_argument('--fresh', action='store_true', help='create and delete a temporary iPhone')
     android = parser.add_mutually_exclusive_group()
     android.add_argument('--emulator', action='store_true',
                          help='use an Android Virtual Device instead of apksim')
@@ -370,6 +381,12 @@ if __name__ == '__main__':
     parser.add_argument('--benchmark', action='store_true',
                         help='measure startup with --smoke, one platform at a time')
     args = parser.parse_args()
+    if args.command == 'clean':
+        if args.only == 'android' or args.smoke or args.benchmark or args.apksim or args.emulator or args.fresh:
+            parser.error('clean only accepts --only ios')
+        sys.exit(subprocess.call([sys.executable, WEB/'ios_cache.py', 'clean']))
+    if args.fresh and (args.only == 'android' or args.benchmark or (args.command and not args.smoke)):
+        parser.error('--fresh requires an iOS viewer or smoke run outside a benchmark')
     if (args.apksim or args.emulator) and args.only == 'ios':
         parser.error('Android runtime flags require Android')
     if args.smoke and not args.command:
@@ -377,4 +394,4 @@ if __name__ == '__main__':
     if args.benchmark and not args.smoke:
         parser.error('--benchmark requires doctor --smoke')
     sys.exit(main(only=args.only, doctor=bool(args.command), smoke=args.smoke, benchmark=args.benchmark,
-                  apksim=not args.emulator))
+                  apksim=not args.emulator, fresh=args.fresh))

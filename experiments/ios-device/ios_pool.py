@@ -1,4 +1,4 @@
-"""Keep one stopped iPhone only between trials of a single Stories benchmark."""
+"""Track owned iPhones and retained Stories fixtures."""
 import json
 import os
 from pathlib import Path
@@ -34,7 +34,7 @@ def inspect(record, runtime=None):
     # Never accept a device name, a simctl alias or a UDID alone as authority.
     item = json.loads(record.read_text())
     name, udid = item['name'], item['udid']
-    if (str(uuid.UUID(udid)) != udid.lower() or not re.fullmatch(r'Whit Trial [0-9a-f]{32}', name)
+    if (str(uuid.UUID(udid)) != udid.lower() or not re.fullmatch(r'Whit (?:Trial|Stories) [0-9a-f]{32}', name)
             or (runtime and item['runtime'] != runtime)):
         raise RuntimeError('Invalid benchmark iPhone identity')
     for version, entries in inventory().items():
@@ -46,13 +46,19 @@ def inspect(record, runtime=None):
     return udid, None
 
 
-def acquire(pool, trial, runtime):
+def acquire(pool, trial, runtime, *, prefix='Whit Trial'):
+    if prefix not in ('Whit Trial', 'Whit Stories'):
+        raise ValueError('Invalid Stories iPhone prefix')
     seed = pool/'seed.json'
-    name = 'Whit Trial ' + secrets.token_hex(16)
+    name = prefix + ' ' + secrets.token_hex(16)
     if trial == 'seed':
         command = ('create', name, DEVICE, runtime)
     else:
         udid, state = inspect(seed, runtime)
+        if trial == 'hot':
+            if state != 'Booted':
+                raise RuntimeError(f'Benchmark iPhone {udid} is not booted')
+            return udid
         if state != 'Shutdown':
             raise RuntimeError(f'Benchmark iPhone {udid} is not shut down')
         if trial in ('warm', 'prepared', 'direct'):
@@ -100,7 +106,7 @@ def container_id(udid, docs):
 
 
 def resume(pool, udid, docs=None):
-    # Use only the exact app container seen before the previous shutdown.
+    # Use only the exact app container seen in the previous trial.
     # Never fall back to a new installation in a retained-app measurement.
     record = pool/'retained.json'
     previous = json.loads(record.read_text())
@@ -112,33 +118,49 @@ def resume(pool, udid, docs=None):
     return docs
 
 
-def stopped(pool, out, udid, removed, retained=None):
+def clear_session(docs):
+    # Clear only the just-stopped fixture's files. Never unlink files
+    # using a path read from the handoff record in the next trial.
+    for name in ('switch', 'session.txt', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
+        (docs/name).unlink(missing_ok=True)
+
+
+def stopped(pool, out, udid, removed, retained=None, *, booted=False):
+    # The fixture process must stop even if the device stays booted.
     device, state = inspect(pool/'seed.json')
-    ok = device == udid and state == 'Shutdown' and (removed or retained is not None)
+    expected = 'Booted' if booted else 'Shutdown'
+    ok = device == udid and state == expected and (retained is not None or (removed and not booted))
     if ok and retained is not None:
         if removed:
             raise RuntimeError('Cannot retain an uninstalled fixture')
         identity = container_id(udid, retained)
-        # Clear only the just-stopped fixture's files. Never unlink files
-        # using a path read from the handoff record at the next boot.
-        for name in ('switch', 'session.txt', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
-            (retained/name).unlink(missing_ok=True)
+        clear_session(retained)
         with (pool/'retained.json').open('x') as record:
             json.dump(identity, record)
     (Path(out)/'cleanup.json').write_text(json.dumps(dict(
         udid=udid, state=state, uninstalled=removed, retained=retained is not None, ok=ok))+'\n')
     if not ok:
-        raise RuntimeError(f'Could not verify fixture cleanup and shutdown of {udid}')
+        raise RuntimeError(f'Could not verify fixture cleanup and {expected} state for {udid}')
 
 
 def delete(record):
     if not record.exists():
         return
     udid, state = inspect(record)
-    if state is not None:
-        if state != 'Shutdown':
+    # An interrupted hot trial may leave the device running. If the service
+    # loses a reply, verify the transition before proceeding.
+    if state not in (None, 'Shutdown'):
+        try:
             sim('shutdown', udid)
-        sim('delete', udid)
+        except (OSError, subprocess.SubprocessError):
+            _, state = inspect(record)
+            if state not in (None, 'Shutdown'):
+                raise
+    if state is not None:
+        try:
+            sim('delete', udid)
+        except (OSError, subprocess.SubprocessError) as error:
+            print(f'Checking for an incomplete deletion of {udid}: {error}', file=sys.stderr)
         if inspect(record)[1] is not None:
             raise RuntimeError(f'Benchmark iPhone {udid} still present')
     print(f'[ios] OK  Removed benchmark iPhone {udid}', flush=True)
@@ -157,7 +179,8 @@ if __name__ == '__main__':
             delete(pool/'seed.json')
     elif action == 'resume':
         print(resume(pool, args[0], Path(args[1]) if len(args) > 1 else None))
-    elif action == 'stopped':
-        stopped(pool, args[0], args[1], args[2] == '1', Path(args[3]) if args[2] == 'keep' else None)
+    elif action in ('stopped', 'running'):
+        stopped(pool, args[0], args[1], args[2] == '1', Path(args[3]) if args[2] == 'keep' else None,
+                booted=action == 'running')
     else:
         print(acquire(pool, action, args[0]))

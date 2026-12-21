@@ -23,20 +23,26 @@ const blue = 0x659fff, mint = 0x45f0af, orange = 0xff925c;
 await page.addInitScript(() => {
   for (const type of ['whit-input','whit-frame']) {
     window.addEventListener(type, ({target,detail}) => {
+      // A later correct frame must not mask a flash of the iOS home screen.
+      if (type === 'whit-frame' && !target[type] && target.closest('[data-platform=ios]')) {
+        target.firstCenter = target.getContext('2d').getImageData(480,288,1,1).data;
+      }
       target[type] = detail;
     }, true);
   }
 });
 
-async function marker(name, x, y, rgb) {
-  await page.waitForFunction(([name,x,y,rgb]) => {
+async function marker(name, x, y, rgb, first = false) {
+  await page.waitForFunction(([name,x,y,rgb,first]) => {
     const c = document.querySelector('section[data-platform="'+name+'"] canvas');
+    const near = ([r,g,b]) =>
+      Math.max(Math.abs(r-(rgb>>16)),Math.abs(g-((rgb>>8)&255)),Math.abs(b-(rgb&255))) < 6;
+    if (first && !near(c.firstCenter)) throw Error('Unexpected first iOS frame: '+c.firstCenter);
     // The frame may already have arrived. Otherwise read the canvas right
     // after putImageData, even if Chrome pauses animation frame callbacks.
     function matches() {
       if (c.width !== 960 || c.height !== 576) return false;
-      const [r,g,b] = c.getContext('2d').getImageData(x*960,y*576,1,1).data;
-      return Math.max(Math.abs(r-(rgb>>16)),Math.abs(g-((rgb>>8)&255)),Math.abs(b-(rgb&255))) < 6;
+      return near(c.getContext('2d').getImageData(x*960,y*576,1,1).data);
     }
     if (matches()) return true;
     return new Promise(resolve => {
@@ -47,7 +53,7 @@ async function marker(name, x, y, rgb) {
       }
       c.addEventListener('whit-frame',check);
     });
-  }, [name,x,y,rgb], {timeout:12000}).catch(async cause => {
+  }, [name,x,y,rgb,first], {timeout:12000}).catch(async cause => {
     console.error(name, await canvas(name).evaluate((c,[x,y]) => ({
       state: c.closest('section').dataset.state, box:c.getBoundingClientRect().toJSON(),
       input:c['whit-input'], frame:c['whit-frame'],
@@ -175,7 +181,7 @@ try {
     if (!requested.includes(name)) {
       assert.equal(status.trim(),'Unavailable',name+' is '+status);
     } else if (status.trim() === 'Live') {
-      await marker(name,.5,.5,blue);
+      await marker(name,.5,.5,blue,name === 'ios');
       live.push(name);
       console.log('['+name+'] OK  First frame');
     }

@@ -51,6 +51,23 @@ class DoctorTest(unittest.TestCase):
         self.assertFalse((self.root/'started').exists())
         self.assertEqual(self.cli('--smoke').returncode, 2)
         self.assertEqual(self.cli('doctor', '--benchmark').returncode, 2)
+        self.assertEqual(self.cli('clean', '--only', 'android').returncode, 2)
+        self.assertEqual(self.cli('clean', '--smoke').returncode, 2)
+        self.assertEqual(self.cli('--fresh', '--only', 'android').returncode, 2)
+
+    def test_ios_viewer_reuses_but_instrumented_smoke_is_isolated_by_default(self):
+        with patch.dict(os.environ, dict(WHIT_STORIES_IOS_POOL='old', WHIT_STORIES_KEEP_BOOTED='1'),
+                        clear=True), patch('stories.diagnose', return_value=['ios']), \
+                patch('stories.session', return_value=0) as session:
+            for smoke, fresh, expected in [(False, False, '1'), (False, True, '0'), (True, False, '0')]:
+                stories.main(only='ios', doctor=smoke, smoke=smoke, fresh=fresh)
+                env = session.call_args.args[2]
+                self.assertEqual(env['WHIT_STORIES_REUSE_IOS'], expected)
+                self.assertNotIn('WHIT_STORIES_IOS_POOL', env)
+                self.assertNotIn('WHIT_STORIES_KEEP_BOOTED', env)
+            os.environ['WHIT_STORIES_IOS_CACHE'] = str(self.root)
+            stories.main(only='ios', doctor=True, smoke=True)
+            self.assertEqual(session.call_args.args[2]['WHIT_STORIES_REUSE_IOS'], '1')
 
     def test_apksim_is_the_default_and_never_falls_back_silently(self):
         self.env['WHIT_STORIES_APKSIM'] = '0'
@@ -166,27 +183,42 @@ class DoctorTest(unittest.TestCase):
 
         def session(commands, platforms, env, smoke, timings):
             trial = env['WHIT_STORIES_TRIAL']
-            trials.append((trial, env['WHIT_STORIES_KEEP_APP']))
-            timings.update(boot_start=1, boot_end=3, launched=5,
-                           ready=6, frame=7, press=8)
+            trials.append((trial, env['WHIT_STORIES_KEEP_APP'], env['WHIT_STORIES_KEEP_BOOTED']))
+            if trial == 'hot':
+                timings.update(hot=1)
+            else:
+                timings.update(boot_start=1, boot_end=3)
+            timings.update(launched=5, ready=6, frame=7, press=8)
             if trial != 'direct' or env.get('EXTRA_LOOKUP'):
                 timings['container'] = 4
-            timings['reused' if trial in ('prepared', 'direct') else 'installed'] = 4
+            timings['reused' if trial in ('prepared', 'direct', 'hot') else 'installed'] = 4
             if trial == 'prepared' and env.get('FALLBACK'):
                 timings['installed'] = 4
             return 0
 
-        with patch('stories_benchmark.print'):
+        with patch('stories_benchmark.print') as log:
             self.assertEqual(stories_benchmark.compare('ios', {}, session), 0)
-            self.assertEqual(trials, [('seed', '0'), ('warm', '1'), ('prepared', '1'),
-                                      ('direct', '1'), ('direct', '1'),
-                                      ('prepared', '0'), ('warm', '0'), ('clone', '0')])
+            self.assertIn('hot 8.00s', log.call_args.args[0])
+            self.assertEqual(trials, [('seed', '0', '0'), ('warm', '1', '0'), ('prepared', '1', '0'),
+                                      ('direct', '1', '0'), ('direct', '1', '0'), ('prepared', '1', '1'),
+                                      ('hot', '1', '1'), ('hot', '0', '0'), ('warm', '0', '0'),
+                                      ('clone', '0', '0')])
             trials.clear()
             self.assertEqual(stories_benchmark.compare('ios', {'FALLBACK': '1'}, session), 1)
             self.assertEqual(len(trials), 3)
             trials.clear()
             self.assertEqual(stories_benchmark.compare('ios', {'EXTRA_LOOKUP': '1'}, session), 1)
             self.assertEqual(len(trials), 4)
+
+    def test_hot_benchmark_requires_booted_relaunch_evidence(self):
+        times = dict(hot=1, container=2, reused=3, launched=4, ready=5, frame=6, press=7)
+        self.assertTrue(stories_benchmark.complete('ios', 'hot', times))
+        for missing in times:
+            partial = times.copy()
+            del partial[missing]
+            self.assertFalse(stories_benchmark.complete('ios', 'hot', partial), missing)
+        for extra in ('installed', 'boot_start', 'boot_end'):
+            self.assertFalse(stories_benchmark.complete('ios', 'hot', {**times, extra: 1}), extra)
 
     def test_smoke_requires_driver_and_teardown(self):
         self.tool('npm', 'exit 0')

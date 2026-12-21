@@ -290,14 +290,17 @@ int main(int argc, char **argv) {
         NSLog(@"Registered screen callbacks");
 #ifdef PROBE_browser
         Contact send = modern ? deviceInput(phone) : legacyInput(phone);
-        pump(2);
+        // Stories checks the actual pad pixels after HID setup. Preserve
+        // the warm-up used by the standalone comparison probes.
+        const char *commands = getenv("WHIT_RESET_FIFO");
+        if (!commands) pump(2);
         int result;
 #ifdef WHIT_PRESENTATION
         if (getenv("WHIT_METAL"))
             result = runMetal(send, liveGeometry(argv[2]));
         else
 #endif
-            result = liveStream(send, argv[2]);
+            result = liveStream(send, argv[2], commands);
         [panel unregisterScreenCallbacksWithUUID:token];
         return result;
 #else

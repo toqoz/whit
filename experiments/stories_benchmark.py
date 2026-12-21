@@ -9,20 +9,26 @@ import tempfile
 
 
 TRIALS = {
-    # Reverse the order in the second half to balance later boots.
-    'ios': ('seed', 'warm', 'prepared', 'direct', 'direct', 'prepared', 'warm', 'clone'),
+    # Keep the reboot trials in reverse order after direct. Leave the second
+    # prepared device booted for two app relaunches before the final reinstall.
+    'ios': ('seed', 'warm', 'prepared', 'direct', 'direct', 'prepared', 'hot', 'hot', 'warm', 'clone'),
     'android': ('cold', 'parallel', 'seed', 'warm', 'warm', 'prepared', 'prepared'),
 }
 
+IOS_REUSE = ('prepared', 'direct', 'hot')
+
 
 def complete(name, trial, times):
-    if not {'boot_start', 'boot_end', 'ready', 'frame', 'press'} <= times.keys():
+    if not {'ready', 'frame', 'press'} <= times.keys():
+        return False
+    boot = {'hot'} if name == 'ios' and trial == 'hot' else {'boot_start', 'boot_end'}
+    if (times.keys() & {'boot_start', 'boot_end', 'hot'}) != boot:
         return False
     if name == 'android':
         return trial not in ('prepared', 'apksim') or 'built' not in times
     if 'launched' not in times or ('container' in times) != (trial != 'direct'):
         return False
-    expected = 'reused' if trial in ('prepared', 'direct') else 'installed'
+    expected = 'reused' if trial in IOS_REUSE else 'installed'
     return (times.keys() & {'reused', 'installed'}) == {expected}
 
 
@@ -40,12 +46,13 @@ def compare(name, env, session):
         try:
             apksim = name == 'android' and env.get('WHIT_STORIES_APKSIM') == '1'
             trials = ('apksim',) * 3 if apksim else TRIALS[name]
-            presses = {'warm': [], 'prepared': [], 'direct': []}
+            presses = {kind: [] for kind in ('warm', *IOS_REUSE)}
             for i, trial in enumerate(trials, 1):
                 child = dict(env, WHIT_STORIES_POOL=str(pool), WHIT_STORIES_TRIAL=trial)
                 if name == 'ios':
-                    keep = i < len(trials) and trials[i] in ('prepared', 'direct')
-                    child['WHIT_STORIES_KEEP_APP'] = '1' if keep else '0'
+                    following = trials[i] if i < len(trials) else None
+                    child['WHIT_STORIES_KEEP_APP'] = '1' if following in IOS_REUSE else '0'
+                    child['WHIT_STORIES_KEEP_BOOTED'] = '1' if following == 'hot' else '0'
                 label = f'{name}-{i}-{trial}'
                 if env.get('WHIT_STORIES_SCREENS'):
                     child['WHIT_STORIES_SCREENS'] = str(Path(env['WHIT_STORIES_SCREENS']) / label)
@@ -55,7 +62,7 @@ def compare(name, env, session):
                 if not complete(name, trial, times):
                     print(f'[startup] Missing or inconsistent startup evidence for {label}', file=sys.stderr)
                     status = status or 1
-                else:
+                elif trial != 'hot':
                     times['boot'] = round(times['boot_end'] - times['boot_start'], 3)
                 print('[startup]', json.dumps(dict(trial=label, seconds=times, ok=status == 0)), flush=True)
                 if status:
@@ -79,6 +86,7 @@ def compare(name, env, session):
         install = mean(presses['warm'])
         reuse = mean(presses['prepared'])
         direct = mean(presses['direct'])
+        hot = mean(presses['hot'])
         print(f'[startup] iOS mean first press (2 runs each): reinstall {install:.2f}s, '
-              f'reuse {reuse:.2f}s, direct {direct:.2f}s', flush=True)
+              f'reuse {reuse:.2f}s, direct {direct:.2f}s, hot {hot:.2f}s', flush=True)
     return status
