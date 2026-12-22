@@ -47,6 +47,11 @@
     .scale { display: flex; border: var(--line); background: white; padding: 3px; border-radius: 10px; gap: 1px; align-self: end; }
     .scale button { justify-content: center; border: none; border-radius: 7px; padding: 5px 11px; min-width: 48px; color: var(--muted); }
     .scale button[aria-pressed="true"] { color: white; background: #1b2639; }
+    nav { display: flex; gap: 4px; margin: -6px 0 22px; overflow-x: auto; border-bottom: var(--line); }
+    nav button { border: none; border-radius: 0; background: none; padding: 9px 12px; color: var(--muted); white-space: nowrap; font-size: 14px; box-shadow: inset 0 0 0 transparent; }
+    nav button:enabled:hover { background: none; color: #151c2b; }
+    nav button[aria-current="true"] { color: #151c2b; box-shadow: inset 0 -2px 0 #1b2639; }
+    nav button:focus-visible { outline-offset: -3px; }
     .previews { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px; }
     body[data-standalone] .previews { grid-template-columns: minmax(0,1fr); }
     section { background: white; border: var(--line); border-radius: 16px; box-shadow: 0 2px 4px #15263c05; }
@@ -81,8 +86,8 @@
     body:has(#size[aria-pressed="true"]) canvas { width: min(480px, 100%); }
     /* Reserve the scaled canvas even before its first frame so a live pad below stays put. */
     .stage > * { grid-area: 1 / 1; }
-    section:not([data-state="Live"]) canvas { visibility: hidden; }
-    [data-state="Live"] .placeholder { display: none; }
+    section:not([data-state="Live"]) canvas, [data-missing] canvas { visibility: hidden; }
+    [data-state="Live"]:not([data-missing]) .placeholder { display: none; }
     .placeholder { font-size: 14px; color: var(--muted); text-align: center; text-wrap: balance; }
     dl { display: grid; grid-template-columns: 1.5fr 1.15fr .84fr; margin: 20px 0; }
     dl div { padding-left: clamp(12px, 2vw, 26px); }
@@ -131,6 +136,7 @@
         <button type="button" id="size" aria-pressed="false">1.5×</button>
       </div>
     </div>
+    <nav aria-label="Stories" hidden></nav>
     <div class="previews"></div>
     <template id="preview">
       <section data-state="Starting">
@@ -145,8 +151,7 @@
               <path d="M7 11h.1m7.8 0h.1" stroke-width="2.4"/>
             </svg>
             <span data-field="name"></span>
-            <span class="framework ios">UIKit</span>
-            <span class="framework android">Jetpack Compose</span>
+            <span class="framework" data-field="framework"></span>
           </div>
           <span class="status" data-field="status" role="status">Starting</span>
           <button type="button" data-field="reset" disabled>

@@ -89,7 +89,7 @@ def forget_host(pool):
 
 
 def acquire(pool, out, runtime, *flags):
-    key = digest(HERE, ('Fixture.m', 'LivePad.h', 'run.sh'), runtime, os.uname().machine,
+    key = digest(HERE, ('Fixture.m', 'LivePad.h', 'Stories.swift', 'run.sh'), runtime, os.uname().machine,
                  os.environ['DEVELOPER_DIR'], *flags)
     udid = select(pool, runtime)
     (out/'inputs').write_text(key)

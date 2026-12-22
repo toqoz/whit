@@ -1,4 +1,5 @@
 """Run the viewer against two deterministic, device-free bridge inputs for CI."""
+import json
 import os
 from pathlib import Path
 from select import select
@@ -7,6 +8,13 @@ import sys
 import tempfile
 
 import stories
+
+
+# Overlapping lists. The browser test expects one story on each side alone.
+STORIES = {
+    'ios': ['position-pad', 'button', 'toggle'],
+    'android': ['position-pad', 'button', 'slider'],
+}
 
 
 def fixture(fifo):
@@ -25,13 +33,28 @@ def fixture(fifo):
         sys.stdout.buffer.flush()
 
     fd = os.open(fifo, os.O_RDWR)
-    paint(0, .5, .5, 0xffff9f65)
+    story, taps = 'position-pad', 0
+    def mount():
+        # A component other than the pad shows only how often it was tapped.
+        paint(0, .5, .5 if story == 'position-pad' else .3, 0xffff9f65)
+
+    def view(command):
+        nonlocal story, taps
+        if command != b'+':
+            assert command[:1] == b'@'
+            if command[1:].decode() == story:
+                return
+            story = command[1:].decode()
+        taps = 0
+        mount()
+
+    mount()
     pending = b''
     while True:
         ready, _, _ = select([0, fd], [], [])
         if fd in ready:
-            assert os.read(fd, 1) == b'+'
-            paint(0, .5, .5, 0xffff9f65)
+            for command in os.read(fd, 4096).replace(b'+', b'+\n').split():
+                view(command)
         if 0 in ready:
             data = os.read(0, 4096)
             if not data:
@@ -39,7 +62,11 @@ def fixture(fifo):
             *lines, pending = (pending + data).split(b'\n')
             for line in lines:
                 phase, x, y, serial = line.split()
-                paint(int(serial), float(x), float(y), 0xff5c92ff if phase == b'2' else 0xffaff045)
+                if story == 'position-pad':
+                    paint(int(serial), float(x), float(y), 0xff5c92ff if phase == b'2' else 0xffaff045)
+                elif phase == b'2':
+                    taps += 1
+                    paint(int(serial), .5 + .1 * taps, .3, 0xff5c92ff)
 
 
 if __name__ == '__main__':
@@ -51,7 +78,10 @@ if __name__ == '__main__':
             for name in stories.PLATFORMS:
                 pipe = Path(tmp) / name
                 os.mkfifo(pipe, 0o600)
+                listing = json.dumps([dict(id=story, title=story.replace('-', ' ').capitalize(),
+                                           framework='Test') for story in STORIES[name]])
                 commands[name] = [
+                    'bash', '-c', 'echo "Stories $0"; exec "$@"', listing,
                     'env', 'WHIT_RESET_FIFO=' + str(pipe),
                     stories.WEB / 'bridge/target/release/whit-ios-probe',
                     sys.executable, Path(__file__).resolve(), 'fixture', pipe,

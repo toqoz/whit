@@ -237,11 +237,24 @@ static void sessionState(void) {
 - (void)touchesCancelled:(NSSet *)s withEvent:(UIEvent *)e { [self record:s.anyObject phase:'C']; }
 @end
 
+#ifdef WHIT_STORIES
+// Implemented in Stories.swift.
+@interface NSObject (WhitStories)
++ (NSArray<NSDictionary<NSString *, NSString *> *> *)manifest;
++ (UIViewController *)controllerForStory:(NSString *)identifier;
+@end
+#endif
+
 @interface LiveController : UIViewController
 @end
 
 @implementation LiveController {
     LivePad *_pad;
+#ifdef WHIT_STORIES
+    UIViewController *_component;
+    NSString *_story;             // nil while the pad is on stage
+    NSMutableString *_selection;  // an ID still arriving on the FIFO
+#endif
 #ifdef WHIT_SESSION
     dispatch_source_t _commands;
 #endif
@@ -250,6 +263,9 @@ static void sessionState(void) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     self.view.backgroundColor = padColor(0xFF00FF);
+#ifdef WHIT_STORIES
+    [self publishStories];
+#endif
     [self mountPad];
 #ifdef WHIT_SESSION
     // No polling or service outside the fixture. Only a private FIFO in
@@ -263,13 +279,84 @@ static void sessionState(void) {
     dispatch_source_set_event_handler(_commands, ^{
         char command;
         if (read(fd, &command, 1) != 1) return;
+#ifdef WHIT_STORIES
+        if ([owner readSelection:command]) return;
+        if (command == '+') [owner remount];
+#else
         if (command == '+') [owner mountPad];
+#endif
         if (command == '!') [owner redisplayPad];
     });
     dispatch_source_set_cancel_handler(_commands, ^{ close(fd); });
     dispatch_resume(_commands);
 #endif
 }
+
+#ifdef WHIT_STORIES
+- (void)publishStories {
+    NSMutableArray *stories = [NSMutableArray arrayWithObject:
+        @{@"id": @"position-pad", @"title": @"Position pad", @"framework": @"UIKit"}];
+    [stories addObjectsFromArray:[NSClassFromString(@"WhitStories") manifest]];
+    NSData *json = [NSJSONSerialization dataWithJSONObject:stories options:0 error:NULL];
+    NSString *path = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/stories.json"];
+    if (![json writeToFile:path options:NSDataWritingAtomic error:NULL]) abort();
+}
+
+// "@id\n" selects a story. The bridge writes it at once, so no other command
+// can land inside it. Selecting the current story leaves its state alone.
+- (BOOL)readSelection:(char)byte {
+    if (byte == '@') {
+        _selection = [NSMutableString new];
+    } else if (!_selection) {
+        return NO;
+    } else if (byte != '\n') {
+        [_selection appendFormat:@"%c", byte];
+    } else {
+        NSString *identifier = [_selection copy];
+        _selection = nil;
+        [self showStory:identifier];
+    }
+    return YES;
+}
+
+- (void)showStory:(NSString *)identifier {
+    if (_pad.tracking || [identifier isEqual:_story ?: @"position-pad"]) return;
+    UIViewController *next = [NSClassFromString(@"WhitStories") controllerForStory:identifier];
+    if (!next && ![identifier isEqual:@"position-pad"]) return;
+    [self removeComponent];
+    if (!next) return [self mountPad];
+    _story = identifier;
+    [self mountComponent:next];
+}
+
+- (void)remount {
+    NSString *story = _story;
+    if (!story) return [self mountPad];
+    [self removeComponent];
+    [self showStory:story];
+}
+
+- (void)removeComponent {
+    [_component willMoveToParentViewController:nil];
+    [_component.view removeFromSuperview];
+    [_component removeFromParentViewController];
+    _component = nil;
+    _story = nil;
+}
+
+- (void)mountComponent:(UIViewController *)component {
+    [_pad removeFromSuperview];
+    _pad = nil;
+    mounts++;
+    _component = component;
+    [self addChildViewController:component];
+    component.view.frame = CGRectMake(0, 0, 320, 192);
+    [self.view addSubview:component.view];
+    [component didMoveToParentViewController:self];
+    [self.view setNeedsLayout];
+    sessionState();
+}
+#endif
 
 #ifdef WHIT_SESSION
 - (void)redisplayPad { [_pad redisplay]; }
@@ -300,9 +387,13 @@ static void sessionState(void) {
     if (!screen) return;
     CGFloat scale = screen.scale;
     CGRect bounds = self.view.bounds;
-    _pad.center = CGPointMake(round(CGRectGetMidX(bounds) * scale) / scale,
-                              round(CGRectGetMidY(bounds) * scale) / scale);
-    CGRect crop = [_pad convertRect:_pad.bounds toCoordinateSpace:screen.coordinateSpace];
+    UIView *stage = _pad;
+#ifdef WHIT_STORIES
+    if (_component) stage = _component.view;
+#endif
+    stage.center = CGPointMake(round(CGRectGetMidX(bounds) * scale) / scale,
+                               round(CGRectGetMidY(bounds) * scale) / scale);
+    CGRect crop = [stage convertRect:stage.bounds toCoordinateSpace:screen.coordinateSpace];
     NSString *geometry = [NSString stringWithFormat:@"%ld %ld %ld %ld %ld %ld\n",
         lround(screen.bounds.size.width * scale), lround(screen.bounds.size.height * scale),
         lround(crop.origin.x * scale), lround(crop.origin.y * scale),

@@ -100,7 +100,7 @@ class CacheTest(unittest.TestCase):
         self.assertEqual(sim.call_args.args[0], 'create')
 
     def test_sources_and_toolchain_invalidate_the_app_before_boot(self):
-        for name in ('Fixture.m', 'LivePad.h', 'run.sh'):
+        for name in ('Fixture.m', 'LivePad.h', 'Stories.swift', 'run.sh'):
             (self.pool/name).write_text(name)
         with patch.object(ios_cache, 'HERE', self.pool), patch.dict(os.environ, DEVELOPER_DIR='/Xcode'), \
              patch('ios_pool.inventory', return_value={'ios1': [self.device]}):

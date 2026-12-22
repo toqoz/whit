@@ -21,7 +21,24 @@ from stories_probe import PLATFORMS, diagnose, environment
 
 HERE = Path(__file__).resolve().parent
 WEB = HERE / 'ios-device'
+STORY = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')
 ENDPOINT = re.compile(r'http://127\.0\.0\.1:([0-9]{1,5})/[0-9a-f]{32}/')
+
+
+def manifest(text):
+    """Read the stories an app offers, keeping only the fields the page shows."""
+    items = json.loads(text)
+    if not isinstance(items, list):
+        raise ValueError('Expected a list of stories')
+    stories = {}
+    for item in items:
+        fields = [item[key] for key in ('id', 'title', 'framework')]
+        story, title, framework = fields
+        if not all(isinstance(value, str) and 0 < len(value) <= 48 for value in fields) or \
+                not STORY.fullmatch(story) or story in stories:
+            raise ValueError(f'Invalid story {story!r}')
+        stories[story] = dict(id=story, title=title, framework=framework)
+    return list(stories.values())
 
 
 class LoopbackServer(ThreadingHTTPServer):
@@ -50,6 +67,9 @@ class Viewer(BaseHTTPRequestHandler):
         elif path == self.server.prefix + 'sessions':
             kind = 'application/json'
             body = json.dumps(self.server.sessions.copy()).encode()
+        elif path == self.server.prefix + 'stories':
+            kind = 'application/json'
+            body = json.dumps(self.server.stories.copy()).encode()
         else:
             status = 404
         self.send_response(status)
@@ -89,6 +109,8 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
             commands['android'] = [sys.executable, HERE/'android-device/apksim.py', work/'android']
 
     server.sessions = {p: None if p in commands else False for p in PLATFORMS}
+    # Each app reports its list before its endpoint, so a live side is complete.
+    server.stories = {p: [] for p in PLATFORMS}
     # Sleep until actual HTTP traffic, a process exit or a stop signal. In
     # particular, there is no periodic work while both previews are idle.
     reader, writer = socketpair()
@@ -144,6 +166,11 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                 mark('ready')
                 server.sessions[name] = 'ws' + line[4:] + 'live'
                 print(f'[{name}] Ready', file=sys.stderr)
+            elif line.startswith('Stories ['):
+                try:
+                    server.stories[name] = manifest(line.partition(' ')[2])
+                except (ValueError, KeyError, TypeError) as error:
+                    print(f'[{name}] Ignoring the story list: {error!r}', file=sys.stderr)
             elif line:
                 if line == 'Host ready':
                     mark('host')

@@ -22,6 +22,7 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
@@ -68,6 +69,7 @@ internal class StorySession : ViewModel() {
     data class Contact(val x: Float, val y: Float, val id: Int)
     var contact: Contact? = null
     var padState = PositionPadState()
+    val story = mutableStateOf(PAD)
     val generation = mutableIntStateOf(0)
 
     fun start(token: String, log: File) {
@@ -140,7 +142,16 @@ class StoryActivity : ComponentActivity() {
     private val retry = Runnable { requestCrop() }
     private val draw = ViewTreeObserver.OnPreDrawListener {
         // The renderer collects these callbacks before it calls onDraw.
-        if (!useLayer && client != null) pad.viewTreeObserver.registerFrameCommitCallback { requestCrop() }
+        if (client != null) {
+            if (!useLayer) {
+                pad.viewTreeObserver.registerFrameCommitCallback { requestCrop() }
+            } else if (session.story.value != PAD) {
+                // A child with its own graphics layer can redraw without
+                // running the modifier that records the stage.
+                main.removeCallbacks(layerDrawn)
+                main.post(layerDrawn)
+            }
+        }
         true
     }
 
@@ -187,7 +198,9 @@ class StoryActivity : ComponentActivity() {
                     }
                 } else Modifier
                 key(generation.intValue) {
-                    PositionPad(capture, session.padState) { phase, x, y ->
+                    val story = stories.find { it.id == session.story.value }
+                    if (story != null) StoryStage(capture, story)
+                    else PositionPad(capture, session.padState) { phase, x, y ->
                         // Correlate the old view's cancel with the new view's
                         // down using the original contact ID and coordinates.
                         val event = if (restoring && phase == 'B') 'R' else phase
@@ -197,6 +210,7 @@ class StoryActivity : ComponentActivity() {
                 }
             }
         }
+        File(filesDir, "stories.json").writeText(manifest())
         surround.addView(pad, FrameLayout.LayoutParams(W, H, Gravity.CENTER))
         setContentView(surround)
         pad.viewTreeObserver.addOnPreDrawListener(draw)
@@ -216,14 +230,11 @@ class StoryActivity : ComponentActivity() {
     }
 
     private fun command(line: String) {
-        if (line == "reset") {
-            if (down == null) {
-                serial = 0
-                dispatched = 0.0
-                session.padState = PositionPadState()
-                generation.intValue++
-                scheduleRecovery()
-            }
+        if (line == "reset") return remount(session.story.value)
+        if (line.startsWith("story ")) {
+            // Selecting the current story leaves its state alone.
+            val id = line.substringAfter(' ')
+            if (id != session.story.value && (id == PAD || stories.any { it.id == id })) remount(id)
             return
         }
         val parts = line.split(' ')
@@ -233,6 +244,16 @@ class StoryActivity : ComponentActivity() {
         val id = parts[3].toInt()
         require(phase in 0..2 && x in 0f..1f && y in 0f..1f && id > 0)
         deliver(phase, x, y, id)
+    }
+
+    private fun remount(story: String) {
+        if (down != null) return
+        serial = 0
+        dispatched = 0.0
+        session.padState = PositionPadState()
+        session.story.value = story
+        generation.intValue++
+        scheduleRecovery()
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -330,6 +351,9 @@ class StoryActivity : ComponentActivity() {
     private fun scheduleRecovery() {
         main.removeCallbacks(retry)
         main.postDelayed(retry, 160)
+        // Material ripples run on the render thread and end without a new
+        // view draw. Look again after they fade. Only changed frames are sent.
+        if (session.story.value != PAD) for (delay in longArrayOf(450, 1000)) main.postDelayed(retry, delay)
     }
 
     private fun requestCrop() {

@@ -79,8 +79,12 @@
   const raw = (combined || options.has('raw')) && isSecureContext && 'onpointerrawupdate' in window;
   const deferLabels = combined || options.has('defer');
 
+  // Both apps start on the pad. An app that reports no list has only that.
+  const PAD = 'position-pad';
+  const pads = {ios: 'UIKit', android: 'Jetpack Compose'};
+
   // A preview owns its socket, decoder, contact and acknowledgement queue.
-  // The two platforms share only the layout and scale controls.
+  // The two platforms share the layout, scale and selected story.
   function preview(platform) {
     const card = document.getElementById('preview').content.firstElementChild.cloneNode(true);
     card.dataset.platform = platform;
@@ -92,22 +96,51 @@
       el('reset').hidden = platform === 'ios';
     }
     const canvas = el('screen');
-    canvas.setAttribute('aria-label', name + ' position pad');
     el('name').textContent = name;
     el('reset').setAttribute('aria-label', 'Reset ' + name);
     document.querySelector('.previews').append(card);
 
+    let stories = new Map([[PAD, {id: PAD, title: 'Position pad', framework: pads[platform]}]]);
+    let selected = stories.get(PAD);
+
     function state(value) {
       card.dataset.state = value;
       el('status').textContent = value;
-      el('reset').disabled = value !== 'Live';
-      card.querySelector('.placeholder').textContent = {
-        Starting: 'Waiting for ' + name + '…',
-        Unavailable: name + ' is not running.',
-        Disconnected: 'Connection lost. Reload to reconnect.',
-      }[value] ?? '';
+      const missing = value === 'Live' && !stories.has(selected.id);
+      card.toggleAttribute('data-missing', missing);
+      el('reset').disabled = value !== 'Live' || missing;
+      card.querySelector('.placeholder').textContent = missing
+        ? 'No ' + selected.title + ' story on ' + name + '.'
+        : {
+          Starting: 'Waiting for ' + name + '…',
+          Unavailable: name + ' is not running.',
+          Disconnected: 'Connection lost. Reload to reconnect.',
+        }[value] ?? '';
     }
-    state('Starting');
+
+    function clear() {
+      clearTimeout(labelTimer);
+      labelTimer = undefined;
+      el('xy').textContent = '—';
+      el('phase').textContent = 'Ready';
+    }
+
+    function show(story) {
+      end();
+      const changed = story.id !== selected.id;
+      selected = story;
+      canvas.setAttribute('aria-label', name + ' ' + story.title);
+      el('framework').textContent = stories.get(story.id)?.framework ?? '';
+      state(card.dataset.state ?? 'Starting');
+      if (changed) clear();
+      sync();
+    }
+
+    // The app ignores a request for the story it already shows. A page that
+    // reconnects can therefore always ask, without resetting the component.
+    function sync() {
+      if (frames && !stopped && stories.has(selected.id)) transmit('story ' + selected.id);
+    }
     let labelTimer;
     let active = null, last, frames = 0, pending = [], busy = false, stopped = false;
     let serial = 0, transmit;
@@ -135,8 +168,12 @@
       if (frame.error) return fail(frame.error);
       frame.reported = performance.now();
       if (stopped) return;
-      if (!frames) state('Live');
+      const first = !frames;
       el('frames').textContent = String(++frames);
+      if (first) {
+        state('Live');
+        if (!standalone) sync();
+      }
       if (labelTimer !== undefined) refreshLabels();
       canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: frame}));
     }
@@ -211,11 +248,8 @@
     document.addEventListener('visibilitychange', () => { if (document.hidden) end(); });
     el('reset')?.addEventListener('click', () => {
       if (active !== null || stopped || !transmit) return;
-      clearTimeout(labelTimer);
-      labelTimer = undefined;
       transmit('reset');
-      el('xy').textContent = '—';
-      el('phase').textContent = 'Ready';
+      clear();
     });
     async function poll() {
       const ctx = canvas.getContext('2d', {alpha: false});
@@ -255,7 +289,13 @@
       }
       canvas.dataset.raw = String(raw);
     }
-    return {connect, end, unavailable: () => state('Unavailable')};
+    show(selected);
+    return {
+      connect, end, show,
+      unavailable: () => state('Unavailable'),
+      get stories() { return stories; },
+      set stories(list) { if (list?.length) stories = new Map(list.map(story => [story.id, story])); },
+    };
   }
 
   const platforms = standalone ? [standalone] : ['ios', 'android'];
@@ -267,6 +307,42 @@
       for (const pad of previews.values()) pad.end();
       for (const option of scales) option.setAttribute('aria-pressed', String(option === scale));
     });
+  }
+
+  // One list for both sides, in the order the apps declare their stories.
+  const nav = document.querySelector('nav');
+  let current = PAD;
+  function select(id) {
+    const story = [...previews.values()].map(pad => pad.stories.get(id)).find(Boolean);
+    if (!story) return;
+    current = id;
+    document.querySelector('h1').textContent = story.title;
+    document.title = story.title + ' · Whit Stories';
+    document.getElementById('guide').textContent = id === PAD
+      ? 'Drag on either pad to move its marker. Each platform keeps its own state.'
+      : 'Use either component as you would on the device. Each platform keeps its own state.';
+    for (const button of nav.children)
+      button.setAttribute('aria-current', String(button.dataset.story === id));
+    for (const pad of previews.values()) pad.show(story);
+  }
+
+  function list() {
+    const all = new Map([...previews.values()].flatMap(pad => [...pad.stories]));
+    nav.replaceChildren(...[...all.values()].map(({id, title}) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.dataset.story = id;
+      button.textContent = title;
+      button.addEventListener('click', () => {
+        history.replaceState(null, '', '#' + id);
+        select(id);
+      });
+      return button;
+    }));
+    nav.hidden = all.size < 2;
+    // A bookmarked story can appear only once the second app has reported.
+    const wanted = location.hash.slice(1);
+    select(all.has(wanted) ? wanted : current);
   }
 
   async function start() {
@@ -288,8 +364,13 @@
         for (const pad of waiting.values()) pad.unavailable();
         return;
       }
-      for (const [key, pad] of waiting) {
-        if (sessions[key] === null) continue;
+      const ready = [...waiting].filter(([key]) => sessions[key] !== null);
+      if (ready.some(([key]) => sessions[key])) {
+        const stories = await fetch('stories').then(response => response.json()).catch(() => ({}));
+        for (const [key, pad] of ready) pad.stories = stories[key];
+        list();
+      }
+      for (const [key, pad] of ready) {
         if (sessions[key]) pad.connect(sessions[key]);
         else pad.unavailable();
         waiting.delete(key);

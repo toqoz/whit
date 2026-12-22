@@ -108,6 +108,91 @@ async function reset(name) {
   await marker(name,.5,.5,blue);
 }
 
+// Real components have no known colors. Compare whole canvases instead, once
+// two samples in a row agree that an animation has finished.
+async function settled(name, reason, save, {from, min = 0, max = Number.MAX_SAFE_INTEGER} = {}) {
+  // waitForFunction takes the promise of an async predicate for success.
+  const sample = () => page.evaluate(async ([name, from, min, max, slot]) => {
+    const c = document.querySelector('section[data-platform="'+name+'"] canvas');
+    const read = () => c.getContext('2d').getImageData(0,0,c.width,c.height).data;
+    const count = (a, b) => {
+      let n = 0;
+      for (let i=0; i<a.length; i+=4)
+        if (Math.max(Math.abs(a[i]-b[i]),Math.abs(a[i+1]-b[i+1]),Math.abs(a[i+2]-b[i+2])) > 8) n++;
+      return n;
+    };
+    const before = read();
+    await new Promise(resolve => setTimeout(resolve,250));
+    const after = read();
+    window.shots ??= {};
+    const moving = count(before, after);
+    const changed = from ? count(after, window.shots[name+from]) : min;
+    const done = !moving && changed >= min && changed <= max;
+    if (done) window.shots[name+slot] = after;
+    return {done, moving, changed};
+  }, [name, from ?? null, min, max, save]);
+  const deadline = Date.now() + 15000;
+  let result;
+  do {
+    result = await sample();
+    if (result.done) return;
+  } while (Date.now() < deadline);
+  await capture('failed.png');
+  throw Error(name+' '+reason+': '+JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
+}
+
+// Select each registered story once, use it and reset it on every side that
+// has it. A side without the story must say so and keep its stream alive.
+async function stories() {
+  const lists = await page.evaluate(() => fetch('stories').then(r => r.json()));
+  const ids = [...new Set(live.flatMap(name => lists[name].map(story => story.id)))];
+  if (process.env.WHIT_REQUIRE_STORIES)
+    for (const name of live) assert.ok(lists[name].length > 1, 'No stories registered on '+name);
+  // Start each story from the pad, so that every side has a known picture.
+  async function pad() {
+    await page.click('nav [data-story=position-pad]');
+    for (const name of live) await marker(name,.5,.5,blue);
+  }
+  if (ids.length > 1) for (const name of live) await settled(name,'did not settle','pad');
+  for (const id of ids.filter(id => id !== 'position-pad')) {
+    await page.click('nav [data-story="'+id+'"]');
+    assert.equal(await page.locator('nav [aria-current=true]').getAttribute('data-story'),id);
+    const having = live.filter(name => lists[name].some(story => story.id === id));
+    for (const name of live.filter(name => !having.includes(name))) {
+      await card(name).getByText(/^No .* story on /).waitFor();
+      assert.ok(!await canvas(name).isVisible() && await card(name).locator('[data-field=reset]').isDisabled());
+      assert.equal(await card(name).getAttribute('data-state'),'Live');
+    }
+    for (const name of having) await settled(name,'did not show '+id,'initial',{from:'pad',min:400});
+    if (live.every(name => having.includes(name))) await capture('story-'+id+'.png');
+    for (const name of having) await isolatedStory(name, having, async () => {
+      const box = await canvas(name).boundingBox();
+      const move = x => page.mouse.move(box.x+x*box.width,box.y+box.height/2);
+      await move(.5);
+      await page.mouse.down();
+      // Hold like a finger. A slider needs a drag, the others a tap.
+      if (id === 'slider') for (const x of [.55,.6,.65,.7]) {
+        await page.waitForTimeout(40);
+        await move(x);
+      }
+      await page.waitForTimeout(80);
+      await page.mouse.up();
+      await settled(name,'did not respond in '+id,'used',{from:'initial',min:60});
+      await card(name).locator('[data-field=reset]').click();
+      await settled(name,'did not reset '+id,'reset',{from:'initial',max:40});
+    });
+    console.log(having.join(' and '),'verified story',id);
+    await pad();
+  }
+}
+
+async function isolatedStory(name, having, action) {
+  const other = having.find(platform => platform !== name);
+  if (other) await settled(other,'was still moving','peer');
+  await action();
+  if (other) await settled(other,'changed with '+name,'after',{from:'peer',max:0});
+}
+
 async function twoFingers() {
   const cdp = await page.context().newCDPSession(page);
   const boxes = await Promise.all(platforms.map(name => canvas(name).boundingBox()));
@@ -209,6 +294,8 @@ try {
     console.log(mode, width, 'px, verified drag, release and reset');
   }
   if (mode === 'both') await twoFingers();
+  for (const name of live) await reset(name);
+  if (!process.env.WHIT_STORIES_TRIAL) await stories();
   await page.setViewportSize({width:390,height:844});
   const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
   assert.ok(a.y+a.height <= b.y, 'Expected stacked previews');

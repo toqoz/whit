@@ -10,6 +10,8 @@ import time
 import unittest
 from urllib.parse import urlsplit
 
+from stories import manifest
+
 HERE = Path(__file__).resolve().parent
 
 
@@ -31,6 +33,10 @@ signal.signal(signal.SIGTERM, stop)
 (root / (name + '.origin')).write_text(os.environ['WHIT_VIEWER_ORIGIN'])
 while not (root / name).exists():
     time.sleep(.01)
+if name == 'ios':
+    print('Stories [{"id":"button","title":"Button","framework":"SwiftUI","path":"/private"}]')
+else:
+    print('Stories [{"id":"../button","title":"Button","framework":"Compose"}]')
 print('http://127.0.0.1:4444/' + ('a' if name == 'ios' else 'b') * 32 + '/', flush=True)
 while not (root / (name + '.end')).exists():
     time.sleep(.01)
@@ -83,6 +89,9 @@ while not (root / (name + '.end')).exists():
         self.sessions(android=b)
         (self.root / 'ios').touch()
         self.sessions(a, b)
+        # Only known fields of a valid list reach the page.
+        self.assertEqual(json.loads(self.get(self.url.path + 'stories')), dict(
+            ios=[dict(id='button', title='Button', framework='SwiftUI')], android=[]))
         for name in ('ios', 'android'):
             self.assertEqual('http://' + self.url.netloc, (self.root / (name + '.origin')).read_text())
         (self.root / 'ios.end').touch()
@@ -92,6 +101,8 @@ while not (root / (name + '.end')).exists():
         self.assertEqual(1, self.proc.returncode)
         self.assertNotIn('a'*32, out + err)
         self.assertNotIn('b'*32, out + err)
+        self.assertIn('[android] Ignoring the story list', err)
+        self.assertNotIn('/private', out + err)
 
     def test_interrupt_with_one_device_still_starting(self):
         for name in ('android', 'ios'):
@@ -105,6 +116,16 @@ while not (root / (name + '.end')).exists():
         self.assertEqual(130, self.proc.wait(timeout=5))
         for name in ('android', 'ios'):
             self.assertTrue((self.root / (name + '.stopped')).is_file())
+
+
+class ManifestTest(unittest.TestCase):
+    def test_rejects_malformed_or_ambiguous_lists(self):
+        story = dict(id='text-field', title='Text field', framework='SwiftUI')
+        self.assertEqual(manifest(json.dumps([story])), [story])
+        for bad in ([story, story], [dict(story, id='A')], [dict(story, id='a\n')], [dict(story, title='')],
+                    [dict(story, title='x' * 49)], [dict(story, framework=None)], dict(story), ['button']):
+            with self.subTest(bad=bad), self.assertRaises((ValueError, TypeError)):
+                manifest(json.dumps(bad))
 
 
 if __name__ == '__main__':

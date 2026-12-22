@@ -1,7 +1,7 @@
 name: Stories input isolation
 on:
   push:
-    branches: [codex/android-stories]
+    branches: [codex/android-stories, claude/stories-registry]
     paths:
       - 'experiments/test_viewer_pair.py'
       - 'experiments/stories*'
@@ -32,4 +32,4 @@ jobs:
             kill -0 "$viewer"
             sleep .1
           done
-          node experiments/stories-test.mjs "$tmp" "$tmp/screens" "$(cat "$tmp/url")" both
+          WHIT_REQUIRE_STORIES=1 node experiments/stories-test.mjs "$tmp" "$tmp/screens" "$(cat "$tmp/url")" both
