@@ -89,8 +89,11 @@ starts the current one again with fresh state. The address keeps your
 choice across a reload. Start again to see a change. There is no live reload.
 
 - **iOS** — Xcode builds your package with its resources, macros and
-  dependencies. A component must be `public`. Dynamic libraries are not
-  supported yet.
+  dependencies. A component must be `public`. If the package uses a macro
+  from another one, enable it in Xcode once, as for any build from the
+  command line. Xcode resolves the dependencies for this build alone, so
+  they can be newer than the versions that your app has pinned. Dynamic
+  libraries are not supported yet.
 - **Android** — Your own Gradle build gets one more module for the time of the
   build. The components use your plugins and your Compose version, which must
   be 1.7 or newer. The root build script must know the Android application
