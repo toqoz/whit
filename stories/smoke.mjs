@@ -131,14 +131,17 @@ async function settled(name, reason, save, {from, min = 0, max = Number.MAX_SAFE
     if (done) window.shots[name+slot] = after;
     return {done, moving, changed};
   }, [name, from ?? null, min, max, save]);
-  const deadline = Date.now() + 15000;
-  let result;
+  // The first SwiftUI view can take many seconds on a loaded Mac.
+  const started = Date.now();
+  let result, samples = 0;
   do {
     result = await sample();
+    samples++;
     if (result.done) return;
-  } while (Date.now() < deadline);
+  } while (Date.now() - started < 45000);
   await capture('failed.png');
-  throw Error(name+' '+reason+': '+JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
+  throw Error(name+' '+reason+' in '+(Date.now()-started)+' ms and '+samples+' samples: '
+    +JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
 }
 
 // Select each registered story once, use it and reset it on every side that

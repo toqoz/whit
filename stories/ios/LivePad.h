@@ -22,6 +22,20 @@ static void sessionState(void) {
     if (![state writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:NULL]) abort();
 }
 
+#ifdef WHIT_STORIES_SMOKE
+// Tell a slow component from a lost request or a lost picture.
+static void traceStory(char event) {
+    mach_timebase_info_data_t clock;
+    mach_timebase_info(&clock);
+    double ms = (double)mach_absolute_time() * clock.numer / clock.denom / 1e6;
+    NSString *log = [NSHomeDirectory() stringByAppendingPathComponent:@"Documents/guest.csv"];
+    FILE *guest = fopen(log.fileSystemRepresentation, "a");
+    if (!guest) abort();
+    fprintf(guest, "%c,%.6f\n", event, ms);
+    fclose(guest);
+}
+#endif
+
 @interface LivePad : UIView
 @property(nonatomic) BOOL tracking;
 @end
@@ -213,6 +227,9 @@ static void sessionState(void) {
     } else {
         NSString *identifier = [_selection copy];
         _selection = nil;
+#ifdef WHIT_STORIES_SMOKE
+        traceStory('Q');
+#endif
         [self showStory:identifier];
     }
     return YES;
@@ -254,6 +271,10 @@ static void sessionState(void) {
     [component didMoveToParentViewController:self];
     [self.view setNeedsLayout];
     sessionState();
+#ifdef WHIT_STORIES_SMOKE
+    traceStory('V');
+    [CATransaction setCompletionBlock:^{ traceStory('P'); }];
+#endif
 }
 
 - (void)redisplayPad { [_pad redisplay]; }

@@ -117,10 +117,13 @@ temporary iPhone. Set `WHIT_STORIES_SCREENS` to a directory to keep
 screenshots.
 
 If an iOS check fails, look at the UIKit events it prints. They show each
-contact (`B`, `M`, `E`), a requested redraw (`R`) and each draw (`D`). When
-a touch changes no pixel for 250 ms, the Mac host sends the latest move once
-more if UIKit never got it, or asks for one redraw. It never repeats a press
-or a release.
+contact (`B`, `M`, `E`), a requested redraw (`R`) and each draw (`D`) of the
+pad. For other stories they show the request (`Q`), the added component (`V`)
+and the end of its first commit (`P`).
+
+When a touch changes no pixel for 250 ms, the Mac host sends the latest move
+once more if UIKit never got it, or asks for one redraw. It never repeats a
+press or a release.
 
 ## Startup time
 

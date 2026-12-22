@@ -177,9 +177,10 @@ pub fn show_ios(trace: &Trace) {
     {
         eprintln!("[ios] {line}");
     }
-    eprintln!("[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw):");
+    eprintln!("[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw,");
+    eprintln!("[ios]   Q = story request, V = component added, P = its commit is done):");
     let events: Vec<_> = trace.guest.lines().collect();
-    for event in &events[events.len().saturating_sub(12)..] {
+    for event in &events[events.len().saturating_sub(16)..] {
         eprintln!("[ios] {event}");
     }
 }
