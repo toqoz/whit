@@ -84,6 +84,33 @@ fails the test.
 | Completion identity | One previous token and one delivery deadline. Replay the original completion and a late refusal on copies of each state. Both must leave the entire Driver unchanged. Interrupted work must be eligible again. |
 | Combined | Every event and outcome above in one graph, with the connection and the credentials replaced independently. A push or sync cut short by an outage, refusal or interruption keeps its failure count and deadline. Reconnecting clears push and pull retries, and a pending pull retry runs at once. Delivery and retry deadlines are owed unless credentials are refused. |
 
+The [Runner model](sync/src/driver/model/runner.rs) drives the real Driver,
+Runner and SQLite outbox together the way the standard Worker runs a job, so
+every report comes from an actual batch. Two keys, a scan limit of one and
+budgets for writes, delivery and pull faults, a remote removal, a refresh and
+a resume. Inputs and one-second ticks can also arrive while a delivery waits
+for its reply or a pull runs. A reference history tracks writes and replies
+on its own. It checks that no delivery starts before its backoff, no job is
+started for nothing at one instant, the Driver is never idle while a write or
+refresh is owed, every write is delivered or removed, every refresh pulls, and
+the Runner forgets retries of removed rows. A wider configuration with both
+scan limits takes about two minutes in release:
+
+```sh
+cargo test --release -p whit-sync --lib driver::model::runner -- --ignored --nocapture
+```
+
+The [worker's thread interleavings](sync/src/worker/shuttle_tests.rs) run
+under [Shuttle](https://github.com/awslabs/shuttle) when built with
+`--cfg shuttle`, which swaps the worker's mutex, condition variable, channels
+and thread for Shuttle's. A completed refresh includes every write committed
+before it, a refresh racing `stop` returns, and a waiter released by a
+terminal failure already sees it.
+
+```sh
+RUSTFLAGS="--cfg shuttle" cargo test -p whit-sync --lib worker::shuttle_tests
+```
+
 Progress assumes that time advances while a deadline is pending, eligible
 jobs start and running jobs finish. No outcome is guaranteed. Authorization
 can stay blocked forever. Once credentials arrive, demand must be served
@@ -105,7 +132,9 @@ not observe the return value of a poll that starts no work.
 
 The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
 second command on Linux with stable Rust for PRs touching the Driver, its
-models, Whit Machine or that workflow. TLC remains a local check.
+models, the Runner, Whit Machine or that workflow. The
+[Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
+interleavings for PRs touching the worker. TLC remains a local check.
 
 The script uses a temporary copy of the Git-tracked working files.
 It checks the baseline, then changes one part of the Driver at a time.

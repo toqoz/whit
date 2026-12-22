@@ -678,6 +678,7 @@ struct Retries(Arc<Mutex<HashMap<(i64, i64), Retry>>>);
 /// Three separate things with separate lifetimes. `failures` lasts until
 /// the delivery succeeds. `not_before` holds attempts back until the
 /// backoff ends. `alarm` asks for one job and is gone once a job takes it.
+#[cfg_attr(test, derive(Clone))]
 struct Retry {
     queue: &'static str,
     failures: Failures,
@@ -896,6 +897,18 @@ impl Runner {
             state: AtomicU8::new(IDLE),
             backoff,
             retries: Retries::default(),
+            clock,
+        }
+    }
+
+    /// An independent copy for model checks, reading `clock`.
+    #[cfg(test)]
+    pub(crate) fn fork(&self, clock: Arc<dyn Clock>) -> Self {
+        let retries = self.retries.0.lock().unwrap().clone();
+        Self {
+            state: AtomicU8::new(self.state.load(Ordering::Acquire)),
+            backoff: self.backoff,
+            retries: Retries(Arc::new(Mutex::new(retries))),
             clock,
         }
     }

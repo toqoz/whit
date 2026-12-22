@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - 'sync/src/driver.rs'
+      - 'sync/src/lib.rs'
       - 'sync/src/driver/**'
       - 'sync/model/**'
       - 'machine/**'
