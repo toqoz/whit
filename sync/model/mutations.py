@@ -37,6 +37,8 @@ SUITES = {
          "Event::Scheduled => self.push = true, Event::Wake => {},"),
         ("PushScheduling", "push_failed.map_or(at, |push| at.max(push))", "at"),
         ("PushScheduling", ".filter(|_| self.push_failed)", ""),
+        ("PushScheduling", "_ if report.push.exhausted && !report.push.progressed => {",
+         "_ if report.push.exhausted && !report.push.progressed && failure.is_none() => {"),
     ],
     f"{MODEL}::scenarios::outage_recovery": [
         ("OutageRecovery", "if running.connection == self.connection {", "if true {"),

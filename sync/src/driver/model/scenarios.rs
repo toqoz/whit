@@ -33,7 +33,8 @@ enum Outcome {
     Exhausted { progressed: bool },
     DeliveryRetry,
     PushFailed,
-    PullFailed,
+    // The pull failed, after a push that finished or one that stalled.
+    PullFailed { stalled: bool },
     Offline,
     Refused,
     Interrupted,
@@ -105,7 +106,7 @@ impl Requests {
     fn finish(&mut self, kind: JobKind, outcome: Outcome) {
         let sync = kind == JobKind::Sync;
         match outcome {
-            PushFailed | Exhausted { progressed: false } => {
+            PushFailed | Exhausted { progressed: false } | PullFailed { stalled: true } => {
                 self.push.fail();
                 self.push_failed = outcome == PushFailed;
             }
@@ -118,7 +119,7 @@ impl Requests {
             }
         }
         if sync {
-            if matches!(outcome, PushFailed | PullFailed) {
+            if matches!(outcome, PushFailed | PullFailed { .. }) {
                 self.pull.fail();
             } else if matches!(outcome, Offline | Refused | Interrupted) {
                 // The sync runs again and keeps its failure count.
@@ -286,7 +287,10 @@ impl World {
                 }
             }
             PushFailed => report.failure = Some(StepFailure::Push(Failure::Transient)),
-            PullFailed => report.failure = Some(StepFailure::Pull(Failure::Transient)),
+            PullFailed { stalled } => {
+                report.push.exhausted = stalled;
+                report.failure = Some(StepFailure::Pull(Failure::Transient));
+            }
             Offline => report.failure = Some(StepFailure::Push(Failure::Outage)),
             Refused => report.failure = Some(StepFailure::Push(Failure::Unauthorized)),
             Interrupted => report.failure = Some(StepFailure::Push(Failure::Interrupted)),
@@ -371,7 +375,8 @@ impl World {
                     finish(Exhausted { progressed: false });
                     finish(Exhausted { progressed: true });
                     if kind == JobKind::Sync {
-                        finish(PullFailed);
+                        finish(PullFailed { stalled: false });
+                        finish(PullFailed { stalled: true });
                     }
                 }
                 Scenario::Outage => finish(Offline),
@@ -382,7 +387,8 @@ impl World {
                     finish(Exhausted { progressed: false });
                     finish(Exhausted { progressed: true });
                     if kind == JobKind::Sync {
-                        finish(PullFailed);
+                        finish(PullFailed { stalled: false });
+                        finish(PullFailed { stalled: true });
                     }
                     finish(Offline);
                     finish(Refused);
