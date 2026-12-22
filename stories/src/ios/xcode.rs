@@ -178,6 +178,7 @@ fn describe(
         "CLANG_ENABLE_OBJC_ARC": "YES",
         "CLANG_ENABLE_MODULES": "YES",
         "SWIFT_VERSION": "5.0",
+        "ENABLE_DEBUG_DYLIB": "NO",
         "SWIFT_OPTIMIZATION_LEVEL": "-Onone",
         "GCC_PREPROCESSOR_DEFINITIONS": defines,
         "LD_RUNPATH_SEARCH_PATHS": ["$(inherited)", "@executable_path/Frameworks"],
@@ -293,5 +294,41 @@ mod tests {
             "headers are not compiled"
         );
         assert!(text.contains("\"$(inherited)\", \"SMOKE\", "));
+    }
+
+    /// Without a Simulator. The CI job for both platforms also runs the app.
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    #[ignore = "needs Xcode 26 or newer"]
+    async fn xcode_builds_the_example_app() {
+        use crate::{
+            ios::{bundle, follow},
+            project::Project,
+            report::{Platform, Reporter},
+        };
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let project = Project::find(&root.join("../examples/stories"))
+            .unwrap()
+            .unwrap();
+        let app = project.ios.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let log = Reporter::new(Platform::Ios, false, None);
+        let mut builds = vec![];
+        for _ in 0..2 {
+            let (command, product) =
+                build(&Env::current(), &root.join("ios"), &app, &dir, "arm64", &[]).unwrap();
+            follow(command, &log, 900).await.unwrap();
+            for name in [
+                "Pad",
+                "Info.plist",
+                "DesignSystem_DesignSystem.bundle/Assets.car",
+            ] {
+                assert!(product.join(name).is_file(), "{name}");
+            }
+            builds.push(bundle(&product).unwrap());
+        }
+        // Otherwise every start would install the app again.
+        assert_eq!(builds[0], builds[1]);
     }
 }

@@ -97,7 +97,10 @@ pub async fn prepare(env: &Env, cancel: &Cancel, sources: &Sources) -> Result<()
         project.and_then(|project| Some((project, project.android.as_ref()?)))
     {
         say!("[android] Building {}", app.project.display());
-        return gradle(cancel, join(env, dir, app, &project.build_dir(sources))).await;
+        gradle(cancel, join(env, dir, app, &project.build_dir(sources))).await?;
+        let apk = path(sources);
+        ensure!(apk.is_file(), "Gradle did not write {}", apk.display());
+        return Ok(());
     }
     if current(sources) {
         return Ok(());
@@ -268,7 +271,12 @@ echo apk > app/build/outputs/apk/debug/app-debug.apk"#;
         for wrapper in ["sources/android/gradlew", "app/gradlew", "app/gradlew"] {
             tools.script(
                 wrapper,
-                r#"echo "$0" > "$TEST/used"; printf '%s\n' "$@" > "$TEST/arguments""#,
+                r#"
+echo "$0" > "$TEST/used"
+printf '%s\n' "$@" > "$TEST/arguments"
+apk="$(sed -n 's/^-Pwhit.build=//p' "$TEST/arguments")/outputs/apk/debug/whit-stories-debug.apk"
+mkdir -p "$(dirname "$apk")"
+touch "$apk""#,
             );
             prepare(&tools.env, &cancel, &sources).await.unwrap();
             assert_eq!(
