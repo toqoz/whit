@@ -69,7 +69,7 @@ jobs can start and running jobs complete. It checks the returned job
 and wake time, including polls that start nothing. The existing worker,
 SQLite and randomized tests cover behavior outside this model.
 
-Four [additional models](sync/src/driver/model/scenarios.rs) each explore
+Five [additional models](sync/src/driver/model/scenarios.rs) each explore
 one account with manual refresh and new writes, including requests during
 a job. Each records obligations from inputs and checks the next poll against
 them. A one-second tick advances time. Backoff starts at one tick and caps
@@ -78,10 +78,11 @@ fails the test.
 
 | Model | Bounds and obligations |
 | --- | --- |
-| Push | One delivery deadline, a push retry and a pull retry. Fresh work can start early. A stalled scan must back off unless another request or deadline permits a job. |
+| Push | One delivery deadline, a push retry and a pull retry. Fresh work can start early. An automatic pull retry waits for the push retry. A stalled scan must back off unless another request or deadline permits a job. |
 | Outage | One hold and a current or stale connection. An explicit refresh bypasses the hold once. Reconnecting clears it and an old failure cannot restore it. |
 | Authorization | Current or replaced credentials. A current refusal blocks work until authorization, even when refresh is pending. An old refusal cannot block new credentials. |
 | Completion identity | One previous token and one delivery deadline. Replay the original completion and a late refusal on copies of each state. Both must leave the entire Driver unchanged. Interrupted work must be eligible again. |
+| Combined | Every event and outcome above in one graph, with the connection and the credentials replaced independently. A push or sync cut short by an outage, refusal or interruption keeps its failure count and deadline. Reconnecting clears push and pull retries, and a pending pull retry runs at once. Delivery and retry deadlines are owed unless credentials are refused. |
 
 Progress assumes that time advances while a deadline is pending, eligible
 jobs start and running jobs finish. No outcome is guaranteed. Authorization

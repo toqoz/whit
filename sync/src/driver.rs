@@ -512,13 +512,21 @@ impl Driver {
         {
             return Next::WaitUntil(until);
         }
-        let kind = if self.refresh || self.sync || self.sync_retry.alarm.is_due(now) {
+        // A sync pushes first, so an automatic pull retry also waits for
+        // the push backoff. Refreshes and new work do not.
+        let sync_retry = Alarm(
+            self.sync_retry
+                .alarm
+                .at()
+                .map(|at| self.push_retry.alarm.at().map_or(at, |push| at.max(push))),
+        );
+        let kind = if self.refresh || self.sync || sync_retry.is_due(now) {
             JobKind::Sync
         } else if self.push || self.push_retry.alarm.is_due(now) || self.deliveries.is_due(now) {
             JobKind::Push
         } else {
             let due = earliest(
-                earliest(self.sync_retry.alarm.at(), self.push_retry.alarm.at()),
+                earliest(sync_retry.at(), self.push_retry.alarm.at()),
                 self.deliveries.at(),
             );
             return due.map_or(Next::Idle, Next::WaitUntil);
