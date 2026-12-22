@@ -319,3 +319,32 @@ fn a_shift_from_a_window_awaiting_refresh_keeps_the_leading_row() {
     let i = p.restoration_index(id, &window).unwrap();
     assert_eq!(window.items[i], top);
 }
+
+#[test]
+fn a_refresh_overtaken_by_a_write_keeps_the_leading_row() {
+    let t = Instant::now();
+    let mut rows: BTreeSet<_> = (0..1000).map(|i| i * 1000).collect();
+    let mut p = pager();
+    let id = p.observe((), None, t);
+    drain(&mut p, &rows, t);
+    let (rev, items) = view(&p, id, t);
+    let top = items[100];
+    assert_eq!(p.visible(id, rev, 100..110, t), Viewport::Recorded);
+    // Rows arrive above the leading row and push it out of the head window.
+    // Another write lands while that refresh reads, so its read is a sample.
+    rows.extend(1..300);
+    p.refresh(t);
+    let job = p.take_ready(t).unwrap();
+    let window = read(job.key(), &rows);
+    rows.insert(999_999);
+    p.refresh(t);
+    p.complete(job, Ok(window));
+    // The display keeps the leading row while the re-seek runs.
+    let shown = p.snapshot(id, t).unwrap().value.unwrap();
+    let i = p.restoration_index(id, &shown).unwrap();
+    assert_eq!(shown.items[i], top);
+    drain(&mut p, &rows, t);
+    let window = p.snapshot(id, t).unwrap().value.unwrap();
+    let i = p.restoration_index(id, &window).unwrap();
+    assert_eq!(window.items[i], top);
+}

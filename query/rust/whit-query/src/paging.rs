@@ -318,12 +318,13 @@ impl<F: Clone + Eq + Hash, K: Clone + Ord + Hash, T: PartialEq, E> Pager<F, K, T
         });
         // A large edit can move a visible row outside the old window, also
         // before a shift computed from a window awaiting its refresh. Re-seek
-        // only the affected observers and keep their prior display.
+        // only the affected observers and keep their prior display. A read
+        // overtaken by a later write still shows as a sample, so check it too.
         let mut displaced = Vec::new();
         if let Ok(ref window) = checked {
             let key = job.key();
             let entry = &self.store.entries[key];
-            if entry.generation == job.generation {
+            if job.generation >= entry.barrier {
                 for (&id, w) in &self.store.watches {
                     if w.key != *key {
                         continue;
