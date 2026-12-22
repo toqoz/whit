@@ -110,8 +110,8 @@ Runner and SQLite outbox together the way the standard Worker runs a job, so
 every report comes from an actual batch. Two keys, a scan limit of one and
 budgets for writes, delivery and pull faults, a remote removal, a refresh and
 a resume. Inputs and one-second ticks can also arrive while a delivery waits
-for its reply or a pull runs. A reference history tracks writes and replies
-on its own. It checks that no delivery starts before its backoff, no job is
+for its reply or a pull runs. A step can also drop a delivery unsettled. A
+reference history tracks writes and replies on its own. It checks that no delivery starts before its backoff, no job is
 started for nothing at one instant, the Driver is never idle while a write or
 refresh is owed, every write is delivered or removed, every refresh pulls, and
 the Runner forgets retries of removed rows. A wider configuration with both

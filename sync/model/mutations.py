@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODEL = "driver::model"
 CHOOSE = "if self.refresh || self.sync || sync_retry.is_due(now) {"
 TAKE = "self.sync_retry.alarm.take();"
+UNSETTLED = "            self.back_off(queue, id);"
 WAIT = "return due.map_or(Next::Idle, Next::WaitUntil);"
 
 # The model must report the expected violation. A compiler error, a missing
@@ -58,6 +59,8 @@ SUITES = {
     f"{MODEL}::runner::deliveries_with_the_real_runner": [
         ("NotBefore", "            Decision::Retry => batch.back_off(pending.queue.name, id),",
          "            Decision::Retry => {}", "sync/src/lib.rs"),
+        ("NotBefore", UNSETTLED, "            let _ = (queue, id);", "sync/src/lib.rs"),
+        ("IdleWithWork", UNSETTLED, UNSETTLED + " self.take_alarm(id);", "sync/src/lib.rs"),
         ("RetryForgotten", "            for id in std::mem::take(&mut self.unseen) {\n"
          "                self.batch.forget(id);\n            }",
          "            self.unseen.clear();", "sync/src/lib.rs"),

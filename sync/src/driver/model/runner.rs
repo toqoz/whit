@@ -26,6 +26,8 @@ enum Reply {
     Retry,
     Transient,
     Outage,
+    /// The step drops the delivery without settling it and goes on.
+    Drop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -75,7 +77,7 @@ struct History {
     writes: [u8; 2],
     /// The write a delivery froze, until a final decision or removal.
     frozen: [Option<u8>; 2],
-    /// Consecutive `Retry` replies and when the next attempt may start.
+    /// Consecutive `Retry` replies or drops and when the next attempt may start.
     failures: [u8; 2],
     not_before: [Option<u64>; 2],
     refresh_owed: bool,
@@ -163,6 +165,7 @@ impl Push<String, String> for Remote {
             Reply::Done => Decision::Done,
             Reply::Retry => Decision::Retry,
             Reply::Transient | Reply::Outage => Decision::Stop(Error::Invalid("stop")),
+            Reply::Drop => unreachable!("never settled"),
         })
     }
 }
@@ -394,7 +397,7 @@ fn reply_failure(reply: Reply) -> Option<Failure> {
     match reply {
         Reply::Transient => Some(Failure::Transient),
         Reply::Outage => Some(Failure::Outage),
-        Reply::Done | Reply::Retry => None,
+        Reply::Done | Reply::Retry | Reply::Drop => None,
     }
 }
 
@@ -478,7 +481,12 @@ fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> Wor
                         }
                     };
                     let current = inputs.history.frozen[k] == Some(inputs.history.writes[k]);
-                    let result = delivery.settle(reply);
+                    let result = if reply == Reply::Drop {
+                        drop(delivery);
+                        Ok(())
+                    } else {
+                        delivery.settle(reply)
+                    };
                     let h = &mut *inputs.history;
                     let ms = inputs.clock.load(Ordering::SeqCst);
                     if reply != Reply::Done {
@@ -489,7 +497,7 @@ fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> Wor
                             h.owed[k] = !current;
                             h.forget(k);
                         }
-                        Reply::Retry => {
+                        Reply::Retry | Reply::Drop => {
                             h.failures[k] = (h.failures[k] + 1).min(2);
                             h.not_before[k] = Some(ms + SECOND * u64::from(h.failures[k]));
                         }
@@ -628,6 +636,7 @@ impl World {
                         Reply(Reply::Retry),
                         Reply(Reply::Transient),
                         Reply(Reply::Outage),
+                        Reply(Reply::Drop),
                     ]);
                 }
             }
