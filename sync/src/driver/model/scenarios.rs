@@ -60,6 +60,8 @@ struct Requests {
     repeat_sync: bool,
     delivery: Option<Duration>,
     push: Retry,
+    // The last push failed, rather than spending its budget.
+    push_failed: bool,
     pull: Retry,
     hold: Retry,
     blocked: bool,
@@ -103,11 +105,17 @@ impl Requests {
     fn finish(&mut self, kind: JobKind, outcome: Outcome) {
         let sync = kind == JobKind::Sync;
         match outcome {
-            PushFailed | Exhausted { progressed: false } => self.push.fail(),
+            PushFailed | Exhausted { progressed: false } => {
+                self.push.fail();
+                self.push_failed = outcome == PushFailed;
+            }
             // A push cut short by an outage, refusal or interruption keeps
             // the earlier push failure and its deadline.
             Offline | Refused | Interrupted => {}
-            _ => self.push = Retry::default(),
+            _ => {
+                self.push = Retry::default();
+                self.push_failed = false;
+            }
         }
         if sync {
             if matches!(outcome, PushFailed | PullFailed) {
@@ -148,8 +156,12 @@ impl Requests {
             return Next::WaitUntil(now + delay);
         }
         // An automatic pull retry pushes first, so it also waits for the
-        // push backoff.
-        let pull = self.pull.due.map(|d| self.push.due.map_or(d, |p| d.max(p)));
+        // backoff of a failed push. A push that spent its budget does not
+        // keep a sync from its pull, so its backoff does not count.
+        let pull = match self.push.due {
+            Some(push) if self.push_failed => self.pull.due.map(|d| d.max(push)),
+            _ => self.pull.due,
+        };
         if self.manual || self.repeat_sync || pull == Some(Duration::ZERO) {
             return Next::Sync(next);
         }
@@ -198,6 +210,7 @@ impl World {
             repeat_sync: d.sync,
             delivery: d.deliveries.at().map(remaining),
             push: retry(d.push_retry),
+            push_failed: d.push_failed,
             pull: retry(d.sync_retry),
             hold: Retry {
                 failed: d.outage.failures.0 > 0,
@@ -322,6 +335,7 @@ impl World {
                 let r = &mut resume.requests;
                 r.hold = Retry::default();
                 r.push = Retry::default();
+                r.push_failed = false;
                 // A pending pull retry runs now; its failures no longer count.
                 r.repeat_sync |= r.pull.due.is_some();
                 r.pull = Retry::default();
@@ -478,24 +492,35 @@ fn push_scheduling() {
     assert!(graph.edges().any(|(k, a, _)| {
         a == Start && k.requests.fresh && k.requests.pull.due == Some(SECOND)
     }));
-    // A pull retry that comes due before the push retry waits for it.
-    assert!(graph.edges().any(|(k, a, _)| {
-        a == Tick
-            && k.job == JobState::Idle
+    // A pull retry that comes due before the push retry waits for a failed
+    // push, but starts when the push only spent its budget.
+    let early_pull = |k: &Key| {
+        k.job == JobState::Idle
             && !k.requests.fresh
             && !k.requests.manual
             && k.requests.pull.due == Some(Duration::ZERO)
             && k.requests.push.due == Some(SECOND)
-    }));
+    };
+    assert!(
+        graph
+            .edges()
+            .any(|(k, a, _)| a == Tick && early_pull(k) && k.requests.push_failed)
+    );
+    assert!(
+        graph
+            .edges()
+            .any(|(k, a, _)| a == Start && early_pull(k) && !k.requests.push_failed)
+    );
 }
 
 #[test]
 fn outage_recovery() {
     let graph = check(Scenario::Outage, "OutageRecovery", 512);
-    assert!(graph.edges().any(
-        |(k, a, _)| a == Finish(Offline) && k.requests.stale_connection
-            || k.requests.stale_credentials
-    ));
+    assert!(
+        graph
+            .edges()
+            .any(|(k, a, _)| a == Finish(Offline) && k.requests.stale_connection)
+    );
     assert!(graph.edges().any(|(k, a, _)| {
         a == Start && k.requests.manual && k.requests.hold.due == Some(2 * SECOND)
     }));
@@ -504,10 +529,11 @@ fn outage_recovery() {
 #[test]
 fn authorization() {
     let graph = check(Scenario::Authorization, "Authorization", 256);
-    assert!(graph.edges().any(
-        |(k, a, _)| a == Finish(Refused) && k.requests.stale_connection
-            || k.requests.stale_credentials
-    ));
+    assert!(
+        graph
+            .edges()
+            .any(|(k, a, _)| a == Finish(Refused) && k.requests.stale_credentials)
+    );
     assert!(
         graph
             .edges()

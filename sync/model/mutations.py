@@ -35,7 +35,8 @@ SUITES = {
     f"{MODEL}::scenarios::push_scheduling": [
         ("PushScheduling", "Event::Scheduled | Event::Wake => self.push = true,",
          "Event::Scheduled => self.push = true, Event::Wake => {},"),
-        ("PushScheduling", "self.push_retry.alarm.at().map_or(at, |push| at.max(push))", "at"),
+        ("PushScheduling", "push_failed.map_or(at, |push| at.max(push))", "at"),
+        ("PushScheduling", ".filter(|_| self.push_failed)", ""),
     ],
     f"{MODEL}::scenarios::outage_recovery": [
         ("OutageRecovery", "if running.connection == self.connection {", "if true {"),
