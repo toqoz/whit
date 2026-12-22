@@ -39,8 +39,6 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ReceiveChannel
-import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.launch
 import stories.stories
 import java.io.File
@@ -50,6 +48,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import kotlin.concurrent.thread
 
@@ -59,12 +59,15 @@ private fun ms() = SystemClock.elapsedRealtimeNanos() / 1e6
 
 // A boot-time configuration change can replace the Activity even after the
 // bridge has received a frame. Keep the authenticated socket with the task.
-// A bounded inbox pauses the reader while the new view mounts.
 internal class StorySession : ViewModel() {
     val endpoint = "whit_" + UUID.randomUUID()
     private val server = LocalServerSocket(endpoint)
-    private val inbox = Channel<String>(16)
-    val commands: ReceiveChannel<String> get() = inbox
+    // A channel can hand a line to a view and lose it, if that view is
+    // cancelled before it runs again. So the channel only says that lines have
+    // arrived, and they wait here for whichever view comes next. The bound
+    // pauses the reader until then.
+    private val lines = ArrayBlockingQueue<String>(16)
+    private val arrived = Channel<Unit>(Channel.CONFLATED)
     private val connected = CompletableDeferred<LocalSocket?>()
     @Volatile private var connection: LocalSocket? = null
     @Volatile private var closed = false
@@ -95,13 +98,14 @@ internal class StorySession : ViewModel() {
                 connected.complete(socket)
                 while (!closed) {
                     val line = input.readLine() ?: break
-                    if (inbox.trySendBlocking(line).isFailure) break
+                    while (!closed && !lines.offer(line, 100, TimeUnit.MILLISECONDS)) Unit
+                    arrived.trySend(Unit)
                 }
             } catch (e: Exception) {
                 if (!closed) Log.e("WhitStory", "Input stream failed", e)
             } finally {
                 connected.complete(null)
-                inbox.close()
+                arrived.close()
                 connection?.close()
             }
         }
@@ -109,9 +113,16 @@ internal class StorySession : ViewModel() {
 
     suspend fun socket() = connected.await()
 
+    /** Handle every line in order, until the stream ends. */
+    suspend fun receive(handle: (String) -> Unit) {
+        do {
+            while (true) handle(lines.poll() ?: break)
+        } while (arrived.receiveCatching().isSuccess)
+    }
+
     override fun onCleared() {
         closed = true
-        inbox.cancel()
+        arrived.cancel()
         connection?.close()
         // Closing a file descriptor alone can leave accept() blocked on Linux.
         runCatching { Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR) }
@@ -324,15 +335,15 @@ class StoryActivity : ComponentActivity() {
                 }
                 if (useLayer) requestCrop() else pad.invalidate()
                 scheduleRecovery()
-                for (line in session.commands) {
+                session.receive { line ->
                     command(line)
                     // After the first remount, exercise a view replacement
-                    // with the browser pointer still down.
+                    // with the browser pointer still down. As in a real one,
+                    // this view can still be waiting for the next line.
                     if (generation.intValue == 1 && down != null && session.testRecreated &&
                         !session.testRecreatedDuringDrag) {
                         session.testRecreatedDuringDrag = true
                         recreate()
-                        return@launch
                     }
                 }
                 if (!closed) finish()
