@@ -238,3 +238,13 @@ even one a later write overtook, a settled window is a gap-free run of the
 current rows, rows stay ordered, the history stays bounded, a discard clears
 every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.
+
+## Check restoration saves
+
+The [SavePolicy model](restore/tests/SavePolicyModelTests.swift) runs with
+`swift test`. It drives the real Swift policy through every order of up to
+four changes (fields, navigation and navigation that cannot be encoded),
+flushes, write outcomes, late timers and closing within nine ticks. Each step
+must start the write, set the timer and report the result that the
+[README](restore/swift/README.md#saving-changes) promises, and a change is
+never left without a write or a timer until one write has attempted it.
