@@ -36,7 +36,16 @@ await page.addInitScript(() => {
   }
 });
 
+// On CI, an app on a freshly booted iPhone can block for more than a minute
+// at its first touch or its first SwiftUI view. Wait for it, but say so.
+const patience = 150000;
+const slow = (name, what, since) => {
+  const seconds = (Date.now()-since)/1000;
+  if (seconds > 5) console.log(name,'took',seconds.toFixed(1),'s to',what);
+};
+
 async function marker(name, x, y, rgb, first = false) {
+  const started = Date.now();
   await page.waitForFunction(([name,x,y,rgb,first]) => {
     const c = document.querySelector('section[data-platform="'+name+'"] canvas');
     const near = ([r,g,b]) =>
@@ -57,7 +66,7 @@ async function marker(name, x, y, rgb, first = false) {
       }
       c.addEventListener('whit-frame',check);
     });
-  }, [name,x,y,rgb,first], {timeout:12000}).catch(async cause => {
+  }, [name,x,y,rgb,first], {timeout:patience}).catch(async cause => {
     console.error(name, await canvas(name).evaluate((c,[x,y]) => ({
       state: c.closest('section').dataset.state, box:c.getBoundingClientRect().toJSON(),
       input:c['whit-input'], frame:c['whit-frame'],
@@ -67,6 +76,7 @@ async function marker(name, x, y, rgb, first = false) {
       .catch(error => console.error('Failure screenshot:',error.message));
     throw Error(name+' did not render '+rgb.toString(16)+' at '+x+', '+y,{cause});
   });
+  slow(name,'draw its marker',started);
 }
 
 async function drag(name, width) {
@@ -131,17 +141,14 @@ async function settled(name, reason, save, {from, min = 0, max = Number.MAX_SAFE
     if (done) window.shots[name+slot] = after;
     return {done, moving, changed};
   }, [name, from ?? null, min, max, save]);
-  // The first SwiftUI view can take many seconds on a loaded Mac.
   const started = Date.now();
-  let result, samples = 0;
+  let result;
   do {
     result = await sample();
-    samples++;
-    if (result.done) return;
-  } while (Date.now() - started < 45000);
+    if (result.done) return slow(name,'settle',started);
+  } while (Date.now() - started < patience);
   await capture('failed.png');
-  throw Error(name+' '+reason+' in '+(Date.now()-started)+' ms and '+samples+' samples: '
-    +JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
+  throw Error(name+' '+reason+': '+JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
 }
 
 // Select each registered story once, use it and reset it on every side that
