@@ -70,6 +70,10 @@ frame times in an app.
 
 ## Check sync scheduling
 
+Read [Verifying state machines](VERIFICATION.md) before changing a state
+machine or its model. This section and the next ones describe the current
+checks.
+
 [Whit Machine](machine/README.md) runs as a development dependency of
 Whit Sync. The workspace tests explore the real Driver with a simulated
 clock and a separate history of requests. Run the focused checks with
@@ -183,7 +187,7 @@ or invalidation.
 cargo test --locked -p whit-query --lib model -- --nocapture
 ```
 
-The [Store model](query/rust/whit-query/src/model.rs) drives the real Store
+The [Store model](query/rust/whit-query/src/model/mod.rs) drives the real Store
 with two keys, two observers and an idle cache of one key. One observer keeps
 previous data and debounces key switches by a tick. Writes, discards, key
 switches, prefetch hints, pauses, failed and panicked reads, ticks and up to
