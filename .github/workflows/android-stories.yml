@@ -1,0 +1,49 @@
+name: Android stories
+on:
+  push:
+    branches: [codex/android-stories]
+    paths:
+      - 'experiments/android-device/**'
+      - 'experiments/ios-device/bridge/**'
+      - 'experiments/ios-device/app.js'
+      - 'experiments/ios-device/index.html'
+      - 'experiments/ios-device/browser-test.mjs'
+      - 'experiments/android-stories.py'
+      - '.github/workflows/android-stories.yml'
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - run: cargo test --locked --manifest-path experiments/ios-device/bridge/Cargo.toml
+      - name: Install Android 15 and grant the runner access to KVM
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          "$sdk/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;default;x86_64" > /dev/null
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+      - name: Drive the Compose pad from Chrome
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/observations"
+          out="$RUNNER_TEMP/observations"
+          TEST_BROWSER=1 WHIT_COMPARE=1 bash experiments/android-device/run.sh "$out" 2>&1 | tee "$out/run.log"
+          python3 experiments/android-stories.py "$out"/[1-4]-*
+          python3 experiments/story-motion.py "$out"/[1-4]-*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: compose
+          path: ${{ runner.temp }}/observations
+          retention-days: 7
+          if-no-files-found: warn

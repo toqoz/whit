@@ -1,0 +1,18 @@
+[package]
+name = "story-clock"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[lib]
+path = "query.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+whit-query = { path = "../../query/rust/whit-query" }
+
+[profile.release]
+opt-level = "s"
+strip = "symbols"

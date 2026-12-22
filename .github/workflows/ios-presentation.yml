@@ -1,0 +1,59 @@
+name: Story presentation
+on:
+  push:
+    branches: [codex/ios-presentation]
+    paths:
+      - 'experiments/ios-device/**'
+      - '.github/workflows/ios-presentation.yml'
+permissions:
+  contents: read
+jobs:
+  presentation:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s experiments/ios-device
+      - name: Inspect graphics capabilities
+        shell: bash
+        run: |
+          if [[ "${{ matrix.runner }}" == macos-15 ]]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer" >> "$GITHUB_ENV"
+          fi
+          xcrun clang -fobjc-arc -framework AppKit -framework Metal -framework CoreGraphics -x objective-c - -o "$RUNNER_TEMP/display" <<'OBJC'
+          #import <AppKit/AppKit.h>
+          #import <Metal/Metal.h>
+          int main(void) { @autoreleasepool {
+            [NSApplication sharedApplication];
+            NSLog(@"screens=%lu frame=%@ scale=%.1f permission=%d", (unsigned long)NSScreen.screens.count,
+                  NSStringFromRect(NSScreen.mainScreen.frame), NSScreen.mainScreen.backingScaleFactor,
+                  CGPreflightScreenCaptureAccess());
+            NSLog(@"Metal default=%@, device count=%lu", MTLCreateSystemDefaultDevice().name,
+                  (unsigned long)MTLCopyAllDevices().count);
+          } }
+          OBJC
+          "$RUNNER_TEMP/display"
+      - name: Compare Chrome and direct Metal on the same simulator
+        shell: bash
+        env:
+          BACKEND: browser
+          TEST_BROWSER: '1'
+          WHIT_WATCH: '1'
+        run: |
+          export WHIT_RUNS="plain metal metal plain web"
+          if [[ "${{ matrix.runner }}" == xcode-27 ]]; then export WHIT_RUNS="metal plain plain metal web"; fi
+          mkdir -p "$RUNNER_TEMP/observations"
+          caffeinate -du bash experiments/ios-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: presentation-${{ matrix.runner }}
+          path: ${{ runner.temp }}/observations
+          retention-days: 7
+          if-no-files-found: warn

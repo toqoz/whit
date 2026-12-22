@@ -1,0 +1,82 @@
+name: Android stories on Mac
+on:
+  push:
+    branches: [codex/android-stories]
+    paths:
+      - '.github/workflows/android-stories-mac.yml'
+permissions:
+  contents: read
+jobs:
+  hardware:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - name: Record host virtualization and Metal capabilities
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/mac-probe"
+          mkdir -p "$out"
+          {
+            sw_vers
+            uname -m
+            sysctl machdep.cpu.brand_string kern.hv_support kern.hv_vmm_present || true
+            xcrun swift -e 'import Metal
+            for device in MTLCopyAllDevices() { print("Metal:", device.name) }'
+          } 2>&1 | tee "$out/host.txt"
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
+        with:
+          packages: 'platform-tools emulator'
+          log-accepted-android-sdk-licenses: false
+      - name: Check hardware acceleration before downloading a system image
+        id: accel
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/mac-probe"
+          status=0
+          "$ANDROID_HOME/emulator/emulator" -accel-check > "$out/accel.txt" 2>&1 || status=$?
+          cat "$out/accel.txt"
+          if [[ "$status" != 0 ]] || ! grep -Eq '^[[:space:]]*0[[:space:]]*$' "$out/accel.txt" ||
+             grep -q 'kern.hv_support: 0' "$out/host.txt" || ! grep -q '^Metal:' "$out/host.txt"; then
+            echo "::warning::Host lacks Android VM acceleration or Metal. No GPU timing collected."
+            echo "No GPU timings. See host.txt and accel.txt." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "available=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v4
+        if: steps.accel.outputs.available == 'true'
+        with:
+          persist-credentials: false
+      - uses: gradle/actions/setup-gradle@v4
+        if: steps.accel.outputs.available == 'true'
+        with:
+          gradle-version: '8.14.3'
+      - name: Drive the Compose preview with host graphics
+        if: steps.accel.outputs.available == 'true'
+        shell: bash
+        run: |
+          out="$RUNNER_TEMP/mac-probe"
+          abi=x86_64
+          export WHIT_ANDROID_API=34
+          if [[ $(uname -m) == arm64 ]]; then
+            abi=arm64-v8a
+            export WHIT_ANDROID_API=35
+          fi
+          sdkmanager "platforms;android-36" "build-tools;35.0.0" "system-images;android-$WHIT_ANDROID_API;default;$abi" > /dev/null
+          WHIT_GPU=host WHIT_COMPARE=1 TEST_BROWSER=1 caffeinate -du bash experiments/android-device/run.sh "$out" 2>&1 | tee "$out/run.log"
+          cat "$out/renderer.txt"
+          python3 experiments/android-stories.py "$out"/[1-4]-*
+          python3 experiments/story-motion.py "$out"/[1-4]-*
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-${{ matrix.runner }}
+          path: ${{ runner.temp }}/mac-probe
+          retention-days: 7

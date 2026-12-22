@@ -1,0 +1,48 @@
+name: Story sessions
+on:
+  push:
+    branches: [codex/ios-story-session]
+    paths:
+      - 'experiments/ios-device/**'
+      - 'experiments/ios-session.py'
+      - '.github/workflows/ios-story-session.yml'
+permissions:
+  contents: read
+jobs:
+  session:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest discover -s experiments/ios-device
+      - name: Measure an isolated catalog session and check teardown
+        shell: bash
+        run: |
+          if [[ "${{ matrix.runner }}" == macos-15 ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+            export WHIT_TEST_STOP=INT
+          else
+            export WHIT_TEST_STOP=TERM
+          fi
+          mkdir -p "$RUNNER_TEMP/observations"
+          code=0
+          BACKEND=session caffeinate -du bash experiments/ios-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log" || code=$?
+          expected=130
+          if [[ "$WHIT_TEST_STOP" == TERM ]]; then expected=143; fi
+          [[ "$code" == "$expected" ]]
+          test -s "$RUNNER_TEMP/observations/session.json"
+          grep -q '"ok": true' "$RUNNER_TEMP/observations/cleanup.json"
+          python3 experiments/ios-session.py "$RUNNER_TEMP/observations"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: session-${{ matrix.runner }}
+          path: ${{ runner.temp }}/observations
+          retention-days: 7
+          if-no-files-found: warn

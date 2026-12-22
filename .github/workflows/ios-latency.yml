@@ -1,0 +1,46 @@
+name: Story latency
+on:
+  push:
+    branches: [codex/ios-story-latency]
+    paths:
+      - 'experiments/ios-device/**'
+      - '.github/workflows/ios-latency.yml'
+permissions:
+  contents: read
+jobs:
+  browser:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, xcode-27]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: cargo test --locked --manifest-path experiments/ios-device/bridge/Cargo.toml
+      - run: python3 experiments/ios-device/test_latency.py
+      - run: python3 experiments/ios-device/test_responsiveness.py
+      - name: Measure browser to UIKit and back on one warmed simulator
+        shell: bash
+        env:
+          BACKEND: browser
+          TEST_BROWSER: '1'
+          WHIT_RUNS: 'fast push'
+          WHIT_COMPARE: 'paired'
+        run: |
+          if [[ "${{ matrix.runner }}" == macos-15 ]]; then
+            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
+          else
+            export WHIT_RUNS="push fast"
+          fi
+          mkdir -p "$RUNNER_TEMP/observations"
+          bash experiments/ios-device/run.sh "$RUNNER_TEMP/observations" 2>&1 | tee "$RUNNER_TEMP/observations/run.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: latency-${{ matrix.runner }}
+          path: ${{ runner.temp }}/observations
+          retention-days: 7
+          if-no-files-found: warn
