@@ -20,7 +20,7 @@ pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<b
         app.temporary = false;
     } else {
         // Build outside the timed part.
-        android::apk::prepare(&app.env, &app.cancel, &app.sources.join("android")).await?;
+        android::apk::prepare(&app.env, &app.cancel, &app.sources).await?;
     }
     let result = trials(&app, driver, platform).await;
     if platform == Platform::Ios {

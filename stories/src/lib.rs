@@ -9,17 +9,19 @@ mod bridge;
 mod doctor;
 mod ios;
 mod process;
+mod project;
 mod session;
 mod smoke;
 #[cfg(test)]
 mod testing;
 mod viewer;
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use process::{Cancel, Env, cancellation};
+use project::{Project, Sources};
 use report::{Platform, Reporter, Timings};
 use session::{Ending, Session};
-use smoke::Driver;
+use smoke::{Check, Driver};
 use std::{
     path::PathBuf,
     process::ExitCode,
@@ -99,7 +101,7 @@ enum Android {
 #[derive(Clone)]
 struct App {
     env: Env,
-    sources: PathBuf,
+    sources: Sources,
     screens: Option<PathBuf>,
     cancel: Cancel,
     android: Android,
@@ -162,10 +164,25 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
         ios::phone::Saved::open(&env)?.clean(&env).await?;
         return Ok(true);
     }
-    let sources = assets::unpack(&env)?;
-    let requested = options
-        .only
-        .map_or(Platform::ALL.to_vec(), |only| vec![only]);
+    let project = Project::find(&std::env::current_dir()?)?.map(Arc::new);
+    let mut requested = Platform::ALL.to_vec();
+    if let Some(project) = &project {
+        say!("Using {}", project.file.display());
+        // The times would depend on your app, and it has no pad to press.
+        ensure!(
+            !options.benchmark,
+            "--benchmark measures the sample. Run it outside your app"
+        );
+        requested = project.platforms();
+    }
+    if let Some(only) = options.only {
+        ensure!(requested.contains(&only), "stories.toml has no [{only}]");
+        requested = vec![only];
+    }
+    let sources = Sources {
+        dir: assets::unpack(&env)?,
+        project,
+    };
     let android = if options.emulator {
         Android::Emulator
     } else {
@@ -204,7 +221,7 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
         // A viewer ends on its own only when it has lost every platform.
         return Ok(false);
     }
-    let script = app.sources.join("smoke.mjs");
+    let script = app.sources.dir.join("smoke.mjs");
     let driver = Driver::install(&app.env, &app.cancel, script).await?;
     let mut ok = complete;
     if options.benchmark {
@@ -231,8 +248,8 @@ impl App {
         let logs = Platform::ALL.map(|name| Reporter::new(name, driver.is_some(), timings.clone()));
         if driver.is_some() && started.contains(&Platform::Android) {
             // Do not let a build slow down the checks of the other platform.
-            let dir = self.sources.join("android");
-            if let Err(error) = android::apk::prepare(&self.env, &self.cancel, &dir).await {
+            let built = android::apk::prepare(&self.env, &self.cancel, &self.sources);
+            if let Err(error) = built.await {
                 if self.cancel.is_cancelled() {
                     return Ok(false);
                 }
@@ -288,7 +305,11 @@ impl App {
                     &url,
                     platforms,
                     screens,
-                    timings.as_deref(),
+                    match &timings {
+                        Some(timings) => Check::Startup(timings),
+                        None if self.sources.project.is_some() => Check::Project,
+                        None => Check::Sample,
+                    },
                 )
                 .await;
             if let Err(error) = &result
@@ -321,7 +342,7 @@ impl App {
             }
         }
         if let Some(ending) = &ios {
-            if self.env.flag("WHIT_TEST_REDRAW") {
+            if self.env.flag("WHIT_TEST_REDRAW") && self.sources.project.is_none() {
                 ok &= smoke::ios_recovered(&ending.trace);
             }
             if !ok {
@@ -331,6 +352,7 @@ impl App {
         if let Some(ending) = &android
             && self.android == Android::Emulator
             && self.env.flag("WHIT_TEST_RECREATE")
+            && self.sources.project.is_none()
         {
             ok &= smoke::android_recovered(&ending.trace);
         }

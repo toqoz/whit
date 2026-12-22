@@ -60,9 +60,8 @@
   const movement = isSecureContext && 'onpointerrawupdate' in window
     ? 'pointerrawupdate' : 'pointermove';
 
-  // Both apps start on the pad. An app that reports no list has only that.
+  // Both apps start on the pad and list it only in the sample.
   const PAD = 'position-pad';
-  const pads = {ios: 'UIKit', android: 'Jetpack Compose'};
 
   // A preview owns its socket, decoder, contact and acknowledgement queue.
   // The two platforms share the layout, scale and selected story.
@@ -77,8 +76,8 @@
     el('reset').setAttribute('aria-label', 'Reset ' + name);
     document.querySelector('.previews').append(card);
 
-    let stories = new Map([[PAD, {id: PAD, title: 'Position pad', framework: pads[platform]}]]);
-    let selected = stories.get(PAD);
+    let stories = new Map();
+    let selected = {id: PAD, title: 'component'};
 
     function state(value) {
       card.dataset.state = value;
@@ -146,10 +145,11 @@
       if (stopped) return;
       const first = !frames;
       el('frames').textContent = String(++frames);
-      if (first) {
-        state('Live');
-        sync();
-      }
+      if (first) sync();
+      // Outside the sample the pad only proves that the app runs. Wait for
+      // the component before showing anything.
+      const waiting = first && !stories.has(PAD) && stories.has(selected.id);
+      if (card.dataset.state === 'Starting' && !waiting) state('Live');
       if (labelTimer !== undefined) refreshLabels();
       canvas.dispatchEvent(new CustomEvent('whit-frame', {detail: frame}));
     }
@@ -209,7 +209,7 @@
       connect, end, show,
       unavailable: () => state('Unavailable'),
       get stories() { return stories; },
-      set stories(list) { if (list?.length) stories = new Map(list.map(story => [story.id, story])); },
+      set stories(list) { stories = new Map((list ?? []).map(story => [story.id, story])); },
     };
   }
 
@@ -256,8 +256,7 @@
     }));
     nav.hidden = all.size < 2;
     // A bookmarked story can appear only once the second app has reported.
-    const wanted = location.hash.slice(1);
-    select(all.has(wanted) ? wanted : current);
+    select([location.hash.slice(1), current, ...all.keys()].find(id => all.has(id)));
   }
 
   async function start() {

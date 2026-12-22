@@ -4,6 +4,7 @@ on:
     branches: [main]
     paths: &paths
       - 'stories/**'
+      - 'examples/stories/**'
       - '.github/workflows/stories.yml'
   pull_request:
     paths: *paths
@@ -107,6 +108,11 @@ jobs:
             export WHIT_TEST_RECREATE=1
           fi
           cargo run --locked -p whit-build -- stories doctor --smoke "$@"
+          if [[ "$MODE" == android && "$STARTUP" != true ]]; then
+            cd examples/stories
+            WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/example" \
+              ../../target/debug/whit stories doctor --smoke "$@"
+          fi
       - name: Measure iOS startup
         if: matrix.mode == 'ios'
         run: caffeinate -du cargo run --locked -p whit-build -- stories doctor --smoke --benchmark --only ios
@@ -130,6 +136,12 @@ jobs:
           WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
             caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
           grep -Fx '[ios] Reused the installed app' reuse.log
+          # An app with its own package and Gradle build, on the same iPhone.
+          cd "$GITHUB_WORKSPACE/examples/stories"
+          WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/example" \
+            caffeinate -du whit stories doctor --smoke
+          caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee "$RUNNER_TEMP/example.log"
+          grep -Fx '[ios] Reused the installed app' "$RUNNER_TEMP/example.log"
       - name: Check process and iPhone cleanup on macOS
         if: always() && matrix.mode == 'both'
         run: cargo test --locked -p whit-stories

@@ -2,6 +2,7 @@
 mod host;
 pub mod phone;
 pub mod tools;
+mod xcode;
 
 use crate::{
     bridge::{self, Source},
@@ -23,7 +24,7 @@ use tokio::time::{Instant, sleep, timeout};
 
 const BUNDLE: &str = "dev.whit.stories";
 /// The app's sources. Any change installs it again.
-const APP_SOURCES: [&str; 3] = ["Fixture.m", "LivePad.h", "Stories.swift"];
+const APP_SOURCES: [&str; 4] = ["Fixture.m", "LivePad.h", "Story.swift", "Stories.swift"];
 
 /// Everything a session has started or changed so far.
 #[derive(Default)]
@@ -103,7 +104,8 @@ async fn start(
     owned: &mut Owned,
 ) -> Result<()> {
     let Session { cancel, log, .. } = session;
-    let sources = &session.sources.join("ios");
+    let sources = &session.sources.dir.join("ios");
+    let project = session.sources.project.as_ref();
     let mut env = session.env.clone();
     let developer = match env.get("DEVELOPER_DIR") {
         Some(path) => path.to_owned(),
@@ -147,10 +149,12 @@ async fn start(
     let runtime = tools::newest(&runtimes)
         .context("install an available iOS 26 or newer Simulator runtime in Xcode")?;
     log.line(format!("Runtime: {runtime}"));
+    // The sample and every project take turns on one iPhone.
+    let app = project.map_or("sample".into(), |project| project.file.to_string_lossy());
     let inputs = digest(
         sources,
         &APP_SOURCES,
-        &[&versions[..], &[&*sdk, runtime], &flags].concat(),
+        &[&versions[..], &[&*sdk, runtime, &app], &flags].concat(),
     )?;
 
     // Never interrupt a request for a phone. Its reply names what we own.
@@ -167,31 +171,49 @@ async fn start(
         .map(|saved| saved.take_manifest(&inputs))
         .transpose()?
         .flatten();
-    let mut command = env.command("xcrun");
-    command
-        .args(["simctl", "bootstatus", udid, "-b"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    cancel
-        .guard(boot(command, log))
-        .await
-        .context("booting the iPhone")?;
-    log.mark("boot_end");
-    log.note(format!("Booted iPhone {udid}"));
+    let boot = async {
+        let mut command = env.command("xcrun");
+        command.args(["simctl", "bootstatus", udid, "-b"]);
+        follow(command, log, 420)
+            .await
+            .context("booting the iPhone")?;
+        log.mark("boot_end");
+        log.note(format!("Booted iPhone {udid}"));
+        Ok(())
+    };
+    // Only Xcode knows whether your app has changed, so always ask it.
+    let build = async {
+        let Some((project, app)) =
+            project.and_then(|project| Some((project, project.ios.as_ref()?)))
+        else {
+            return Ok(None);
+        };
+        log.note(format!("Building {}", app.package.display()));
+        let dir = project.build_dir(session.sources).join("ios");
+        let (command, product) = xcode::build(env, sources, app, &dir, arch, &flags)?;
+        follow(command, log, 1800)
+            .await
+            .context("Xcode could not build the app")?;
+        Ok(Some(product))
+    };
+    let ((), built) = cancel
+        .guard(async { tokio::try_join!(boot, build) })
+        .await?;
+    let expected = built.as_deref().map(bundle).transpose()?;
 
     // Both paths come from simctl on this boot. Never act on a saved path.
     let installed = async |docs: &mut Option<PathBuf>| -> Result<Manifest> {
         let data = prepare(env, log, &["get_app_container", udid, BUNDLE, "data"]).await?;
-        let bundle = prepare(env, log, &["get_app_container", udid, BUNDLE, "app"]).await?;
+        let app = prepare(env, log, &["get_app_container", udid, BUNDLE, "app"]).await?;
         ensure!(
-            data.starts_with('/') && bundle.starts_with('/'),
+            data.starts_with('/') && app.starts_with('/'),
             "simctl named no app container"
         );
         let docs = docs.insert(Path::new(&data).join("Documents"));
         Ok(Manifest {
             inputs: inputs.clone(),
             container: Container::read(udid, docs)?,
-            app: digest(Path::new(&bundle), &["Pad", "Info.plist"], &[])?,
+            app: bundle(Path::new(&app))?,
         })
     };
     let mut manifest = None;
@@ -200,9 +222,10 @@ async fn start(
         match cancel.guard(installed(&mut owned.docs)).await {
             Err(error) if error.is::<Cancelled>() => return Err(error),
             current => {
-                manifest = current
-                    .ok()
-                    .filter(|current| Some(current) == previous.as_ref())
+                manifest = current.ok().filter(|current| {
+                    Some(current) == previous.as_ref()
+                        && expected.as_ref().is_none_or(|app| *app == current.app)
+                })
             }
         }
     }
@@ -211,10 +234,15 @@ async fn start(
         log.note("Reused the installed app");
     } else {
         owned.docs = None;
-        let app = &work.join("Stories.app");
-        cancel
-            .guard(build_app(env, sources, app, work, arch, &flags))
-            .await?;
+        let app = match built {
+            Some(app) => app,
+            None => {
+                let app = work.join("Stories.app");
+                let build = build_app(env, sources, &app, work, arch, &flags);
+                cancel.guard(build).await?;
+                app
+            }
+        };
         let path = app.to_str().context("unexpected temporary path")?;
         cancel
             .guard(prepare(env, log, &["install", udid, path]))
@@ -265,29 +293,57 @@ async fn start(
         .open(pipe)?;
     let (source, mut ended) = bridge::connect(pixels, controls, Some(Box::new(view)));
     owned.host = Some((group, Arc::clone(&source)));
-    session.publish(source, fs::read_to_string(docs.join("stories.json")));
+    session.publish(source, fs::read_to_string(docs.join("stories.json")))?;
     let reason = cancel.guard(async { Ok(ended.wait().await) }).await?;
     bail!("lost the iOS preview: {reason}")
 }
 
-async fn boot(mut command: tokio::process::Command, log: &Reporter) -> Result<()> {
+/// Run a command and pass on what it says while it works.
+async fn follow(mut command: tokio::process::Command, log: &Reporter, limit: u64) -> Result<()> {
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut group = Group::spawn(&mut command)?;
     let out = group.child.stdout.take().unwrap();
     let err = group.child.stderr.take().unwrap();
-    let limit = Duration::from_secs(420);
+    let limit = Duration::from_secs(limit);
     let work = async {
         tokio::join!(
             lines(out, |line| log.line(line)),
-            lines(err, |line| log.line(line)),
-            group.wait()
-        )
-        .2
+            lines(err, |line| log.line(line))
+        );
+        group.wait().await
     };
     let status = timeout(limit, work)
         .await
         .map_err(|_| Failure::Timeout(limit))??;
-    ensure!(status.success(), "simctl bootstatus failed ({status})");
+    ensure!(status.success(), "{status}");
     Ok(())
+}
+
+/// A hash over every file of an app, to compare an installed one with a build.
+fn bundle(app: &Path) -> Result<String> {
+    let mut files = vec![];
+    let mut dirs = vec![app.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        for entry in fs::read_dir(&dir).with_context(|| format!("reading {}", dir.display()))? {
+            let path = entry?.path();
+            if path.is_dir() {
+                dirs.push(path)
+            } else {
+                files.push(path)
+            }
+        }
+    }
+    files.sort();
+    let names: Vec<_> = files
+        .iter()
+        .filter_map(|path| path.strip_prefix(app).ok()?.to_str())
+        .collect();
+    ensure!(
+        names.len() == files.len(),
+        "unexpected file name in {}",
+        app.display()
+    );
+    digest(app, &names, &names)
 }
 
 /// Wait for a view that belongs to the process this launch started.
@@ -361,6 +417,7 @@ async fn build_app(
         "Foundation",
         "-framework",
         "QuartzCore",
+        "Story.swift",
         "Stories.swift",
         &object,
         "-o",

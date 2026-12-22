@@ -26,12 +26,7 @@ const PACKAGE: &str = "dev.whit.stories";
 pub async fn run(session: &Session<'_>, runtime: Android) -> Ending {
     let attempt = async {
         let work = tempfile::Builder::new().prefix("whit-android-").tempdir()?;
-        apk::prepare(
-            session.env,
-            session.cancel,
-            &session.sources.join("android"),
-        )
-        .await?;
+        apk::prepare(session.env, session.cancel, session.sources).await?;
         match runtime {
             Android::Apksim => apksim::run(session, work.path()).await,
             Android::Emulator => emulator::run(session, work.path()).await,

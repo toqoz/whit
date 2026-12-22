@@ -164,7 +164,7 @@ async fn start(
     let mut command = env.command("android");
     command
         .args(["--no-metrics", "apksim", "--"])
-        .arg(session.sources.join("android").join(super::apk::APK))
+        .arg(super::apk::path(session.sources))
         .arg("--instance")
         .arg(root.file_name().unwrap())
         .arg("--profile")
@@ -191,7 +191,7 @@ async fn start(
     ));
     let (source, mut ended) = cancel.guard(connect(open(&endpoint)?, token)).await?;
     owned.source = Some(Arc::clone(&source));
-    session.publish(source, fs::read_to_string(files.join("stories.json")));
+    session.publish(source, fs::read_to_string(files.join("stories.json")))?;
     let reason = cancel.guard(async { Ok(ended.wait().await) }).await?;
     bail!("lost the Android preview: {reason}")
 }

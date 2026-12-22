@@ -1,15 +1,20 @@
-//! Reuse the debug APK while its sources and build files match.
-use crate::process::{Cancel, Env, Group};
+//! Build the debug APK. Reuse the sample while its sources match.
+use crate::{
+    process::{Cancel, Env, Group},
+    project::{self, Sources},
+};
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    ffi::{OsStr, OsString},
     fs, io,
     io::Write,
     path::{Path, PathBuf},
     process::Stdio,
 };
+use tokio::process::Command;
 
-pub const APK: &str = "app/build/outputs/apk/debug/app-debug.apk";
+const APK: &str = "app/build/outputs/apk/debug/app-debug.apk";
 
 fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     if path.is_dir() {
@@ -26,8 +31,10 @@ fn collect(path: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
 fn inputs(dir: &Path) -> io::Result<String> {
     let mut files = vec![];
     for name in [
-        "app/build.gradle.kts",
+        "build.gradle.kts",
         "settings.gradle.kts",
+        "app/build.gradle.kts",
+        "sample",
         "gradle.properties",
         "gradlew",
         "app/src",
@@ -62,16 +69,37 @@ fn record(dir: &Path) -> PathBuf {
     dir.join(APK).with_extension("inputs")
 }
 
-pub fn current(dir: &Path) -> bool {
+/// Whether the APK of the sample is up to date. Only Gradle can tell for the
+/// APK of your app.
+pub fn current(sources: &Sources) -> bool {
+    let dir = &sources.dir.join("android");
     let expected = inputs(dir).and_then(|inputs| stamp(dir, &inputs));
-    expected.is_ok_and(|expected| {
-        fs::read_to_string(record(dir)).is_ok_and(|actual| actual == expected)
-    })
+    sources.project.is_none()
+        && expected.is_ok_and(|expected| {
+            fs::read_to_string(record(dir)).is_ok_and(|actual| actual == expected)
+        })
 }
 
-/// Build the APK unless it is current. Publish only what these inputs made.
-pub async fn prepare(env: &Env, cancel: &Cancel, dir: &Path) -> Result<()> {
-    if current(dir) {
+pub fn path(sources: &Sources) -> PathBuf {
+    match &sources.project {
+        None => sources.dir.join("android").join(APK),
+        Some(project) => project
+            .build_dir(sources)
+            .join("android/outputs/apk/debug/whit-stories-debug.apk"),
+    }
+}
+
+/// Build the APK unless it is current.
+pub async fn prepare(env: &Env, cancel: &Cancel, sources: &Sources) -> Result<()> {
+    let dir = &sources.dir.join("android");
+    let project = sources.project.as_ref();
+    if let Some((project, app)) =
+        project.and_then(|project| Some((project, project.android.as_ref()?)))
+    {
+        say!("[android] Building {}", app.project.display());
+        return gradle(cancel, join(env, dir, app, &project.build_dir(sources))).await;
+    }
+    if current(sources) {
         return Ok(());
     }
     let before = inputs(dir)?;
@@ -80,16 +108,8 @@ pub async fn prepare(env: &Env, cancel: &Cancel, dir: &Path) -> Result<()> {
     command
         .args([":app:assembleDebug", "--no-daemon"])
         .current_dir(dir);
-    // Gradle's progress is for the person waiting, not for our output.
-    command
-        .stdout(Stdio::from(io::stderr()))
-        .stderr(Stdio::inherit());
-    let mut gradle = Group::spawn(&mut command).context("starting Gradle")?;
-    let result = cancel.guard(async { Ok(gradle.wait().await?) }).await;
-    // Its workers can outlive the wrapper that we started.
-    gradle.stop().await;
-    let status = result?;
-    ensure!(status.success(), "Gradle failed ({status})");
+    gradle(cancel, command).await?;
+    // Publish only what these inputs made.
     ensure!(
         before == inputs(dir)?,
         "the Android sources changed during the build. Start again"
@@ -102,14 +122,56 @@ pub async fn prepare(env: &Env, cancel: &Cancel, dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Build the Stories app as one more module of your own build.
+fn join(env: &Env, dir: &Path, app: &project::Android, build: &Path) -> Command {
+    let wrapper = Some(app.project.join("gradlew")).filter(|path| path.is_file());
+    let mut command = env.command(wrapper.unwrap_or_else(|| dir.join("gradlew")));
+    let option = |name: &str, value: &OsStr| {
+        let mut option = OsString::from(format!("-Pwhit.{name}="));
+        option.push(value);
+        option
+    };
+    command
+        .arg("-p")
+        .arg(&app.project)
+        .arg("--init-script")
+        .arg(dir.join("project.gradle"))
+        .arg(option("app", dir.join("app").as_ref()))
+        .arg(option("build", build.join("android").as_ref()))
+        .arg(option("stories", app.stories.as_ref()))
+        .arg(option("modules", app.modules.join(",").as_ref()))
+        .args([":whit-stories:assembleDebug", "--no-daemon"])
+        .current_dir(&app.project);
+    command
+}
+
+async fn gradle(cancel: &Cancel, mut command: Command) -> Result<()> {
+    // Gradle's progress is for the person waiting, not for our output.
+    command
+        .stdout(Stdio::from(io::stderr()))
+        .stderr(Stdio::inherit());
+    let mut gradle = Group::spawn(&mut command).context("starting Gradle")?;
+    let result = cancel.guard(async { Ok(gradle.wait().await?) }).await;
+    // Its workers can outlive the wrapper that we started.
+    gradle.stop().await;
+    let status = result?;
+    ensure!(status.success(), "Gradle failed ({status})");
+    Ok(())
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
-    use crate::{process::cancellation, testing::Tools};
+    use crate::{process::cancellation, project::Project, testing::Tools};
+    use std::sync::Arc;
 
-    fn sources(dir: &Path) {
+    fn unpack(tools: &Tools) -> (Sources, PathBuf) {
+        let sources = tools.sources();
+        let dir = sources.dir.join("android");
         for name in [
             "gradlew",
+            "build.gradle.kts",
+            "sample/Stories.kt",
             "app/build.gradle.kts",
             "settings.gradle.kts",
             "gradle.properties",
@@ -120,15 +182,17 @@ pub mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, "v1").unwrap();
         }
+        (sources, dir)
     }
 
     /// Leave a directory that looks as if Gradle had just built it.
-    pub fn fake_build(dir: &Path) {
-        sources(dir);
+    pub fn fake_build(tools: &Tools) {
+        let (sources, dir) = unpack(tools);
+        let dir = &dir;
         fs::create_dir_all(dir.join(APK).parent().unwrap()).unwrap();
         fs::write(dir.join(APK), "apk").unwrap();
         fs::write(record(dir), stamp(dir, &inputs(dir).unwrap()).unwrap()).unwrap();
-        assert!(current(dir));
+        assert!(current(&sources));
     }
 
     const GRADLE: &str = r#"
@@ -141,17 +205,16 @@ echo apk > app/build/outputs/apk/debug/app-debug.apk"#;
     #[tokio::test]
     async fn reuses_only_matching_inputs_and_apk() {
         let tools = Tools::new();
-        let dir = tools.path("android");
-        sources(&dir);
-        tools.script("android/gradlew", GRADLE);
+        let (sources, dir) = unpack(&tools);
+        tools.script("sources/android/gradlew", GRADLE);
         tools.write("during", "");
         let (_canceller, cancel) = cancellation();
         let builds = || tools.read("builds").lines().count();
-        assert!(!current(&dir));
-        prepare(&tools.env, &cancel, &dir).await.unwrap();
+        assert!(!current(&sources));
+        prepare(&tools.env, &cancel, &sources).await.unwrap();
         // A new time alone changes nothing.
         fs::write(dir.join("app/src/main/Pad.kt"), "v1").unwrap();
-        prepare(&tools.env, &cancel, &dir).await.unwrap();
+        prepare(&tools.env, &cancel, &sources).await.unwrap();
         assert_eq!(builds(), 1);
         let source = dir.join("app/src/main/Pad.kt");
         let changes: [&dyn Fn(); 5] = [
@@ -163,9 +226,9 @@ echo apk > app/build/outputs/apk/debug/app-debug.apk"#;
         ];
         for (i, change) in changes.iter().enumerate() {
             change();
-            assert!(!current(&dir), "change {i}");
-            prepare(&tools.env, &cancel, &dir).await.unwrap();
-            assert!(current(&dir));
+            assert!(!current(&sources), "change {i}");
+            prepare(&tools.env, &cancel, &sources).await.unwrap();
+            assert!(current(&sources));
             assert_eq!(builds(), i + 2);
         }
     }
@@ -173,18 +236,64 @@ echo apk > app/build/outputs/apk/debug/app-debug.apk"#;
     #[tokio::test]
     async fn a_failed_build_or_an_edit_during_it_publishes_nothing() {
         let tools = Tools::new();
-        let dir = tools.path("android");
-        sources(&dir);
-        tools.script("android/gradlew", GRADLE);
+        let (sources, _) = unpack(&tools);
+        tools.script("sources/android/gradlew", GRADLE);
         let (_canceller, cancel) = cancellation();
         for (during, message) in [
             ("exit 1", "Gradle failed"),
             ("rm app/src/main/Pad.kt", "changed"),
         ] {
             tools.write("during", during);
-            let error = prepare(&tools.env, &cancel, &dir).await.unwrap_err();
+            let error = prepare(&tools.env, &cancel, &sources).await.unwrap_err();
             assert!(error.to_string().contains(message), "{error}");
-            assert!(!current(&dir));
+            assert!(!current(&sources));
         }
+    }
+
+    #[tokio::test]
+    async fn your_own_build_gets_the_app_as_one_more_module() {
+        let tools = Tools::new();
+        let (mut sources, dir) = unpack(&tools);
+        for name in ["app/settings.gradle.kts", "app/my stories/Stories.kt"] {
+            tools.write(name, "");
+        }
+        tools.write(
+            "app/stories.toml",
+            "[android]\nstories = \"my stories\"\nproject = \".\"\nmodules = [\":a\", \":b:c\"]\n",
+        );
+        sources.project = Project::find(&tools.path("app")).unwrap().map(Arc::new);
+        let (_canceller, cancel) = cancellation();
+        // Without a wrapper of its own, the build uses ours. It always runs,
+        // because only Gradle knows what your modules depend on.
+        for wrapper in ["sources/android/gradlew", "app/gradlew", "app/gradlew"] {
+            tools.script(
+                wrapper,
+                r#"echo "$0" > "$TEST/used"; printf '%s\n' "$@" > "$TEST/arguments""#,
+            );
+            prepare(&tools.env, &cancel, &sources).await.unwrap();
+            assert_eq!(
+                tools.read("used").trim(),
+                tools.path(wrapper).to_str().unwrap()
+            );
+            fs::remove_file(tools.path("used")).unwrap();
+        }
+        let arguments = tools.read("arguments");
+        let has = |line: String| assert!(arguments.lines().any(|other| other == line), "{line}");
+        has(format!(
+            "-Pwhit.stories={}",
+            tools.path("app/my stories").display()
+        ));
+        has(format!("-Pwhit.app={}", dir.join("app").display()));
+        has("-Pwhit.modules=:a,:b:c".into());
+        // The APK is where the build was told to put it, not in your project.
+        let build = arguments
+            .lines()
+            .find_map(|line| line.strip_prefix("-Pwhit.build="))
+            .unwrap();
+        assert!(path(&sources).starts_with(build) && Path::new(build).starts_with(&sources.dir));
+        assert!(!current(&sources));
+
+        tools.script("app/gradlew", "exit 1");
+        assert!(prepare(&tools.env, &cancel, &sources).await.is_err());
     }
 }

@@ -52,7 +52,7 @@ fn setup() -> Tools {
     tools.script("sdk/platform-tools/adb", ADB);
     tools.script("sdk/emulator/emulator", EMULATOR);
     tools.env.set("ANDROID_HOME", tools.path("sdk"));
-    crate::android::apk::tests::fake_build(&tools.path("sources/android"));
+    crate::android::apk::tests::fake_build(&tools);
     tools
 }
 
@@ -79,7 +79,7 @@ fn app(tools: &Tools, connections: &'static [bool]) -> std::thread::JoinHandle<V
 async fn launch(tools: &Tools) -> (Ending, bool) {
     tools.calls();
     let run = async |session: &Session<'_>| crate::android::run(session, Android::Emulator).await;
-    let sources = tools.path("sources");
+    let sources = tools.sources();
     until_live(
         Platform::Android,
         &tools.env,

@@ -1,6 +1,7 @@
 //! Fake tools for tests. Real processes, but no SDK, device or network.
 use crate::{
     process::{Env, cancellation},
+    project::Sources,
     report::{Platform, Reporter},
     session::{Ending, Session},
     viewer::Viewer,
@@ -8,7 +9,7 @@ use crate::{
 use std::{
     fs,
     io::Write,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::{Command, Stdio},
     time::Duration,
 };
@@ -32,6 +33,14 @@ impl Tools {
 
     pub fn path(&self, name: &str) -> PathBuf {
         self.dir.path().canonicalize().unwrap().join(name)
+    }
+
+    /// Unpacked sources, with no app of yours.
+    pub fn sources(&self) -> Sources {
+        Sources {
+            dir: self.path("sources"),
+            project: None,
+        }
     }
 
     pub fn write(&self, name: &str, text: impl AsRef<[u8]>) {
@@ -103,7 +112,7 @@ pub async fn until_live(
     platform: Platform,
     env: &Env,
     smoke: bool,
-    sources: &Path,
+    sources: &Sources,
     run: impl AsyncFnOnce(&Session<'_>) -> Ending,
     live: impl AsyncFnOnce(),
 ) -> (Ending, bool) {

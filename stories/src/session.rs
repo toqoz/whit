@@ -2,18 +2,18 @@
 use crate::{
     bridge::Source,
     process::{Cancel, Cancelled, Env},
+    project::Sources,
     report::Reporter,
     viewer::{Viewer, manifest},
 };
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use futures_util::FutureExt;
-use std::{panic::AssertUnwindSafe, path::Path, sync::Arc};
+use std::{panic::AssertUnwindSafe, sync::Arc};
 
 /// What one platform needs to start its preview.
 pub struct Session<'a> {
     pub env: &'a Env,
-    /// The directory that holds `ios` and `android`.
-    pub sources: &'a Path,
+    pub sources: &'a Sources,
     pub cancel: &'a Cancel,
     pub log: &'a Reporter,
     pub viewer: &'a Viewer,
@@ -22,17 +22,18 @@ pub struct Session<'a> {
 
 impl Session<'_> {
     /// Show the component. The page needs the list before it connects.
-    pub fn publish(&self, source: Arc<Source>, stories: std::io::Result<String>) {
-        let stories = stories
-            .map_err(|error| error.to_string())
-            .and_then(|text| manifest(&text));
-        let stories = stories.unwrap_or_else(|error| {
-            self.log.note(format!("Ignoring the story list: {error}"));
-            vec![]
-        });
+    pub fn publish(&self, source: Arc<Source>, stories: std::io::Result<String>) -> Result<()> {
+        let mut stories = manifest(&stories.context("the app listed no stories")?)?;
+        // Both apps start on the pad, where the host can recognize them. It is
+        // of no interest beside your own components.
+        if self.sources.project.is_some() {
+            stories.retain(|story| story.id != "position-pad");
+            ensure!(!stories.is_empty(), "the app registers no stories");
+        }
         self.log.mark("ready");
         self.viewer.live(self.log.platform, source, stories);
         self.log.note("Ready");
+        Ok(())
     }
 }
 

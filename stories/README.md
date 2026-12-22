@@ -6,8 +6,8 @@ Simulator and a real Compose runtime. Your clicks and drags go to them as
 touches.
 
 Stories is a development tool for Apple silicon Macs. The Compose side also
-runs on x86_64 Linux. It currently shows the components in this directory.
-Loading components from your own app is not supported yet.
+runs on x86_64 Linux. It shows the components of your own app, or a few
+samples to try it out.
 
 ## Start
 
@@ -34,28 +34,69 @@ leave them running.
 
 If one platform fails to start, the page says so and the other stays usable.
 
-## Add a story
+## Show your own components
 
-Register the component under the same ID in [Stories.swift](ios/Stories.swift)
-and [Stories.kt](android/app/src/main/java/dev/whit/stories/Stories.kt).
+Your components stay where they are, in a Swift package and in Gradle
+library modules. Add three files next to them. None of them ships with your
+app, and your app does not depend on Whit.
+
+`stories.toml` in the root of your app says where everything is. Leave out a
+platform that you do not have.
+
+```toml
+[ios]
+stories = "ios/Stories"
+package = "ios/DesignSystem"
+products = ["DesignSystem"]
+
+[android]
+stories = "android/stories"
+project = "android"
+modules = [":design-system"]
+```
+
+The Swift files in `ios/Stories` register the components.
 
 ```swift
-Story("button", "Button") { ButtonStory() }
+import DesignSystem
+import SwiftUI
+
+@MainActor let stories = [
+    Story("rating", "Rating") { RatingStory() },
+]
 ```
+
+So do the Kotlin files in `android/stories`. Wrap a component in your theme
+if it needs one.
 
 ```kotlin
-Story("button", "Button") { ButtonStory() }
+package stories
+
+import dev.whit.stories.Story
+
+val stories = listOf(
+    Story("rating", "Rating") { AppTheme { RatingStory() } },
+)
 ```
 
-An ID is lowercase words joined by hyphens. A story that only one platform
-registers works there, and the other side says it is missing. Run
-`cargo run -p whit-build -- stories` to use the sources in this checkout. The
-next launch rebuilds what changed. There is no live reload.
+Run `whit stories` anywhere in your app. The same ID puts two components side
+by side. If only one platform has it, the other side says so. An ID is
+lowercase words joined by hyphens. The [example](../examples/stories) has all
+of this.
 
 The row under the title switches stories in the running apps. **Reset**
 starts the current one again with fresh state. The address keeps your
-choice across a reload. Each story gets a 320 × 192 stage. Other sizes and
-editable properties are not supported yet.
+choice across a reload. Start again to see a change. There is no live reload.
+
+- **iOS** — Xcode builds your package with its resources, macros and
+  dependencies. A component must be `public`. Dynamic libraries are not
+  supported yet.
+- **Android** — Your own Gradle build gets one more module for the time of the
+  build. The components use your plugins and your Compose version, which must
+  be 1.7 or newer. The root build script must know the Android application
+  plugin. Product flavors are not supported yet.
+- Each story gets a 320 × 192 stage. Other sizes and editable properties are
+  not supported yet.
 
 ## Setup
 
@@ -64,8 +105,8 @@ nothing and starts no device.
 
 - **iOS** — Xcode with an iOS 26 or 27 simulator runtime for iPhone 17.
   Select Xcode with `DEVELOPER_DIR` if needed.
-- **Android** — JDK 17–25, an Android SDK with `platforms;android-36` and
-  `build-tools;35.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
+- **Android** — JDK 17–25, an Android SDK, for the samples with
+  `platforms;android-36` and `build-tools;35.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
   as `android` on PATH. Set `ANDROID_HOME` unless the SDK is in Android
   Studio's default location on macOS.
 
@@ -94,7 +135,8 @@ update can break this until Stories catches up.
   `WHIT_STORIES_IOS_CACHE` to an absolute directory to use another one.
 - **Sources and builds** — The CLI unpacks the viewer in
   `~/Library/Caches/whit/stories` (`~/.cache/whit/stories` on Linux) and
-  keeps build products there. You can delete it at any time.
+  keeps build products there. You can delete it at any time. Your Gradle
+  modules build in their own directories, as they do for your app.
 
 If a forced exit leaves the saved iPhone running, shut it down in Xcode or
 with `xcrun simctl shutdown` before the next start.
@@ -109,12 +151,15 @@ processes, so use Stories on a machine you trust.
 whit stories doctor --smoke
 ```
 
-This starts both apps, drives Chrome and compares the pixels it receives.
-It selects every story, uses it, resets it and checks that the other side
-did not change. It also overlaps two touches and verifies that the devices
-are gone at the end. It needs Node.js 22+, npm and Chrome, and uses a
-temporary iPhone. Set `WHIT_STORIES_SCREENS` to a directory to keep
-screenshots.
+This starts both apps, opens the page in Chrome and shows every story of your
+app. It fails if a component does not build or draws nothing, and verifies
+that the devices are gone at the end. Set `WHIT_STORIES_SCREENS` to a
+directory to keep a picture of each story. The check needs Node.js 22+, npm
+and Chrome, and uses a temporary iPhone.
+
+Outside your app the same command checks Stories itself with the samples. It
+uses and resets each one, compares the pixels, overlaps two touches and
+checks that one side never changes the other.
 
 If an iOS check fails, look at the UIKit events it prints. They show each
 contact (`B`, `M`, `E`), a requested redraw (`R`) and each draw (`D`) of the
