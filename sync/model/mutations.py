@@ -165,6 +165,15 @@ SUITES[("whit-query", "forward::model::filters_discards_and_faults")].append(
     ("DiscardFence", "let sample = job.generation >= e.barrier\n", "let sample = true\n",
      "query/rust/whit-query/src/lib.rs"))
 
+# Shared read slots: a waiter that runs or loses priority wakes the others.
+SUITES[("whit-query", "scheduler::model::admission")] = [
+    (*f, "query/rust/whit-query/src/scheduler.rs") for f in [
+        ("NoMissedWake", "admitted || before < index", "before < index"),
+        ("NoMissedWake", "admitted || before < index", "admitted"),
+        ("Counts", "self.running < limit &&", "self.running <= limit &&"),
+    ]
+]
+
 
 def check(root, suite, expected=None):
     package, test = suite if isinstance(suite, tuple) else ("whit-sync", suite)

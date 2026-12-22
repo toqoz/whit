@@ -206,6 +206,12 @@ wider configuration takes about a minute and a half in release:
 cargo test --release -p whit-query --lib model -- --ignored --nocapture
 ```
 
+The [scheduler model](query/rust/whit-query/src/scheduler/model.rs) runs the
+real admission policy for the shared read slots with up to six threads. A
+notified thread takes the lock back later, in any order, and may find any
+demand or none. It checks that no thread stays asleep while it may run, the
+counters match the threads, and only missing values use the reserved slot.
+
 The [Pager model](query/rust/whit-query/src/paging/model.rs) drives the
 real Pager the same way over a source of up to seven rows with gaps,
 three-row windows and no margin. Up to two observers scroll one or two rows,
