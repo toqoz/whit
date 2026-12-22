@@ -920,13 +920,6 @@ impl Runner {
         self.retries.0.lock().unwrap().clear();
     }
 
-    /// A committed edit during pull needs another push, even without a UI wake.
-    pub fn notify(&self) {
-        let _ =
-            self.state
-                .compare_exchange(RUNNING, REQUESTED, Ordering::AcqRel, Ordering::Acquire);
-    }
-
     /// A concurrent start only requests another pass. The runner's clock
     /// decides which failed deliveries are due.
     pub fn start(&self) -> Run<'_> {

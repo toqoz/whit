@@ -260,7 +260,7 @@ fn traces_cross_transport_without_exposing_payloads_or_leaking_context() {
                     .is_none()
             );
             if wake {
-                runner.notify();
+                drop(runner.start());
             }
             assert!(limited.next_push().is_none());
             assert_eq!(limited.batch.exhausted(), wake);

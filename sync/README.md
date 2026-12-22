@@ -114,7 +114,7 @@ idempotent operation or a stable server-side deduplication key.
 ## Driving a session
 
 Call `start` on startup and when work is available. Concurrent starts
-request another pass. `notify` only signals an active run. Idle work,
+request another pass. Idle work,
 retries and further runs after budget exhaustion or interruption are
 scheduled by the host, usually through `Driver` (below).
 
