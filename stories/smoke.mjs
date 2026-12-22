@@ -262,7 +262,7 @@ try {
     console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
       cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
     // Keep screenshot encoding off the measured path to the first press.
-    if (!process.env.WHIT_STORIES_TRIAL)
+    if (!process.env.WHIT_STORIES_BENCHMARK)
       await capture('startup.png');
   });
   for (const name of platforms) {
@@ -295,7 +295,7 @@ try {
   }
   if (mode === 'both') await twoFingers();
   for (const name of live) await reset(name);
-  if (!process.env.WHIT_STORIES_TRIAL) await stories();
+  if (!process.env.WHIT_STORIES_BENCHMARK) await stories();
   await page.setViewportSize({width:390,height:844});
   const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
   assert.ok(a.y+a.height <= b.y, 'Expected stacked previews');

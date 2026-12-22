@@ -4,7 +4,6 @@ mod cargo;
 mod doctor;
 mod output;
 mod platform;
-mod stories;
 mod symbolize;
 mod xcode;
 
@@ -13,6 +12,7 @@ use camino::Utf8PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use output::Output;
 use serde::Deserialize;
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "whit", version, about = "Build Rust libraries for native apps")]
@@ -30,12 +30,7 @@ enum Command {
     /// Resolve Whit backtraces from stdin against matching local symbols.
     Symbolize(symbolize::Options),
     /// Show iOS and Android components side by side in a local browser page.
-    #[command(disable_help_flag = true)]
-    Stories {
-        /// Options for the viewer. List them with 'whit stories --help'.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<std::ffi::OsString>,
-    },
+    Stories(whit_stories::Options),
     /// Generate Whit Query models independently of the native build.
     #[command(subcommand)]
     Query(Query),
@@ -181,12 +176,12 @@ fn build(mut args: Build) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     match Cli::parse().command {
-        Command::Build(args) => build(args),
-        Command::Doctor(args) => doctor::check(args),
-        Command::Symbolize(args) => symbolize::run(args),
-        Command::Stories { args } => stories::run(args),
+        Command::Build(args) => build(args)?,
+        Command::Doctor(args) => doctor::check(args)?,
+        Command::Symbolize(args) => symbolize::run(args)?,
+        Command::Stories(options) => return whit_stories::run(&options),
         Command::Query(Query::Generate {
             library,
             out_dir,
@@ -198,7 +193,8 @@ fn main() -> Result<()> {
             let roots = cargo::workspace_roots();
             let config = |name: &str| roots.get(name).map(|root| root.join("uniffi.toml"));
             whit_query_bindgen::generate(&library, output.dir(), component.as_deref(), &config)?;
-            output.publish()
+            output.publish()?;
         }
     }
+    Ok(ExitCode::SUCCESS)
 }

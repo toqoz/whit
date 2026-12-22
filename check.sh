@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 python3 -B tools/test_migrations.py
 python3 tools/migrations.py sqlite/examples/upgrade/migrations
 cargo run --locked -p whit-sqlite --example upgrade
-for manifest in Cargo.toml examples/catalog/Cargo.toml examples/otlp/Cargo.toml stories/bridge/Cargo.toml; do
+for manifest in Cargo.toml examples/catalog/Cargo.toml examples/otlp/Cargo.toml; do
     cargo fmt --manifest-path "$manifest" --all -- --check
     cargo clippy --manifest-path "$manifest" --locked --workspace --all-targets --all-features -- -D warnings
     cargo test --manifest-path "$manifest" --locked --workspace

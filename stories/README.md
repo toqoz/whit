@@ -49,8 +49,8 @@ Story("button", "Button") { ButtonStory() }
 
 An ID is lowercase words joined by hyphens. A story that only one platform
 registers works there, and the other side says it is missing. Run
-`python3 stories/stories.py` to use the sources in this checkout. The next
-launch rebuilds what changed. There is no live reload.
+`cargo run -p whit-build -- stories` to use the sources in this checkout. The
+next launch rebuilds what changed. There is no live reload.
 
 The row under the title switches stories in the running apps. **Reset**
 starts the current one again with fresh state. The address keeps your
@@ -62,7 +62,6 @@ editable properties are not supported yet.
 `whit stories doctor` checks all of this and suggests fixes. It installs
 nothing and starts no device.
 
-- **Both** — Python 3.9+ and stable Rust.
 - **iOS** — Xcode with an iOS 26 or 27 simulator runtime for iPhone 17.
   Select Xcode with `DEVELOPER_DIR` if needed.
 - **Android** — JDK 17–25, an Android SDK with `platforms;android-36` and
@@ -126,42 +125,40 @@ or a release.
 ## Startup time
 
 Seconds to the first press visible in Chrome, on one Apple silicon Mac with
-Xcode 27.3 and iOS 27.2, averaged over two trials.
+Xcode 27.3 and iOS 27.2, averaged over two trials in December 2026.
 
 | iPhone | Seconds |
 | --- | ---: |
 | Restarted, app reused (the normal launch) | 7.96 |
 | Restarted, app installed again | 24.93 |
-| Already running, app relaunched | 1.88 |
 
 After a restart, iOS lists every installed app again before it accepts an
 install. That took 16 to 18 seconds here, so Stories reuses the app whenever
 it can. Booting and launching account for about 6.5 seconds of the normal
 launch. Stories does not keep the phone running between sessions.
 
-Compare the options on your own machine, one platform at a time.
+Measure several launches on your own machine, one platform at a time.
 
 ```sh
 whit stories doctor --smoke --benchmark --only ios
 whit stories doctor --smoke --benchmark --only android
 ```
 
-Each `[startup]` line gives seconds from the start of the native launcher.
-`warm` installs again, `prepared` and `direct` reuse the app after a
-restart, and `hot` keeps the phone running. The benchmark deletes its own
-devices.
+Each `[startup]` line gives seconds from the start of a launch, without the
+Android build. On iOS, `install` creates an iPhone and installs the app, and
+each `reuse` is a normal launch with both. The benchmark deletes its iPhone.
 
 ## How it works
 
-The [launcher](stories.py) builds what changed, starts both apps and serves
-the [page](web/app.js). A small [bridge](bridge/main.rs) per platform passes
-the newest complete frame to the page and touches back. A slow page skips
-frames instead of falling behind.
+`whit` contains this directory. It builds what changed, starts both apps and
+serves the [page](web/app.js) from one process. A [bridge](src/bridge.rs) per
+platform passes the newest complete frame to the page and touches back. A
+slow page skips frames instead of falling behind.
 
-- **iOS** — A [Mac host](ios/Host.m) reads the stage from the Simulator's
+- **[iOS](src/ios/mod.rs)** — A [Mac host](ios/Host.m) reads the stage from the Simulator's
   display and sends touches through its input service. Commands reach the
   [app](ios/LivePad.h) through a pipe in its container.
-- **Android** — The [app](android/app/src/main/java/dev/whit/stories/StoryActivity.kt)
+- **[Android](src/android/mod.rs)** — The [app](android/app/src/main/java/dev/whit/stories/StoryActivity.kt)
   captures its own stage and dispatches touches in its own window.
 
 Popups, the keyboard, several fingers on one component and rotation are
