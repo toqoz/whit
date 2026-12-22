@@ -84,7 +84,8 @@ pub enum Next {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The host stopped the job, for example when the OS suspended the app.
-    /// The job is requested again without backoff.
+    /// The job is requested again without a backoff of its own. An outage
+    /// backoff still in force keeps holding it back.
     Interrupted,
     /// This job failed as a whole and may succeed later, such as a pull
     /// that timed out. The job retries after a backoff. New work still
@@ -435,7 +436,8 @@ impl Driver {
         // still holds. Alarms this job took are not in it.
         self.deliveries = Alarm(report.next_retry);
         let failure = report.failure.map(StepFailure::failure);
-        if failure != Some(Failure::Outage) {
+        // An interrupted job may have had no reply, so it does not end an outage.
+        if !matches!(failure, Some(Failure::Outage | Failure::Interrupted)) {
             self.outage.reset();
         }
         let again = failure.is_some_and(|f| self.failed(f, running, now));
