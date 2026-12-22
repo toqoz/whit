@@ -113,8 +113,8 @@ pub fn verdict(platform: Platform, ok: bool, label: &str) -> bool {
 /// A finished session alone does not establish that its device is gone.
 pub fn cleaned(platform: Platform, cleanup: Option<Cleanup>) -> bool {
     let label = match cleanup {
-        Some(cleanup) if cleanup.retained => "Fixture cleanup",
-        _ => "Temporary device cleanup",
+        Some(cleanup) if cleanup.retained => "iPhone shut down",
+        _ => "Temporary device removed",
     };
     verdict(platform, cleanup.is_some_and(|cleanup| cleanup.ok), label)
 }

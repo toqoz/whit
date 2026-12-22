@@ -208,7 +208,7 @@ async fn start(
     }
     if manifest.is_some() {
         log.mark("reused");
-        log.note("Fixture reused");
+        log.note("Reused the installed app");
     } else {
         owned.docs = None;
         let app = &work.join("Stories.app");
@@ -221,7 +221,7 @@ async fn start(
             .await?;
         manifest = Some(cancel.guard(installed(&mut owned.docs)).await?);
         log.mark("installed");
-        log.note("Fixture installed");
+        log.note("Installed the app");
     }
     let manifest = owned.manifest.insert(manifest.unwrap());
     clear_session(manifest.container.docs())?;

@@ -129,7 +129,7 @@ jobs:
           caffeinate -du whit stories doctor --smoke
           WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
             caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
-          grep -Fx '[ios] Fixture reused' reuse.log
+          grep -Fx '[ios] Reused the installed app' reuse.log
       - name: Check process and iPhone cleanup on macOS
         if: always() && matrix.mode == 'both'
         run: cargo test --locked -p whit-stories
