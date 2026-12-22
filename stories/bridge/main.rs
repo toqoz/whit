@@ -249,20 +249,19 @@ impl Session {
                 let Some(key) = headers.get("sec-websocket-key") else {
                     return empty(400);
                 };
-                if !headers
-                    .get("upgrade")
-                    .is_some_and(|v| v.as_bytes().eq_ignore_ascii_case(b"websocket"))
-                    || !headers
-                        .get("sec-websocket-version")
-                        .is_some_and(|v| v == "13")
-                    || !headers
-                        .get("connection")
-                        .and_then(|v| v.to_str().ok())
-                        .is_some_and(|s| {
-                            s.split(',')
-                                .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
-                        })
-                {
+                let is = |name: &str, expected: &[u8]| {
+                    headers
+                        .get(name)
+                        .is_some_and(|value| value.as_bytes().eq_ignore_ascii_case(expected))
+                };
+                let upgrade = headers
+                    .get("connection")
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|s| {
+                        s.split(',')
+                            .any(|v| v.trim().eq_ignore_ascii_case("upgrade"))
+                    });
+                if !(upgrade && is("upgrade", b"websocket") && is("sec-websocket-version", b"13")) {
                     return empty(400);
                 }
                 let accept = derive_accept_key(key.as_bytes());
@@ -326,10 +325,10 @@ async fn run() -> io::Result<()> {
     // The viewer has one dedicated loopback origin for both streams. Only
     // the launcher can configure it, never a browser request.
     let origin = env::var("WHIT_VIEWER_ORIGIN").expect("WHIT_VIEWER_ORIGIN");
-    if !origin
+    if origin
         .strip_prefix("http://127.0.0.1:")
         .and_then(|port| port.parse::<u16>().ok())
-        .is_some_and(|port| port != 0)
+        .is_none_or(|port| port == 0)
     {
         return Err(io::Error::other("expected a loopback viewer origin"));
     }
