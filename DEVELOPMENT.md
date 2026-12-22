@@ -104,8 +104,10 @@ The [worker's thread interleavings](sync/src/worker/shuttle_tests.rs) run
 under [Shuttle](https://github.com/awslabs/shuttle) when built with
 `--cfg shuttle`, which swaps the worker's mutex, condition variable, channels
 and thread for Shuttle's. A completed refresh includes every write committed
-before it, a refresh racing `stop` returns, and a waiter released by a
-terminal failure already sees it.
+before it, a stop during a job waits for the running step and starts no
+further step, and a waiter released by a terminal failure already sees it.
+The stop test also requires that some schedule lands a stop between two
+steps of one job.
 
 ```sh
 RUSTFLAGS="--cfg shuttle" cargo test -p whit-sync --lib worker::shuttle_tests
@@ -132,12 +134,13 @@ not observe the return value of a poll that starts no work.
 
 The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
 second command on Linux with stable Rust for PRs touching the Driver, its
-models, the Runner, Whit Machine or that workflow. The
+models, the Runner, the Query Store, Whit Machine or that workflow. The
 [Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
 interleavings for PRs touching the worker. TLC remains a local check.
 
 The script uses a temporary copy of the Git-tracked working files.
-It checks the baseline, then changes one part of the Driver at a time.
+It checks each baseline, then changes one part of the Driver, the Runner or
+the Store at a time.
 Each change must fail the model test for the expected reason. Update the
 source fragments if the corresponding implementation moves. Neither check
 requires modifying the working tree.
@@ -156,3 +159,32 @@ the value. An interruption must leave a new read eligible without exposing
 the error. The test checks admission and the snapshots of all live observers.
 It assumes no eventual worker response and makes no claim about key switches
 or invalidation.
+
+## Check the Query Store
+
+```sh
+cargo test --locked -p whit-query --lib model -- --nocapture
+```
+
+The [Store model](query/rust/whit-query/src/model.rs) drives the real Store
+with two keys, two observers and an idle cache of one key. One observer keeps
+previous data and debounces key switches by a tick. Writes, discards, key
+switches, prefetch hints, pauses, failed and panicked reads, ticks and up to
+two concurrent reads interleave within budgets. Each branch works on a deep
+copy of the Store, and the graph key reads its private state. A read samples
+the source when it starts. Every value names its key, the discard epoch and
+the source version it saw.
+
+It checks that no value read before a discard is shown after it, a kept
+previous value is marked and opted into, an idle observer shows the current
+source or a failure no write has overtaken, an error from a cancelled read
+stays hidden, every visible change is notified, a key has one read at a time,
+the idle cache stays bounded, only a switch to a key without data, error or
+read waits for the debounce, a write ends that wait, and admission agrees
+with the deadline and pause. Every observer eventually settles while reads
+start and finish and time advances. The three small budgets run in CI. A
+wider configuration takes about a minute and a half in release:
+
+```sh
+cargo test --release -p whit-query --lib model -- --ignored --nocapture
+```

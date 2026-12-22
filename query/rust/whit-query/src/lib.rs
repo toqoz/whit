@@ -11,6 +11,9 @@ pub mod paging;
 pub mod scheduler;
 pub mod window;
 
+#[cfg(test)]
+mod model;
+
 /// Stable `(target, name)` pairs for selecting recovery events with Whit Tracing.
 #[cfg(feature = "tracing")]
 pub mod events {

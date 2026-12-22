@@ -2,7 +2,10 @@
 //! Run with `RUSTFLAGS="--cfg shuttle" cargo test -p whit-sync --lib worker`.
 //! The clock never moves, so every wait is for an event.
 use super::*;
-use std::time::Instant;
+use std::{
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
+    time::Instant,
+};
 
 const ITERATIONS: usize = 3000;
 const DEPTH: usize = 3;
@@ -14,6 +17,29 @@ struct Log {
     pending: u32,
     after_stop: bool,
     stopped: bool,
+    /// Observes the lifecycle from inside each step.
+    shared: Option<Arc<Shared>>,
+    /// Steps of the current job that began before the worker was stopped.
+    steps: u32,
+    /// Steps that began after the worker was stopped.
+    late: u32,
+    /// A job with a step before the stop finished after it.
+    stopped_during_job: bool,
+}
+
+impl Log {
+    fn step(&mut self) {
+        self.after_stop |= self.stopped;
+        let terminal = self
+            .shared
+            .as_ref()
+            .is_some_and(|s| s.lock().lifecycle.terminal().is_some());
+        if terminal {
+            self.late += 1;
+        } else {
+            self.steps += 1;
+        }
+    }
 }
 
 struct Recorder {
@@ -25,6 +51,7 @@ impl Handler for Recorder {
     fn started(&mut self, kind: JobKind) {
         let mut log = self.log.lock().unwrap();
         log.after_stop |= log.stopped;
+        log.steps = 0;
         if kind == JobKind::Sync {
             log.syncs += 1;
         }
@@ -32,18 +59,25 @@ impl Handler for Recorder {
 
     fn push(&mut self, batch: &mut Batch) -> Result<(), Failure> {
         let mut log = self.log.lock().unwrap();
-        log.after_stop |= log.stopped;
+        log.step();
         batch.sent += std::mem::take(&mut log.pending);
         Ok(())
     }
 
     fn pull(&mut self, _: &Batch) -> Result<PullOutcome, Failure> {
         let mut log = self.log.lock().unwrap();
-        log.after_stop |= log.stopped;
+        log.step();
         Ok(PullOutcome::Committed)
     }
 
     fn finished(&mut self, report: Report, _: &Batch) {
+        let mut log = self.log.lock().unwrap();
+        let terminal = log
+            .shared
+            .as_ref()
+            .is_some_and(|s| s.lock().lifecycle.terminal().is_some());
+        log.stopped_during_job |= terminal && log.steps > 0;
+        drop(log);
         if self.fail_publication && report.pulled {
             panic!("publication failed");
         }
@@ -95,42 +129,40 @@ fn a_completed_refresh_includes_earlier_writes() {
     });
 }
 
-/// A refresh racing a stop returns, and no step starts after stop returns.
+/// A stop that arrives during a job waits for the running step, and no
+/// further step starts, even within the same job. A refresh that needs a
+/// push and a pull gives the stop a step boundary to fall on.
 #[test]
-fn a_refresh_racing_stop_returns_and_nothing_runs_afterwards() {
+fn a_stop_during_a_job_runs_no_further_step() {
+    static DURING_JOB: AtomicUsize = AtomicUsize::new(0);
     check(|| {
         let (worker, log) = spawn(false);
-        let other = worker.clone();
-        let waiter = thread::spawn(move || other.refresh_and_wait());
-        let stopper = {
-            let (worker, log) = (worker.clone(), log.clone());
+        let worker = Arc::into_inner(worker).unwrap();
+        log.lock().unwrap().shared = Some(worker.shared.clone());
+        let handle = worker.handle();
+        let requester = {
+            let (handle, log) = (handle.clone(), log.clone());
             thread::spawn(move || {
-                let mut worker = worker;
-                // Stop once the last other handle is gone.
-                loop {
-                    match Arc::try_unwrap(worker) {
-                        Ok(worker) => {
-                            worker.stop();
-                            log.lock().unwrap().stopped = true;
-                            return;
-                        }
-                        Err(shared) => {
-                            worker = shared;
-                            thread::yield_now();
-                        }
-                    }
-                }
+                log.lock().unwrap().pending += 1;
+                handle.refresh();
             })
         };
-        drop(worker);
-        let outcome = waiter.join().unwrap();
-        stopper.join().unwrap();
-        assert!(
-            matches!(outcome, RefreshOutcome::Completed | RefreshOutcome::Stopped),
-            "{outcome:?}"
-        );
-        assert!(!log.lock().unwrap().after_stop);
+        worker.stop();
+        log.lock().unwrap().stopped = true;
+        requester.join().unwrap();
+        // A handle outliving the worker only records requests.
+        handle.refresh();
+        handle.wake();
+        let mut log = log.lock().unwrap();
+        // The stop can land between a step's lifecycle check and its start.
+        assert!(log.late <= 1, "{} steps began after stop", log.late);
+        assert!(!log.after_stop);
+        if log.stopped_during_job {
+            DURING_JOB.fetch_add(1, Relaxed);
+        }
+        log.shared = None;
     });
+    assert!(DURING_JOB.load(Relaxed) > 0, "no stop arrived during a job");
 }
 
 /// A waiter released by a terminal failure already sees the failure.

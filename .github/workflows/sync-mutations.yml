@@ -7,6 +7,7 @@ on:
       - 'sync/src/lib.rs'
       - 'sync/src/driver/**'
       - 'sync/model/**'
+      - 'query/rust/whit-query/src/**'
       - 'machine/**'
       - '.github/workflows/sync-mutations.yml'
 
@@ -22,7 +23,7 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal
-      - name: Check the Driver baseline and detect each injected fault
+      - name: Check the model baselines and detect each injected fault
         env:
           RUSTUP_TOOLCHAIN: stable
         run: python3 sync/model/mutations.py
