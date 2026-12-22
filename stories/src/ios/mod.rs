@@ -112,12 +112,14 @@ async fn start(
     env.set("DEVELOPER_DIR", &developer);
     let env = &env;
     // None of these slow reads needs another's result.
-    let (runtimes, xcode, macos) = cancel
+    let show_sdk = ["--sdk", "iphonesimulator", "--show-sdk-version"];
+    let (runtimes, xcode, macos, sdk) = cancel
         .guard(async {
             tokio::try_join!(
                 async { Ok(tools::runtimes(env).await) },
                 text(env, "xcodebuild", &["-version"]),
                 text(env, "sw_vers", &[]),
+                text(env, "xcrun", &show_sdk),
             )
         })
         .await?;
@@ -145,13 +147,6 @@ async fn start(
     let runtime = tools::newest(&runtimes)
         .context("install an available iOS 26 or newer Simulator runtime in Xcode")?;
     log.line(format!("Runtime: {runtime}"));
-    let sdk = cancel
-        .guard(text(
-            env,
-            "xcrun",
-            &["--sdk", "iphonesimulator", "--show-sdk-version"],
-        ))
-        .await?;
     let inputs = digest(
         sources,
         &APP_SOURCES,
