@@ -1,4 +1,4 @@
-"""Run the Driver model against deliberate source changes in a temporary checkout."""
+"""Run the exhaustive models against deliberate source changes in a temporary checkout."""
 
 import os
 from pathlib import Path
@@ -65,10 +65,54 @@ SUITES = {
     ],
 }
 
+# The Query Store under writes, key switches, discards, prefetch and pauses.
+STORE = "query/rust/whit-query/src/lib.rs"
+PENDING = "            e.stale && e.running.is_none()\n"
+DEBOUNCE = "let due = if cached || entry.running.is_some() || entry.error.is_some() {"
+QUERY = {
+    "model::prefetch_and_discard": [
+        ("DiscardFence", "let sample = job.generation >= e.barrier\n            &&", "let sample ="),
+        ("DiscardFence", "        for w in self.watches.values_mut() {\n            w.previous = None;\n        }\n",
+         ""),
+        ("IdleIsCurrent", "            e.stale = true;\n            for w in", "            for w in"),
+        ("Notified", "        for w in self.watches.values_mut().filter(|w| w.key == key) {\n"
+         "            w.dirty = true;\n        }\n        Some(Job {", "        Some(Job {"),
+        ("CacheBound", "        if idle.len() > self.idle_limit {", "        if false {"),
+        ("SwitchDebounce", DEBOUNCE, "let due = if true {"),
+        ("RefreshImmediate", "                w.due = now;\n", ""),
+        ("CurrentCompletion", "            e.generation += 1;\n",
+         "            if e.running.is_none() { e.generation += 1; }\n"),
+        ("OneReadPerKey", PENDING, "            e.stale\n"),
+    ],
+    "model::pause_and_failures": [
+        ("DiscardFence", "            e.error = None;\n            e.panicked = false;\n        }",
+         "            e.panicked = false;\n        }"),
+        ("DiscardFence", "            e.error = None;\n            e.panicked = false;\n        }",
+         "            e.error = None;\n        }"),
+        ("CurrentCompletion", "let current = e.generation == job.generation && !cancelled_error;",
+         "let current = e.generation == job.generation;"),
+        ("PausedIsQuiet", "    pub fn next_deadline(&self) -> Option<Instant> {\n        if self.paused {",
+         "    pub fn next_deadline(&self) -> Option<Instant> {\n        if false {"),
+        ("ObserverSettles", PENDING, "            e.stale && e.running.is_none() && e.error.is_none()\n"),
+        ("IdleIsCurrent", "        if current || sample {\n            e.stale = !current;",
+         "        if current || sample || result.as_ref().is_some_and(Result::is_err) {\n"
+         "            e.stale = false;"),
+    ],
+    "model::switch_after_failure": [
+        ("PreviousOptIn", "let previous = if options.keep_previous {", "let previous = if true {"),
+        ("SwitchDebounce", DEBOUNCE, "let due = if cached || entry.running.is_some() {"),
+        ("IdleIsCurrent", "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n        true",
+         "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n"
+         "        if let Some(e) = self.entries.get_mut(&old.key) { e.stale = false; }\n        true"),
+    ],
+}
+SUITES.update({("whit-query", test): [(*f, STORE) for f in faults] for test, faults in QUERY.items()})
 
-def check(root, test, expected=None):
+
+def check(root, suite, expected=None):
+    package, test = suite if isinstance(suite, tuple) else ("whit-sync", suite)
     result = subprocess.run(
-        ["cargo", "test", "--locked", "-p", "whit-sync", "--lib", test, "--", "--exact"],
+        ["cargo", "test", "--locked", "-p", package, "--lib", test, "--", "--exact"],
         cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         env={**os.environ, "CARGO_TARGET_DIR": str(root / "target"), "CARGO_TERM_COLOR": "never"},
     )
@@ -95,9 +139,9 @@ def main():
             rel = Path(os.fsdecode(name))
             (work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / rel, work / rel, follow_symlinks=False)
-        for test in SUITES:
-            check(work, test)
-        for test, faults in SUITES.items():
+        for suite in SUITES:
+            check(work, suite)
+        for suite, faults in SUITES.items():
             for prop, old, new, *file in faults:
                 source = work / (file[0] if file else "sync/src/driver.rs")
                 original = source.read_text()
@@ -106,7 +150,7 @@ def main():
                 print(f"{prop}: {old!r} -> {new!r}", flush=True)
                 source.write_text(original.replace(old, new))
                 try:
-                    check(work, test, prop)
+                    check(work, suite, prop)
                 finally:
                     source.write_text(original)
 
