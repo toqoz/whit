@@ -78,7 +78,8 @@ fn app(tools: &Tools, connections: &'static [bool]) -> std::thread::JoinHandle<V
 
 async fn launch(tools: &Tools) -> (Ending, bool) {
     tools.calls();
-    let run = async |session: &Session<'_>| crate::android::run(session, Android::Emulator).await;
+    let run =
+        async |session: &Session<'_>| crate::android::run(session, Android::Emulator, false).await;
     let sources = tools.sources();
     until_live(
         Platform::Android,

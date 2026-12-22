@@ -17,9 +17,13 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.PixelCopy
+import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -212,6 +216,8 @@ class StoryActivity : ComponentActivity() {
             }
         }
         File(filesDir, "stories.json").writeText(manifest())
+        val warmup = ComposeView(this).apply { setContent { Box(Modifier.fillMaxSize().clickable {}) } }
+        surround.addView(warmup, FrameLayout.LayoutParams(1, 1))
         surround.addView(pad, FrameLayout.LayoutParams(W, H, Gravity.CENTER))
         setContentView(surround)
         pad.viewTreeObserver.addOnPreDrawListener(draw)
@@ -222,12 +228,31 @@ class StoryActivity : ComponentActivity() {
                 if (!pad.hasWindowFocus() || pad.width != W || pad.height != H) return true
                 pad.viewTreeObserver.removeOnPreDrawListener(this)
                 pad.viewTreeObserver.registerFrameCommitCallback {
-                    main.postDelayed({ if (!closed) publishBounds(session.endpoint) }, 500)
+                    main.postDelayed({
+                        if (!closed) {
+                            touch(warmup)
+                            surround.removeView(warmup)
+                            publishBounds(session.endpoint)
+                        }
+                    }, 500)
                 }
                 return true
             }
         }
         pad.viewTreeObserver.addOnPreDrawListener(ready)
+    }
+
+    // The first touch of a process makes ART verify much of Compose. On a busy
+    // Mac that has taken so long that apksim ended the app as unresponsive. Do
+    // it before anyone waits, on a view that nobody sees.
+    private fun touch(view: View) {
+        val time = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(time, time, action, 0f, 0f, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            view.dispatchTouchEvent(event)
+            event.recycle()
+        }
     }
 
     private fun command(line: String) {

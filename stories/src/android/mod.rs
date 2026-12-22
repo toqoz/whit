@@ -23,10 +23,13 @@ use tokio::time::timeout;
 
 const PACKAGE: &str = "dev.whit.stories";
 
-pub async fn run(session: &Session<'_>, runtime: Android) -> Ending {
+/// `built` says that the caller has just prepared the APK.
+pub async fn run(session: &Session<'_>, runtime: Android, built: bool) -> Ending {
     let attempt = async {
         let work = tempfile::Builder::new().prefix("whit-android-").tempdir()?;
-        apk::prepare(session.env, session.cancel, session.sources).await?;
+        if !built {
+            apk::prepare(session.env, session.cancel, session.sources).await?;
+        }
         match runtime {
             Android::Apksim => apksim::run(session, work.path()).await,
             Android::Emulator => emulator::run(session, work.path()).await,

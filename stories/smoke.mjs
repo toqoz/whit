@@ -58,12 +58,18 @@ async function marker(name, x, y, rgb, first = false) {
       return near(c.getContext('2d').getImageData(x*960,y*576,1,1).data);
     }
     if (matches()) return true;
-    return new Promise(resolve => {
-      function check() {
-        if (!matches()) return;
+    return new Promise((resolve, reject) => {
+      const section = c.closest('section');
+      // No frame will follow from an app that has gone.
+      const poll = setInterval(() => {
+        if (section.dataset.state === 'Disconnected') done(() => reject(Error('The preview was lost')));
+      }, 250);
+      function done(finish) {
         c.removeEventListener('whit-frame',check);
-        resolve(true);
+        clearInterval(poll);
+        finish();
       }
+      function check() { if (matches()) done(() => resolve(true)); }
       c.addEventListener('whit-frame',check);
     });
   }, [name,x,y,rgb,first], {timeout:patience}).catch(async cause => {

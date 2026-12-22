@@ -161,7 +161,7 @@ async fn interruptible(work: impl AsyncFnOnce(Cancel) -> Result<bool>) -> Result
 
 async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> {
     if options.action == Some(Action::Clean) {
-        ios::phone::Saved::open(&env)?.clean(&env).await?;
+        ios::phone::Saved::open(&env).await?.clean(&env).await?;
         return Ok(true);
     }
     let project = Project::find(&std::env::current_dir()?)?.map(Arc::new);
@@ -276,7 +276,7 @@ impl App {
             let session = &sessions[platform as usize];
             let ending = match platform {
                 Platform::Ios => ios::run(session, self.temporary).await,
-                Platform::Android => android::run(session, self.android).await,
+                Platform::Android => android::run(session, self.android, driver.is_some()).await,
             };
             viewer.unavailable(platform);
             if let Err(error) = &ending.result

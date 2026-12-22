@@ -163,6 +163,7 @@ async fn compiles_the_host_once_for_each_toolchain_and_set_of_flags() {
     let calls = passes_with(&tools, 1, true).await;
     assert_eq!(count(&calls, "compile host"), 1);
     Saved::open(&tools.env)
+        .await
         .unwrap()
         .clean(&tools.env)
         .await
@@ -191,6 +192,7 @@ async fn the_saved_iphone_is_locked_until_it_has_stopped() {
     let launch = launch_with(&tools, false, false, async || {
         assert!(
             Saved::open(env)
+                .await
                 .err()
                 .unwrap()
                 .to_string()
@@ -198,7 +200,7 @@ async fn the_saved_iphone_is_locked_until_it_has_stopped() {
         );
     });
     assert!(launch.await.ending.cancelled());
-    Saved::open(env).unwrap();
+    Saved::open(env).await.unwrap();
 }
 
 #[tokio::test]

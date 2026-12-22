@@ -3,11 +3,11 @@ use crate::testing::{Tools, count};
 
 const RUNTIME: &str = "ios1";
 
-fn setup() -> (Tools, Saved) {
+async fn setup() -> (Tools, Saved) {
     let mut tools = Tools::new();
     tools.simulator();
     tools.env.set("WHIT_STORIES_IOS_CACHE", tools.path(""));
-    let saved = Saved::open(&tools.env).unwrap();
+    let saved = Saved::open(&tools.env).await.unwrap();
     (tools, saved)
 }
 
@@ -23,7 +23,7 @@ fn edit(tools: &Tools, from: &str, to: &str) {
 
 #[tokio::test]
 async fn a_saved_phone_is_reused_until_its_runtime_changes() {
-    let (tools, saved) = setup();
+    let (tools, saved) = setup().await;
     let first = saved
         .select(&tools.env, Some(RUNTIME))
         .await
@@ -60,7 +60,7 @@ async fn never_touches_a_running_or_different_phone() {
         ("iPhone-17", "iPhone-18"),
         ("ios1|", "ios2|"),
     ] {
-        let (tools, saved) = setup();
+        let (tools, saved) = setup().await;
         saved.select(&tools.env, Some(RUNTIME)).await.unwrap();
         edit(&tools, from, to);
         tools.calls();
@@ -75,7 +75,7 @@ async fn never_touches_a_running_or_different_phone() {
 
 #[tokio::test]
 async fn a_missing_phone_is_recreated_without_adopting_another() {
-    let (tools, saved) = setup();
+    let (tools, saved) = setup().await;
     saved.select(&tools.env, Some(RUNTIME)).await.unwrap();
     edit(&tools, "|00000001-", "|0000000F-");
     let phone = saved
@@ -90,7 +90,7 @@ async fn a_missing_phone_is_recreated_without_adopting_another() {
 #[tokio::test]
 async fn a_lost_reply_to_create_is_recovered_only_for_deletion() {
     // The saved phone is found later, even if the service was down at first.
-    let (tools, saved) = setup();
+    let (tools, saved) = setup().await;
     tools.write("plan", "lose create\nfail list\nfail list\nfail list\n");
     assert!(saved.select(&tools.env, Some(RUNTIME)).await.is_err());
     assert!(record(&tools).unwrap().udid.is_none());
@@ -117,7 +117,7 @@ async fn a_lost_reply_to_create_is_recovered_only_for_deletion() {
 
 #[tokio::test]
 async fn deletion_confirms_lost_replies_before_going_on() {
-    let (tools, _saved) = setup();
+    let (tools, _saved) = setup().await;
     let mut phone = Phone::create(&tools.env, Owner::Temporary, RUNTIME, None)
         .await
         .unwrap();
@@ -148,7 +148,7 @@ async fn deletion_confirms_lost_replies_before_going_on() {
 
 #[tokio::test]
 async fn an_unavailable_inventory_is_asked_again_but_never_assumed() {
-    let (tools, _saved) = setup();
+    let (tools, _saved) = setup().await;
     let mut phone = Phone::create(&tools.env, Owner::Temporary, RUNTIME, None)
         .await
         .unwrap();
@@ -162,9 +162,9 @@ async fn an_unavailable_inventory_is_asked_again_but_never_assumed() {
 
 #[tokio::test]
 async fn one_session_holds_the_phone_and_clean_leaves_other_files_alone() {
-    let (tools, saved) = setup();
+    let (tools, saved) = setup().await;
     saved.select(&tools.env, Some(RUNTIME)).await.unwrap();
-    let error = Saved::open(&tools.env).err().unwrap();
+    let error = Saved::open(&tools.env).await.err().unwrap();
     assert!(error.to_string().contains("in use"));
     for name in ["fixture.json", "lock", "host-1"] {
         tools.write(name, "unrelated");
@@ -176,7 +176,7 @@ async fn one_session_holds_the_phone_and_clean_leaves_other_files_alone() {
     }
     assert!(!tools.path("whit-stories-ios/host-1").exists());
     drop(saved);
-    Saved::open(&tools.env).unwrap();
+    Saved::open(&tools.env).await.unwrap();
 }
 
 #[test]
@@ -196,9 +196,9 @@ fn a_replaced_container_is_not_the_installed_app() {
     assert!(Container::read("A", &tools.path("old")).is_err());
 }
 
-#[test]
-fn a_manifest_is_handed_over_once_and_only_for_the_same_inputs() {
-    let (tools, saved) = setup();
+#[tokio::test]
+async fn a_manifest_is_handed_over_once_and_only_for_the_same_inputs() {
+    let (tools, saved) = setup().await;
     tools.write("Documents/kept", "");
     let container = Container::read("A", &tools.path("Documents")).unwrap();
     let manifest = Manifest {

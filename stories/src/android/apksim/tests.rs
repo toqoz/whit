@@ -84,7 +84,9 @@ exec sleep 30"#;
     }
 
     async fn launch(tools: &Tools) -> (Ending, bool) {
-        let run = async |session: &Session<'_>| crate::android::run(session, Android::Apksim).await;
+        let run = async |session: &Session<'_>| {
+            crate::android::run(session, Android::Apksim, false).await
+        };
         let sources = tools.sources();
         until_live(
             Platform::Android,

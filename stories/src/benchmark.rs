@@ -39,7 +39,7 @@ pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<b
 }
 
 async fn remove(env: &Env) -> Result<()> {
-    ios::phone::Saved::open(env)?.clean(env).await
+    ios::phone::Saved::open(env).await?.clean(env).await
 }
 
 async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> {

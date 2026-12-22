@@ -44,7 +44,7 @@ pub async fn run(session: &Session<'_>, temporary: bool) -> Ending {
         let saved = if temporary {
             None
         } else {
-            Some(Saved::open(session.env)?)
+            Some(Saved::open(session.env).await?)
         };
         let mut owned = Owned::default();
         let result = caught(start(session, saved.as_ref(), work.path(), &mut owned)).await;
