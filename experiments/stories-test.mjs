@@ -110,8 +110,9 @@ async function reset(name) {
 
 // Real components have no known colors. Compare whole canvases instead, once
 // two samples in a row agree that an animation has finished.
-async function settled(name, reason, save, {from, min = 0, max = Infinity} = {}) {
-  await page.waitForFunction(async ([name, from, min, max, slot]) => {
+async function settled(name, reason, save, {from, min = 0, max = Number.MAX_SAFE_INTEGER} = {}) {
+  // waitForFunction takes the promise of an async predicate for success.
+  const sample = () => page.evaluate(async ([name, from, min, max, slot]) => {
     const c = document.querySelector('section[data-platform="'+name+'"] canvas');
     const read = () => c.getContext('2d').getImageData(0,0,c.width,c.height).data;
     const count = (a, b) => {
@@ -124,16 +125,20 @@ async function settled(name, reason, save, {from, min = 0, max = Infinity} = {})
     await new Promise(resolve => setTimeout(resolve,250));
     const after = read();
     window.shots ??= {};
-    window.difference = from ? count(after, window.shots[name+from]) : null;
-    if (count(before, after) || (from && !(window.difference >= min && window.difference <= max))) return false;
-    window.shots[name+slot] = after;
-    return true;
-  }, [name, from ?? null, min, Math.min(max, Number.MAX_SAFE_INTEGER), save],
-  {timeout:15000, polling:100}).catch(async cause => {
-    const difference = await page.evaluate(() => window.difference).catch(() => 'unknown');
-    await capture('failed.png');
-    throw Error(name+' '+reason+': '+difference+' pixels differ',{cause});
-  });
+    const moving = count(before, after);
+    const changed = from ? count(after, window.shots[name+from]) : min;
+    const done = !moving && changed >= min && changed <= max;
+    if (done) window.shots[name+slot] = after;
+    return {done, moving, changed};
+  }, [name, from ?? null, min, max, save]);
+  const deadline = Date.now() + 15000;
+  let result;
+  do {
+    result = await sample();
+    if (result.done) return;
+  } while (Date.now() < deadline);
+  await capture('failed.png');
+  throw Error(name+' '+reason+': '+JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
 }
 
 // Select each registered story once, use it and reset it on every side that
