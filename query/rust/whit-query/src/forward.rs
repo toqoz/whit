@@ -13,6 +13,9 @@ use std::{
     time::Instant,
 };
 
+#[cfg(test)]
+mod model;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ForwardPage<T, K> {
     pub items: Vec<T>,
