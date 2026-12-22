@@ -1,38 +1,66 @@
-name: Stories viewer
+name: Stories
 on:
-  workflow_dispatch:
   push:
-    branches: [codex/android-stories, claude/stories-registry]
-    paths:
-      - 'experiments/stories*'
-      - 'experiments/test_stories*.py'
-      - 'experiments/ios-device/**'
-      - 'experiments/android-device/**'
+    branches: [main]
+    paths: &paths
+      - 'stories/**'
+      - 'cli/build.rs'
+      - 'cli/src/stories.rs'
       - '.github/workflows/stories.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      startup:
+        description: Compare startup times instead of running the checks
+        type: choice
+        options: [none, ios, android, emulator]
+        default: none
 permissions:
   contents: read
+concurrency:
+  group: stories-${{ github.ref }}-${{ inputs.startup }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  probes:
+  launcher:
+    if: inputs.startup == '' || inputs.startup == 'none'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check launcher probes and cleanup without devices
+      - name: Check the launchers and cleanup without devices
         run: |
-          python3 -m unittest discover -s experiments -p 'test_stories*.py'
-          python3 -m unittest discover -s experiments/ios-device
-          python3 -m unittest discover -s experiments/android-device
+          python3 -m unittest discover -s stories -p 'test_stories*.py'
+          python3 -m unittest discover -s stories/ios
+          python3 -m unittest discover -s stories/android
+      - name: Check the page and both connections with test frames
+        run: |
+          tmp=$(mktemp -d)
+          npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
+          cargo build --locked --release --manifest-path stories/bridge/Cargo.toml
+          python3 stories/test_viewer_pair.py > "$tmp/url" &
+          viewer=$!
+          trap 'kill -TERM "$viewer" || true; wait "$viewer" || true' EXIT
+          for i in {1..120}; do
+            [[ -s "$tmp/url" ]] && break
+            kill -0 "$viewer"
+            sleep .1
+          done
+          WHIT_REQUIRE_STORIES=1 node stories/smoke.mjs "$tmp" "$tmp/screens" "$(cat "$tmp/url")" both
+
   viewer:
     strategy:
       fail-fast: false
       matrix:
-        # The paired job runs the ordinary viewer on Apple silicon. Keep
-        # an explicit Android 15 AVD control and separate iOS recovery tests.
-        mode: ${{ fromJSON((github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[stories-both]')) && '["both"]' || '["android","emulator","ios","both"]') }}
-    runs-on: ${{ (matrix.mode == 'android' || matrix.mode == 'emulator') && 'ubuntu-latest' || (matrix.mode == 'ios' && contains(github.event.head_commit.message, '[stories-startup]')) && 'xcode-27' || 'macos-26' }}
-    timeout-minutes: ${{ contains(github.event.head_commit.message, '[stories-startup]') && (matrix.mode == 'ios' && 60 || 45) || 25 }}
+        # Macs are scarce. One job covers both platforms, the saved iPhone
+        # and the installed CLI. Linux covers each Android runtime alone.
+        mode: ${{ fromJSON((inputs.startup || 'none') == 'none' && '["android","emulator","both"]' || format('["{0}"]', inputs.startup)) }}
+    env:
+      STARTUP: ${{ (inputs.startup || 'none') != 'none' }}
+    runs-on: ${{ matrix.mode == 'both' && 'macos-26' || matrix.mode == 'ios' && 'xcode-27' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ matrix.mode == 'ios' && 60 || 45 }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -41,7 +69,6 @@ jobs:
         if: matrix.mode != 'ios'
         with:
           distribution: temurin
-          # Android stories exercises the same wrapper on JDK 17.
           java-version: '25'
       - uses: gradle/actions/setup-gradle@v4
         if: matrix.mode != 'ios'
@@ -50,16 +77,18 @@ jobs:
         with:
           packages: 'platform-tools'
           log-accepted-android-sdk-licenses: false
-      - name: Install the fixture build tools on the paired Mac
-        if: matrix.mode == 'both'
-        run: sdkmanager "platforms;android-36" "build-tools;35.0.0" > /dev/null
-      - name: Prepare build tools and Mesa for Linux apksim
+      - name: Install the Android build tools
+        if: matrix.mode != 'ios'
+        run: |
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          if [[ "$RUNNER_OS" == macOS ]]; then sdkmanager=sdkmanager; fi
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+      - name: Install Mesa for Linux apksim
         if: matrix.mode == 'android'
         run: |
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
           sudo apt-get update -qq
           sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri
-      - name: Prepare the Android CLI simulator
+      - name: Install the Android CLI simulator
         if: matrix.mode == 'android' || matrix.mode == 'both'
         env:
           ANDROID_CLI_APKSIM: '1'
@@ -71,64 +100,60 @@ jobs:
           "$RUNNER_TEMP/android" --no-metrics --version
           "$RUNNER_TEMP/android" --no-metrics apksim -- version
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Prepare the Android 15 emulator control
+      - name: Prepare the Android 15 emulator
         if: matrix.mode == 'emulator'
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "platforms;android-36" "build-tools;35.0.0" "system-images;android-35;default;x86_64" > /dev/null
-          experiments/android-device/gradlew -p experiments/android-device :app:assembleDebug --no-daemon
-      - name: Exercise real native canvases from one browser
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;default;x86_64" > /dev/null
+          stories/android/gradlew -p stories/android :app:assembleDebug --no-daemon
+      - name: Check Android
+        if: matrix.mode == 'android' || matrix.mode == 'emulator'
         env:
           MODE: ${{ matrix.mode }}
-          BENCHMARK: ${{ contains(github.event.head_commit.message, '[stories-startup]') }}
           WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
           WHIT_REQUIRE_STORIES: '1'
-        shell: bash
         run: |
-          if [[ "$RUNNER_OS" == macOS && ( "$BENCHMARK" != true || "$MODE" == both ) ]]; then
-            export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer
-          fi
-          if [[ "$MODE" == ios ]]; then
-            # Require the host to recover a missing UIKit invalidation mid-drag.
-            export WHIT_TEST_REDRAW=1
-          elif [[ "$MODE" == android || "$MODE" == emulator ]]; then
-            # Exercise the symlinked SDK layout used by Home Manager.
-            ln -s "$ANDROID_HOME" "$RUNNER_TEMP/android-link"
-            export ANDROID_HOME="$RUNNER_TEMP/android-link" ANDROID_SDK_ROOT="$RUNNER_TEMP/android-link"
-          fi
-          set --
-          if [[ "$MODE" == emulator ]]; then
-            set -- --only android --emulator
-          elif [[ "$MODE" != both ]]; then
-            set -- --only "$MODE"
-          fi
-          if [[ "$BENCHMARK" == true && "$MODE" != both ]]; then
+          # Exercise the symlinked SDK layout used by Home Manager.
+          ln -s "$ANDROID_HOME" "$RUNNER_TEMP/android-link"
+          export ANDROID_HOME="$RUNNER_TEMP/android-link" ANDROID_SDK_ROOT="$RUNNER_TEMP/android-link"
+          set -- --only android
+          if [[ "$MODE" == emulator ]]; then set -- "$@" --emulator; fi
+          if [[ "$STARTUP" == true ]]; then
             set -- "$@" --benchmark
+          elif [[ "$MODE" == emulator ]]; then
+            # Replace the Activity during a drag.
+            export WHIT_TEST_RECREATE=1
           fi
-          if [[ "$MODE" == both ]]; then
-            # The paired smoke populates an isolated cache. Restart UIKit
-            # in a second launcher and require proof of a real cache hit.
-            export WHIT_STORIES_IOS_CACHE="$RUNNER_TEMP/stories-ios"
-            trap 'python3 experiments/stories.py clean --only ios' EXIT
-            caffeinate -du python3 experiments/stories.py doctor --smoke "$@"
-            WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
-              caffeinate -du python3 experiments/stories.py doctor --smoke --only ios 2>&1 | tee "$RUNNER_TEMP/reuse.log"
-            grep -Fx '[ios] Fixture reused' "$RUNNER_TEMP/reuse.log"
-            python3 experiments/stories.py clean --only ios
-            trap - EXIT
-          elif [[ "$RUNNER_OS" == macOS ]]; then
-            # The Simulator display can stop updating on an idle Mac. Keep
-            # it awake for this check, as in the presentation/session probes.
-            caffeinate -du python3 experiments/stories.py doctor --smoke "$@"
-          else
-            python3 experiments/stories.py doctor --smoke "$@"
-          fi
-      - name: Verify macOS launcher and shutdown behavior
-        if: always() && matrix.mode == 'ios'
-        run: python3 -m unittest discover -s experiments -p 'test_stories*.py' -v
+          python3 stories/stories.py doctor --smoke "$@"
+      - name: Compare iOS startup
+        if: matrix.mode == 'ios'
+        run: caffeinate -du python3 stories/stories.py doctor --smoke --benchmark --only ios
+      - name: Check iOS and Android together with the installed CLI
+        if: matrix.mode == 'both'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
+          WHIT_REQUIRE_STORIES: '1'
+          # Lose one UIKit redraw and one move. The Mac host must recover both.
+          WHIT_TEST_REDRAW: '1'
+        run: |
+          cargo install --locked --path cli --root "$RUNNER_TEMP/whit"
+          # Populate an isolated cache, then restart UIKit from a second
+          # launcher and require proof of a real cache hit.
+          export PATH="$RUNNER_TEMP/whit/bin:$PATH" WHIT_STORIES_IOS_CACHE="$RUNNER_TEMP/stories-ios"
+          cd "$RUNNER_TEMP"
+          trap 'whit stories clean --only ios' EXIT
+          # The Simulator display can stop updating on an idle Mac.
+          caffeinate -du whit stories doctor --smoke
+          WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
+            caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
+          grep -Fx '[ios] Fixture reused' reuse.log
+      - name: Verify launcher shutdown on macOS
+        if: always() && matrix.mode == 'both'
+        run: python3 -m unittest discover -s stories -p 'test_stories*.py' -v
       - uses: actions/upload-artifact@v4
-        if: always()
+        if: always() && matrix.mode != 'ios'
         with:
           name: viewer-${{ matrix.mode }}
           path: ${{ runner.temp }}/screens/

@@ -4,6 +4,7 @@ mod cargo;
 mod doctor;
 mod output;
 mod platform;
+mod stories;
 mod symbolize;
 mod xcode;
 
@@ -28,6 +29,13 @@ enum Command {
     Doctor(doctor::Options),
     /// Resolve Whit backtraces from stdin against matching local symbols.
     Symbolize(symbolize::Options),
+    /// Show iOS and Android components side by side in a local browser page.
+    #[command(disable_help_flag = true)]
+    Stories {
+        /// Options for the viewer. List them with 'whit stories --help'.
+        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
+        args: Vec<std::ffi::OsString>,
+    },
     /// Generate Whit Query models independently of the native build.
     #[command(subcommand)]
     Query(Query),
@@ -178,6 +186,7 @@ fn main() -> Result<()> {
         Command::Build(args) => build(args),
         Command::Doctor(args) => doctor::check(args),
         Command::Symbolize(args) => symbolize::run(args),
+        Command::Stories { args } => stories::run(args),
         Command::Query(Query::Generate {
             library,
             out_dir,

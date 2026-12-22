@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Position pad · Whit Stories</title>
+  <script src="app.js" defer></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #fafbfc;
+      color: #151c2b;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+      --line: 1px solid #dfe3ea;
+      --muted: #606c7e;
+      --width: min(1136px, 94%);
+    }
+    header { background: white; border-bottom: var(--line); }
+    .masthead, main { width: var(--width); margin: auto; }
+    .masthead, .title, .toolbar, .platform, .brand, button, .status { display: flex; align-items: center; }
+    .masthead, .title { justify-content: space-between; gap: 12px; }
+    .masthead { height: 68px; }
+    .brand { font-size: 19px; gap: 10px; letter-spacing: -.04em; }
+    .brand strong { font-weight: 740; }
+    .brand svg { color: #132336; }
+    .spec { font: 500 13px ui-monospace, Menlo, monospace; color: var(--muted); }
+    svg { fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
+    main { padding: clamp(26px, 6vh, 62px) 0 38px; }
+    h1 { margin: 0; line-height: 1.2; letter-spacing: -.045em; font-size: clamp(30px, 4vw, 40px); font-weight: 675; }
+    p { color: var(--muted); margin: 9px 0 0; }
+    .title { margin-bottom: 28px; }
+    button {
+      background: #fff;
+      cursor: pointer;
+      color: inherit;
+      border: var(--line);
+      border-radius: 8px;
+      padding: 7px 11px;
+      font: 550 13px/20px system-ui, sans-serif;
+      gap: 7px;
+    }
+    button:enabled:hover { background: #f1f4f8; }
+    button:disabled { cursor: default; color: #9099a7; }
+    button:focus-visible { outline: 3px solid #3163da; outline-offset: 2px; }
+    .scale { display: flex; border: var(--line); background: white; padding: 3px; border-radius: 10px; gap: 1px; align-self: end; }
+    .scale button { justify-content: center; border: none; border-radius: 7px; padding: 5px 11px; min-width: 48px; color: var(--muted); }
+    .scale button[aria-pressed="true"] { color: white; background: #1b2639; }
+    nav { display: flex; gap: 4px; margin: -6px 0 22px; overflow-x: auto; border-bottom: var(--line); }
+    nav button { border: none; border-radius: 0; background: none; padding: 9px 12px; color: var(--muted); white-space: nowrap; font-size: 14px; box-shadow: inset 0 0 0 transparent; }
+    nav button:enabled:hover { background: none; color: #151c2b; }
+    nav button[aria-current="true"] { color: #151c2b; box-shadow: inset 0 -2px 0 #1b2639; }
+    nav button:focus-visible { outline-offset: -3px; }
+    .previews { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 22px; }
+    section { background: white; border: var(--line); border-radius: 16px; box-shadow: 0 2px 4px #15263c05; }
+    .toolbar { gap: 14px; padding: 17px 20px; }
+    .platform { margin-right: auto; gap: 9px; font-weight: 650; letter-spacing: -.025em; }
+    .framework { color: var(--muted); font-size: 13px; font-weight: 450; letter-spacing: normal; }
+    .status { color: var(--muted); font: 500 13px system-ui,sans-serif; gap: 7px; }
+    .status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: #a3adbe; }
+    [data-state="Live"] .status { color: #157352; }
+    [data-state="Live"] .status::before { background: #12a46c; }
+    [data-platform="ios"] .android, [data-platform="android"] .ios, [hidden] { display: none; }
+    .stage {
+      display: grid;
+      grid-template-columns: minmax(0,1fr);
+      place-items: center;
+      padding: 22px 12px;
+      min-height: 356px;
+      border-block: var(--line);
+      background: radial-gradient(#d9dee6 .78px, transparent 1px) center/16px 16px #f4f6f9;
+    }
+    canvas {
+      display: block;
+      width: min(320px, 100%);
+      aspect-ratio: 5/3;
+      height: auto;
+      touch-action: none;
+      user-select: none;
+      cursor: crosshair;
+      border-radius: 6px;
+      box-shadow: 0 4px 10px #10213b12;
+    }
+    body:has(#size[aria-pressed="true"]) canvas { width: min(480px, 100%); }
+    /* Reserve the scaled canvas even before its first frame so a live pad below stays put. */
+    .stage > * { grid-area: 1 / 1; }
+    section:not([data-state="Live"]) canvas, [data-missing] canvas { visibility: hidden; }
+    [data-state="Live"]:not([data-missing]) .placeholder { display: none; }
+    .placeholder { font-size: 14px; color: var(--muted); text-align: center; text-wrap: balance; }
+    dl { display: grid; grid-template-columns: 1.5fr 1.15fr .84fr; margin: 20px 0; }
+    dl div { padding-left: clamp(12px, 2vw, 26px); }
+    dl div + div { border-left: var(--line); }
+    dt { color: var(--muted); font-size: 13px; }
+    dd { margin: 4px 0 0; font: 500 15px/1.5 ui-monospace, Menlo, monospace; }
+    @media (max-width: 940px) { .toolbar { gap: 10px; padding: 14px; } .platform { gap: 6px; } }
+    @media (max-width: 819px) {
+      .previews { grid-template-columns: minmax(0,1fr); gap: 18px; }
+      .stage { min-height: 250px; }
+    }
+    @media (max-width: 540px) {
+      .masthead { height: 56px; }
+      .title { margin-bottom: 18px; display: grid; grid-template-columns: 1fr auto; }
+      .title > div:first-child { display: contents; }
+      .title p { grid-area: 2/1/3/3; margin: 0; font-size: 14px; }
+      .scale button { min-width: 38px; padding: 4px 6px; }
+      .framework { display: none; }
+      .spec { font-size: 11px; }
+      dl { margin: 14px 0; }
+      dd { font-size: clamp(11px, 3.3vw, 14px); }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="masthead">
+      <div class="brand">
+        <svg width="28" height="28" viewBox="0 0 28 28" aria-hidden="true">
+          <path d="M3 18l11 6 11-6M3 13.5l11 6 11-6"/>
+          <path d="M3 9l11 6 11-6-11-6z" fill="#45f0af"/>
+        </svg>
+        <span><strong>Whit</strong> Stories</span>
+      </div>
+      <span class="spec">320 × 192 · @3×</span>
+    </div>
+  </header>
+  <main>
+    <div class="title">
+      <div>
+        <h1>Position pad</h1>
+        <p id="guide">Drag on either pad to move its marker. Each platform keeps its own state.</p>
+      </div>
+      <div class="scale" role="group" aria-label="Preview scale">
+        <button type="button" aria-pressed="true">1×</button>
+        <button type="button" id="size" aria-pressed="false">1.5×</button>
+      </div>
+    </div>
+    <nav aria-label="Stories" hidden></nav>
+    <div class="previews"></div>
+    <template id="preview">
+      <section data-state="Starting">
+        <div class="toolbar">
+          <div class="platform">
+            <svg class="ios" width="19" height="22" viewBox="0 0 18 22" aria-hidden="true">
+              <rect x="2.5" y="1" width="13" height="20" rx="3"/>
+              <path d="M7.5 4h3M7 18h4"/>
+            </svg>
+            <svg class="android" width="20" height="22" viewBox="0 0 22 22" aria-hidden="true">
+              <path d="M2 15a9 9 0 0 1 18 0H2ZM6 7 4 4m12 3 2-3"/>
+              <path d="M7 11h.1m7.8 0h.1" stroke-width="2.4"/>
+            </svg>
+            <span data-field="name"></span>
+            <span class="framework" data-field="framework"></span>
+          </div>
+          <span class="status" data-field="status" role="status">Starting</span>
+          <button type="button" data-field="reset" disabled>
+            <svg width="15" height="15" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 4v5h5M3 9a7 7 0 1 1 1 5"/></svg>
+            Reset
+          </button>
+        </div>
+        <div class="stage">
+          <div class="placeholder"></div>
+          <canvas data-field="screen" width="960" height="576" aria-describedby="guide"></canvas>
+        </div>
+        <dl>
+          <div><dt>Position (x, y)</dt><dd data-field="xy">—</dd></div>
+          <div><dt>Touch</dt><dd data-field="phase">Ready</dd></div>
+          <div><dt>Frames</dt><dd data-field="frames">0</dd></div>
+        </dl>
+      </section>
+    </template>
+  </main>
+</body>
+</html>

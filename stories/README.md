@@ -1,0 +1,172 @@
+# Whit Stories
+
+See the SwiftUI and Jetpack Compose versions of a component side by side
+and use both from one browser page. The pixels come from a real iOS
+Simulator and a real Compose runtime. Your clicks and drags go to them as
+touches.
+
+Stories is a development tool for Apple silicon Macs. The Compose side also
+runs on x86_64 Linux. It currently shows the components in this directory.
+Loading components from your own app is not supported yet.
+
+## Start
+
+From the root of this checkout, install the [Whit CLI](../cli/README.md#first-build)
+and check your setup.
+
+```sh
+cargo install --locked --path cli
+whit stories doctor
+whit stories
+```
+
+Open the printed address in one Chromium tab. Stop with Ctrl+C. Stories
+shuts down its iPhone and removes the Android instance. A forced exit can
+leave them running.
+
+| Show | Command |
+| --- | --- |
+| iOS and Android | `whit stories` |
+| One platform | `whit stories --only ios` or `--only android` |
+| Android 15 in an emulator | `whit stories --emulator` |
+| A temporary iPhone | `whit stories --only ios --fresh` |
+| Delete the saved iPhone | `whit stories clean` |
+
+If one platform fails to start, the page says so and the other stays usable.
+
+## Add a story
+
+Register the component under the same ID in [Stories.swift](ios/Stories.swift)
+and [Stories.kt](android/app/src/main/java/dev/whit/stories/Stories.kt).
+
+```swift
+Story("button", "Button") { ButtonStory() }
+```
+
+```kotlin
+Story("button", "Button") { ButtonStory() }
+```
+
+An ID is lowercase words joined by hyphens. A story that only one platform
+registers works there, and the other side says it is missing. Run
+`python3 stories/stories.py` to use the sources in this checkout. The next
+launch rebuilds what changed. There is no live reload.
+
+The row under the title switches stories in the running apps. **Reset**
+starts the current one again with fresh state. The address keeps your
+choice across a reload. Each story gets a 320 × 192 stage. Other sizes and
+editable properties are not supported yet.
+
+## Setup
+
+`whit stories doctor` checks all of this and suggests fixes. It installs
+nothing and starts no device.
+
+- **Both** — Python 3.9+ and stable Rust.
+- **iOS** — Xcode with an iOS 26 or 27 simulator runtime for iPhone 17.
+  Select Xcode with `DEVELOPER_DIR` if needed.
+- **Android** — JDK 17–25, an Android SDK with `platforms;android-36` and
+  `build-tools;35.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
+  as `android` on PATH. Set `ANDROID_HOME` unless the SDK is in Android
+  Studio's default location on macOS.
+
+Android runs in **apksim**, an experimental Android CLI pack that starts
+the app as a local process with no virtual device. Stories enables it for
+its own process, and the first launch can download it. Stories relies on
+the instance layout of Android CLI 1.1.17205650, so a newer version may
+need changes here. Use `--emulator` for system services, Activity lifecycle
+and Android 15 itself. That route needs these packages, with `x86_64` in
+place of `arm64-v8a` on Linux.
+
+```sh
+sdkmanager "platform-tools" "emulator" "system-images;android-35;default;arm64-v8a"
+```
+
+The iOS side uses private Simulator interfaces from the selected Xcode in a
+separate Mac process. The app itself uses public UIKit and SwiftUI. An Xcode
+update can break this until Stories catches up.
+
+## What stays on your Mac
+
+- **The saved iPhone** — Stories creates one iPhone and reuses the installed
+  app while its sources and Xcode are unchanged. It shuts the phone down on
+  exit and never touches your other simulators. Its record is in
+  `~/Library/Application Support/whit/stories/ios`. Set
+  `WHIT_STORIES_IOS_CACHE` to an absolute directory to use another one.
+- **Sources and builds** — The CLI unpacks the viewer in
+  `~/Library/Caches/whit/stories` (`~/.cache/whit/stories` on Linux) and
+  keeps build products there. You can delete it at any time.
+
+If a forced exit leaves the saved iPhone running, shut it down in Xcode or
+with `xcrun simctl shutdown` before the next start.
+
+The page and both connections listen on the loopback interface under
+unguessable addresses. The Android session token is visible to other local
+processes, so use Stories on a machine you trust.
+
+## Check a real session
+
+```sh
+whit stories doctor --smoke
+```
+
+This starts both apps, drives Chrome and compares the pixels it receives.
+It selects every story, uses it, resets it and checks that the other side
+did not change. It also overlaps two touches and verifies that the devices
+are gone at the end. It needs Node.js 22+, npm and Chrome, and uses a
+temporary iPhone. Set `WHIT_STORIES_SCREENS` to a directory to keep
+screenshots.
+
+If an iOS check fails, look at the UIKit events it prints. They show each
+contact (`B`, `M`, `E`), a requested redraw (`R`) and each draw (`D`). When
+a touch changes no pixel for 250 ms, the Mac host sends the latest move once
+more if UIKit never got it, or asks for one redraw. It never repeats a press
+or a release.
+
+## Startup time
+
+Seconds to the first press visible in Chrome, on one Apple silicon Mac with
+Xcode 27.3 and iOS 27.2, averaged over two trials.
+
+| iPhone | Seconds |
+| --- | ---: |
+| Restarted, app reused (the normal launch) | 7.96 |
+| Restarted, app installed again | 24.93 |
+| Already running, app relaunched | 1.88 |
+
+After a restart, iOS lists every installed app again before it accepts an
+install. That took 16 to 18 seconds here, so Stories reuses the app whenever
+it can. Booting and launching account for about 6.5 seconds of the normal
+launch. Stories does not keep the phone running between sessions.
+
+Compare the options on your own machine, one platform at a time.
+
+```sh
+whit stories doctor --smoke --benchmark --only ios
+whit stories doctor --smoke --benchmark --only android
+```
+
+Each `[startup]` line gives seconds from the start of the native launcher.
+`warm` installs again, `prepared` and `direct` reuse the app after a
+restart, and `hot` keeps the phone running. The benchmark deletes its own
+devices.
+
+## How it works
+
+The [launcher](stories.py) builds what changed, starts both apps and serves
+the [page](web/app.js). A small [bridge](bridge/main.rs) per platform passes
+the newest complete frame to the page and touches back. A slow page skips
+frames instead of falling behind.
+
+- **iOS** — A [Mac host](ios/Host.m) reads the stage from the Simulator's
+  display and sends touches through its input service. Commands reach the
+  [app](ios/LivePad.h) through a pipe in its container.
+- **Android** — The [app](android/app/src/main/java/dev/whit/stories/StoryActivity.kt)
+  captures its own stage and dispatches touches in its own window.
+
+Popups, the keyboard, several fingers on one component and rotation are
+outside the stage and not supported.
+
+The measurements behind this design, including input latency, idle cost and
+capture methods, are kept with their code [at the commit that preceded this
+directory](https://github.com/toqoz/whit/tree/e76fc8c9506333c4cd251873e5db64166b046c9a/experiments).
