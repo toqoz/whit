@@ -99,6 +99,7 @@ def launch(out, root, cleanup):
             socket_file = Path(path)
         print('Boot complete', flush=True)
         print('Booted apksim', root.name, flush=True)
+        print('Stories', (root/'data/data/dev.whit.stories/files/stories.json').read_text(), flush=True)
         bridge = sp.Popen([os.environ['WHIT_BRIDGE'], '--android', path],
                           env=dict(os.environ, WHIT_SOCKET_TOKEN=token), start_new_session=True)
         while not emulator.stopping and app.poll() is None and bridge.poll() is None:

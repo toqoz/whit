@@ -80,6 +80,7 @@ def preview(tmp, out, capture, compare):
         else:
             raise RuntimeError('No 960x576 Compose view: ' + bounds)
         print('Compose bounds', bounds, flush=True)
+        print('Stories', guest('stories.json'), flush=True)
         socket = tmp/('pad-'+secrets.token_hex(4)+'.sock')
         adb('forward', '--no-rebind', 'localfilesystem:'+str(socket), 'localabstract:'+endpoint)
         forward = 'localfilesystem:'+str(socket)

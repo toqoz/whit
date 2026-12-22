@@ -29,6 +29,12 @@ use tokio_tungstenite::{
 
 type Reply = Response<Full<Bytes>>;
 type Input = (u8, f64, f64, u32);
+// Everything a page can ask of the native side, in the order it asked.
+enum Action {
+    Touch(Input),
+    Reset,
+    Story(String),
+}
 type History = Arc<Mutex<[(u32, f64); 256]>>;
 
 #[derive(Default)]
@@ -154,12 +160,25 @@ fn touch(value: &str) -> Option<Input> {
     .then_some((phase, x, y, id))
 }
 
+// An ID crosses a FIFO and a line protocol, so allow only words and hyphens.
+fn story(value: &str) -> Option<&str> {
+    let id = value.strip_prefix("story ")?;
+    (id.len() <= 48
+        && id.split('-').all(|word| {
+            !word.is_empty()
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        }))
+    .then_some(id)
+}
+
 struct Session {
     prefix: String,
     host: String,
     origin: String,
     frames: watch::Receiver<Frame>,
-    input: mpsc::Sender<Input>,
+    input: mpsc::Sender<Action>,
     history: History,
     baseline: bool,
     platform: &'static str,
@@ -170,7 +189,7 @@ impl Session {
     fn submit(&self, event: Input) -> bool {
         let id = event.3;
         self.history.lock().unwrap()[id as usize % 256] = (id, now());
-        self.input.try_send(event).is_ok()
+        self.input.try_send(Action::Touch(event)).is_ok()
     }
 
     async fn stream(&self, upgraded: hyper::upgrade::Upgraded) {
@@ -199,7 +218,11 @@ impl Session {
                 received = socket.next() => match received {
                     Some(Ok(Message::Text(line))) if line.as_str() == "ack" && pending => pending = false,
                     Some(Ok(Message::Text(line))) if self.can_reset && line.as_str() == "reset" => {
-                        if down.is_none() && self.input.try_send((3, 0., 0., 0)).is_err() { break; }
+                        if down.is_none() && self.input.try_send(Action::Reset).is_err() { break; }
+                    }
+                    Some(Ok(Message::Text(line))) if self.can_reset && line.as_str().starts_with("story ") => {
+                        let Some(id) = story(line.as_str()) else { break; };
+                        if down.is_none() && self.input.try_send(Action::Story(id.to_owned())).is_err() { break; }
                     }
                     Some(Ok(Message::Text(line))) => {
                         let Some(event) = touch(line.as_str()) else { break; };
@@ -212,7 +235,7 @@ impl Session {
             }
         }
         if let Some((_, x, y, id)) = down {
-            let _ = self.input.send((2, x, y, id)).await;
+            let _ = self.input.send(Action::Touch((2, x, y, id))).await;
         }
     }
 
@@ -419,19 +442,20 @@ async fn run() -> io::Result<()> {
         std::process::exit(1);
     });
     std::thread::spawn(move || {
-        while let Some((phase, x, y, id)) = events.blocking_recv() {
-            let line = if phase == 3 {
-                if let Some(fifo) = reset.as_mut() {
-                    if fifo.write_all(b"+").is_err() {
-                        break;
-                    }
-                    continue;
+        while let Some(action) = events.blocking_recv() {
+            // UIKit takes view commands on its own FIFO, in one short write.
+            let sent = match (action, reset.as_mut()) {
+                (Action::Touch((phase, x, y, id)), _) => {
+                    controls.write_all(format!("{phase} {x} {y} {id}\n").as_bytes())
                 }
-                "reset\n".to_owned()
-            } else {
-                format!("{phase} {x} {y} {id}\n")
+                (Action::Reset, Some(fifo)) => fifo.write_all(b"+"),
+                (Action::Reset, None) => controls.write_all(b"reset\n"),
+                (Action::Story(id), Some(fifo)) => fifo.write_all(format!("@{id}\n").as_bytes()),
+                (Action::Story(id), None) => {
+                    controls.write_all(format!("story {id}\n").as_bytes())
+                }
             };
-            if controls.write_all(line.as_bytes()).is_err() {
+            if sent.is_err() {
                 break;
             }
         }
@@ -500,6 +524,25 @@ mod tests {
         ] {
             assert!(touch(s).is_none());
         }
+    }
+    #[test]
+    fn story_ids_stay_on_one_line() {
+        assert_eq!(story("story position-pad"), Some("position-pad"));
+        assert_eq!(story("story h1"), Some("h1"));
+        for s in [
+            "story ",
+            "story",
+            "story -a",
+            "story a-",
+            "story a--b",
+            "story A",
+            "story a b",
+            "story a\n+",
+            "story ../a",
+        ] {
+            assert!(story(s).is_none(), "{s:?}");
+        }
+        assert!(story(&format!("story {}", "a".repeat(49))).is_none());
     }
     #[test]
     fn packet_boundaries() {

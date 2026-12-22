@@ -190,6 +190,7 @@ app="$tmp/Pad.app"
 host="$tmp/host"
 fixture_flags=("-DPROBE_${backend//-/_}")
 if ((session || viewer)); then fixture_flags+=(-DWHIT_SESSION); fi
+if ((viewer)); then fixture_flags+=(-DWHIT_STORIES); fi
 if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
     fixture_flags+=(-DWHIT_STORIES_SMOKE)
     if [[ "${WHIT_TEST_REDRAW:-0}" == 1 ]]; then fixture_flags+=(-DWHIT_TEST_REDRAW); fi
@@ -199,9 +200,20 @@ if ((session)); then
     xcrun --sdk macosx clang -O2 -Wall Usage.c -o "$tmp/usage"
 fi
 build_fixture() {
+    local target frameworks
+    target="$(uname -m)-apple-ios18.0-simulator"
+    frameworks=(-framework UIKit -framework CoreGraphics -framework Foundation -framework QuartzCore)
     mkdir "$app"
-    xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$(uname -m)-apple-ios18.0-simulator" \
-    -fobjc-arc -O2 -framework UIKit -framework CoreGraphics -framework Foundation -framework QuartzCore Fixture.m -o "$app/Pad"
+    if ((viewer)); then
+        # Fixture.m keeps main. Swift adds the SwiftUI stories and links both.
+        xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$target" \
+            -fobjc-arc -O2 -c Fixture.m -o "$tmp/Fixture.o"
+        xcrun --sdk iphonesimulator swiftc -target "$target" -O -parse-as-library -module-name WhitStoriesFixture \
+            "${frameworks[@]}" Stories.swift "$tmp/Fixture.o" -o "$app/Pad"
+    else
+        xcrun --sdk iphonesimulator clang "${fixture_flags[@]}" -target "$target" \
+            -fobjc-arc -O2 "${frameworks[@]}" Fixture.m -o "$app/Pad"
+    fi
 cat > "$app/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -446,6 +458,7 @@ elif [[ "$backend" == browser ]]; then
         if wait_geometry && start_bridge; then
             if [[ "${TEST_BROWSER:-0}" != 1 ]]; then
                 if ((!viewer)); then echo "Open this URL in one browser tab. Stop with Ctrl+C."; fi
+                if [[ -s "$docs/stories.json" ]]; then echo "Stories $(<"$docs/stories.json")"; fi
                 cat "$tmp/url"
                 wait "$bridge_pid"
                 exit

@@ -37,6 +37,30 @@ Stop the launcher with Ctrl+C. Stories shuts down its iPhone and removes
 the Android instance. Build caches and the shared ADB server have independent
 lifetimes. Forced process termination can bypass cleanup.
 
+### Stories
+
+The row under the title lists the components both apps registered. Choosing
+one remounts it in the running apps. Reset does the same for the current
+story. The address keeps the choice across a reload. A story that only one
+app registers is still usable there, and the other side says it is missing.
+
+Add a story to [Stories.swift](ios-device/Stories.swift) and
+[Stories.kt](android-device/app/src/main/java/dev/whit/stories/Stories.kt)
+under the same ID, in lowercase words joined by hyphens.
+
+```swift
+Story("button", "Button") { ButtonStory() }
+```
+
+```kotlin
+Story("button", "Button") { ButtonStory() }
+```
+
+Each story gets a 320 × 192 stage. The first ones are a button, a toggle and
+a slider from SwiftUI and Material 3. Sizes, editable properties and
+components from another package are not supported yet. Changing either file
+rebuilds that app on the next launch. There is no live reload.
+
 ### iOS reuse
 
 The first launch creates a dedicated iPhone and installs Pad. Later launches
@@ -247,7 +271,8 @@ The [launcher](stories.py) builds the [Rust bridge](ios-device/bridge/main.rs)
 once, prepares the apksim APK if needed, then starts both fixtures
 in parallel. It serves the shared UI and
 answers discovery requests on a random loopback port under an unguessable
-session path. Each bridge checks the exact viewer Origin, its own Host
+session path. The apps list their stories before the page learns where to
+connect. Each bridge checks the exact viewer Origin, its own Host
 and its own random path. The page connects directly to each WebSocket.
 No frames or pointer events pass through the launcher. Discovery ends
 once both sides are live or unavailable.

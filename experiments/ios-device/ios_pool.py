@@ -133,7 +133,7 @@ def resume(pool, udid, docs=None):
 def clear_session(docs):
     # Clear only the just-stopped fixture's files. Never unlink files
     # using a path read from the handoff record in the next trial.
-    for name in ('switch', 'session.txt', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
+    for name in ('switch', 'session.txt', 'stories.json', 'geometry.txt', 'touches.csv', 'guest.csv', 'draw.csv'):
         (docs/name).unlink(missing_ok=True)
 
 

@@ -26,6 +26,9 @@ class StartupTest(unittest.TestCase):
 set -eu
 if [[ $1 == --sdk ]]; then
     if [[ $3 == --show-sdk-version ]]; then echo 27.3
+    elif [[ $2 == iphonesimulator && $3 == swiftc ]]; then
+        [[ -s "${@: -3:1}" ]] # the UIKit object
+        echo binary > "${!#}"
     elif [[ $2 == iphonesimulator && $3 == clang ]]; then
         echo compile >> "$TEST/calls"
         echo binary > "${!#}"
@@ -87,11 +90,12 @@ case $2 in
     launch)
         docs="$(cat "$TEST/app")/Documents"
         [[ -p "$docs/switch" && ! -e "$TEST/running" ]]
-        for name in session.txt geometry.txt touches.csv guest.csv; do
+        for name in session.txt stories.json geometry.txt touches.csv guest.csv; do
             [[ ! -e "$docs/$name" ]]
         done
         touch "$TEST/running"
         echo "${GUEST_PID:-$$} 1 0" > "$docs/session.txt"
+        echo '[{"id":"button"}]' > "$docs/stories.json"
         echo ready > "$docs/geometry.txt"
         echo contact > "$docs/touches.csv"
         echo draw > "$docs/guest.csv"
@@ -142,6 +146,8 @@ esac
         self.assertEqual(calls.count('install'), int(not reuse))
         self.assertIn('get_app_container', calls)
         self.assertIn('Fixture reused' if reuse else 'Fixture installed', result.stdout)
+        # The viewer needs the list before it learns the endpoint.
+        self.assertLess(result.stdout.index('Stories [{"id":"button"}]\n'), result.stdout.index('ready\n'))
         self.assertEqual(calls.count('launch'), 1)
         self.assertEqual(calls.count('shutdown'), 1)
         self.assertNotIn('delete', calls)

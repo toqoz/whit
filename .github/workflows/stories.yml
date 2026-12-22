@@ -2,7 +2,7 @@ name: Stories viewer
 on:
   workflow_dispatch:
   push:
-    branches: [codex/android-stories]
+    branches: [codex/android-stories, claude/stories-registry]
     paths:
       - 'experiments/stories*'
       - 'experiments/test_stories*.py'
@@ -83,6 +83,7 @@ jobs:
           MODE: ${{ matrix.mode }}
           BENCHMARK: ${{ contains(github.event.head_commit.message, '[stories-startup]') }}
           WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
+          WHIT_REQUIRE_STORIES: '1'
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == macOS && ( "$BENCHMARK" != true || "$MODE" == both ) ]]; then
