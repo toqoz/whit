@@ -222,6 +222,34 @@ fn outcomes_choose_between_continuing_and_backing_off() {
 }
 
 #[test]
+fn an_interrupted_refresh_keeps_the_outage_backoff() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Scheduled, t);
+    let job = push(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t);
+    let job = push(&mut driver, t + SECOND);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t + SECOND);
+
+    // The host stops the explicit attempt before any reply.
+    driver.on_event(Event::Refresh, t + SECOND);
+    let job = sync(&mut driver, t + SECOND);
+    driver.on_event(
+        Event::Completed(job, failed(Failure::Interrupted)),
+        t + SECOND,
+    );
+    assert_eq!(driver.poll(t + SECOND), Next::WaitUntil(t + 3 * SECOND));
+
+    // The refresh is still owed, and the failure count goes on from two.
+    let job = sync(&mut driver, t + 3 * SECOND);
+    driver.on_event(
+        Event::Completed(job, failed(Failure::Outage)),
+        t + 3 * SECOND,
+    );
+    assert_eq!(driver.poll(t + 3 * SECOND), Next::WaitUntil(t + 7 * SECOND));
+}
+
+#[test]
 fn an_outage_holds_back_new_work_until_resumed() {
     let t = Instant::now();
     let mut driver = Driver::default();

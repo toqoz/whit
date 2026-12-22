@@ -129,7 +129,8 @@ impl Requests {
         }
         if outcome == Offline && !self.stale_connection {
             self.hold.fail();
-        } else {
+        } else if outcome != Interrupted {
+            // An interruption says nothing about the service.
             self.hold = Retry::default();
         }
         match outcome {
@@ -578,5 +579,8 @@ fn combined_events() {
     );
     assert!(graph.edges().any(|(k, a, _)| {
         a == Finish(Offline) && k.requests.stale_credentials && !k.requests.stale_connection
+    }));
+    assert!(graph.edges().any(|(k, a, t)| {
+        a == Finish(Interrupted) && k.requests.hold.due == Some(SECOND) && t.requests.repeat_sync
     }));
 }

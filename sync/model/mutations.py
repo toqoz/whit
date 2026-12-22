@@ -50,7 +50,9 @@ SUITES = {
     f"{MODEL}::scenarios::combined_events": [
         ("CombinedEvents", "self.push = true;\n                self.push_retry.reset();",
          "self.push = true;"),
-        ("CombinedEvents", "if failure != Some(Failure::Outage) {", "if failure.is_none() {"),
+        ("CombinedEvents", "if !matches!(failure, Some(Failure::Outage | Failure::Interrupted)) {",
+         "if failure.is_none() {"),
+        ("CombinedEvents", "Some(Failure::Outage | Failure::Interrupted)", "Some(Failure::Outage)"),
     ],
     # The real Runner and outbox under the Driver. A fault names its file.
     f"{MODEL}::runner::deliveries_with_the_real_runner": [
