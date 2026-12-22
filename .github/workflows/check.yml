@@ -107,7 +107,7 @@ jobs:
           ! grep -q "Kotlin skipped" "$RUNNER_TEMP/build.log"
   swift:
     runs-on: macos-15
-    timeout-minutes: 20
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -116,3 +116,10 @@ jobs:
       # Type-checks the Swift generated for a tracing-only component.
       - run: python3 tools/test_build.py
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh swift
+      # The Stories workflow also runs this app, but waits for a scarcer Mac.
+      - name: Build the Stories example and its Swift package with Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          xcodebuild -version
+          cargo test --locked -p whit-stories -- --ignored --nocapture xcode_builds_the_example_app

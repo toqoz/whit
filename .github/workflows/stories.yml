@@ -33,21 +33,6 @@ jobs:
       - name: Check the page and both connections with test components
         run: cargo test --locked -p whit-stories -- --ignored
 
-  package:
-    if: inputs.startup == '' || inputs.startup == 'none'
-    runs-on: macos-15
-    timeout-minutes: 25
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Build the example app and its Swift package with Xcode
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          xcodebuild -version
-          cargo test --locked -p whit-stories -- --ignored --nocapture xcode_builds_the_example_app
-
   viewer:
     strategy:
       fail-fast: false
