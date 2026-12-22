@@ -225,7 +225,7 @@ store.unsubscribe(view);
 
 A store owns one cache for one result type and one account. Create a fresh store when switching accounts. Include every input that affects a result in its key. The constructor bounds idle cached keys. Live subscriptions and running jobs are additional.
 
-- **Initial loads** are immediate. Debounce applies to uncached key changes. A cached value is available immediately.
+- **Initial loads** are immediate. Debounce applies to uncached key changes. Invalidating a key that has never been read does not end the wait. A cached value is available immediately.
 - **Previous data** belongs to each observer. Set `keep_previous = false` on a paged query or call `set_filter_with` with `Options::default()` to clear rows on a filter switch. A new observer cannot inherit another view's previous results.
 - **Refreshes** preserve the last success on error. An equal result keeps its data revision. Invalidate to retry a failed request.
 - **Invalidation** advances the key's generation. Each key has at most one running reader. When writes overtake it, an observed key can display a successful sample while the next read remains queued. Obsolete errors are ignored. A false return from complete means the sample did not satisfy the latest generation. Call `discard` to remove all cached values and prevent in-flight results from restoring them. Detach old views when a session ends. Use `changed` with a collection or item read set after a successful commit, or match keys directly with `invalidate`.

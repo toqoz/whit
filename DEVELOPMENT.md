@@ -201,9 +201,9 @@ previous value is marked and opted into, an idle observer shows the current
 source or a failure no write has overtaken, an error from a cancelled read
 stays hidden, every visible change is notified, a key has one read at a time,
 the idle cache stays bounded, only a switch to a key without data, error or
-read waits for the debounce, a write ends that wait, and admission agrees
-with the deadline and pause. Every observer eventually settles while reads
-start and finish and time advances. The three small budgets run in CI. A
+read waits for the debounce, only the interval or another observer's read ends
+that wait, and admission agrees with the deadline and pause. Every observer
+eventually settles while reads start and finish and time advances. The three small budgets run in CI. A
 wider configuration takes about a minute and a half in release:
 
 ```sh

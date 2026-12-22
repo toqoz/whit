@@ -73,6 +73,7 @@ SUITES = {
 # The Query Store under writes, key switches, discards, prefetch and pauses.
 STORE = "query/rust/whit-query/src/lib.rs"
 PENDING = "            e.stale && e.running.is_none()\n"
+REFRESH_DUE = "let refresh = !e.stale || e.data.is_some() || e.running.is_some();"
 DEBOUNCE = "let due = if cached || entry.running.is_some() || entry.error.is_some() {"
 QUERY = {
     "model::prefetch_and_discard": [
@@ -84,7 +85,7 @@ QUERY = {
          "            w.dirty = true;\n        }\n        Some(Job {", "        Some(Job {"),
         ("CacheBound", "        if idle.len() > self.idle_limit {", "        if false {"),
         ("SwitchDebounce", DEBOUNCE, "let due = if true {"),
-        ("RefreshImmediate", "                w.due = now;\n", ""),
+        ("DebounceKept", REFRESH_DUE, "let refresh = true;"),
         ("CurrentCompletion", "            e.generation += 1;\n",
          "            if e.running.is_none() { e.generation += 1; }\n"),
         ("OneReadPerKey", PENDING, "            e.stale\n"),
@@ -106,6 +107,7 @@ QUERY = {
     "model::switch_after_failure": [
         ("PreviousOptIn", "let previous = if options.keep_previous {", "let previous = if true {"),
         ("SwitchDebounce", DEBOUNCE, "let due = if cached || entry.running.is_some() {"),
+        ("RefreshImmediate", REFRESH_DUE, "let refresh = !e.stale || e.data.is_some();"),
         ("IdleIsCurrent", "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n        true",
          "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n"
          "        if let Some(e) = self.entries.get_mut(&old.key) { e.stale = false; }\n        true"),
