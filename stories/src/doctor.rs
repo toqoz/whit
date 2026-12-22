@@ -30,9 +30,9 @@ impl Report {
                 text += &format!("\n  Fix: {fix}");
             }
             if self.verbose {
-                println!("{text}");
+                tell!("{text}");
             } else {
-                eprintln!("{text}");
+                say!("{text}");
             }
         }
         self.results.insert(label, (ok, fix));

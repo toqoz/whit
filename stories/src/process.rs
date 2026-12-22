@@ -146,15 +146,13 @@ pub async fn capture(mut command: Command, limit: Duration) -> Result<Output, Fa
     let (mut stdout, mut stderr) = (vec![], vec![]);
     let mut out = group.child.stdout.take().unwrap();
     let mut err = group.child.stderr.take().unwrap();
-    // Dropping the group on a timeout kills whatever is still running.
+    // Reap the leader last. Until then the group is ours, so dropping it on a
+    // timeout also kills a child that kept the output open.
     let finished = timeout(limit, async {
-        tokio::try_join!(
-            out.read_to_end(&mut stdout),
-            err.read_to_end(&mut stderr),
-            group.wait()
-        )
+        tokio::try_join!(out.read_to_end(&mut stdout), err.read_to_end(&mut stderr))?;
+        group.wait().await
     });
-    let (_, _, status) = finished
+    let status = finished
         .await
         .map_err(|_| Failure::Timeout(limit))?
         .map_err(Failure::Start)?;
@@ -232,8 +230,9 @@ impl Group {
 
 impl Drop for Group {
     fn drop(&mut self) {
-        // Until the leader is reaped, nobody else can own this group ID.
-        if !self.reaped && self.exited().is_none() {
+        // Until the leader is reaped, nobody else can own this group ID. It may
+        // have exited already and left a child behind.
+        if !self.reaped {
             let _ = kill_process_group(self.id, Signal::KILL);
         }
     }
@@ -382,6 +381,22 @@ mod tests {
         out.read_line(&mut String::new()).await.unwrap();
         assert!(group.stop().await);
         assert_eq!(test_kill_process_group(group.id), Err(Errno::SRCH));
+    }
+
+    #[tokio::test]
+    async fn a_timeout_kills_what_a_finished_process_left_behind() {
+        let env = Env::current();
+        let dir = tempfile::tempdir().unwrap();
+        let alive = dir.path().join("alive");
+        let mut command = env.command("sh");
+        // The child keeps our pipe, so its output never ends.
+        command
+            .args(["-c", "(sleep 1; echo > \"$1\"; sleep 60) & exit 0", "sh"])
+            .arg(&alive);
+        let result = capture(command, Duration::from_millis(300)).await;
+        assert!(matches!(result, Err(Failure::Timeout(_))));
+        sleep(Duration::from_millis(1500)).await;
+        assert!(!alive.exists());
     }
 
     #[tokio::test]

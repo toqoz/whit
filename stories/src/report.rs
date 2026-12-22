@@ -6,6 +6,23 @@ use std::{
 };
 use tokio::time::Instant;
 
+/// Print to stdout, or go on if nobody can read it. `println!` would panic
+/// once the terminal has closed, in the middle of stopping a device.
+macro_rules! tell {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), $($text)*);
+    }};
+}
+
+/// Like `tell!`, for everything that is not a result.
+macro_rules! say {
+    ($($text:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($text)*);
+    }};
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum)]
 pub enum Platform {
     Ios,
@@ -92,13 +109,13 @@ impl Reporter {
             }
             tail.push_back(text.to_owned());
         } else {
-            eprintln!("[{}] {text}", self.platform);
+            say!("[{}] {text}", self.platform);
         }
     }
 
     /// A line that matters even in a passing smoke test.
     pub fn note(&self, text: impl Display) {
-        eprintln!("[{}] {text}", self.platform);
+        say!("[{}] {text}", self.platform);
     }
 
     pub fn mark(&self, step: &'static str) {
@@ -109,7 +126,7 @@ impl Reporter {
 
     pub fn failed(&self, error: &anyhow::Error) {
         for line in self.tail.lock().unwrap().drain(..) {
-            eprintln!("[{}] {line}", self.platform);
+            say!("[{}] {line}", self.platform);
         }
         self.note(format!("Stopped: {error:#}"));
     }

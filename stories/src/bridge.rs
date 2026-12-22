@@ -8,6 +8,7 @@ use hyper_util::rt::TokioIo;
 use std::{
     io::{self, Read, Write},
     sync::{Arc, Mutex, OnceLock},
+    time::Duration,
 };
 use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
@@ -251,9 +252,11 @@ impl Source {
             .is_ok()
     }
 
-    /// Release any contact and close the component's input.
+    /// Release any contact and close the component's input. Do not wait for a
+    /// component that has stopped reading. Its process is stopped next.
     pub async fn close(&self) {
-        let _ = self.input.send(Action::Close).await;
+        let close = self.input.send(Action::Close);
+        let _ = tokio::time::timeout(Duration::from_secs(1), close).await;
     }
 
     fn submit(&self, event: Input) -> bool {
@@ -417,5 +420,21 @@ mod tests {
             data.extend([1, 2, 3]);
             assert!(read_frame(&mut data.as_slice()).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn closing_does_not_wait_for_a_component_that_stopped_reading() {
+        let (pixels, _keep) = io::pipe().unwrap();
+        let (_full, mut controls) = io::pipe().unwrap();
+        // Fill the pipe, as touches would.
+        rustix::io::ioctl_fionbio(&controls, true).unwrap();
+        while controls.write(&[b'\n'; 4096]).is_ok() {}
+        rustix::io::ioctl_fionbio(&controls, false).unwrap();
+        let (source, _ended) = connect(pixels, controls, None);
+        while source.input.try_send(Action::Reset).is_ok() {}
+        std::thread::sleep(Duration::from_millis(50));
+        while source.input.try_send(Action::Reset).is_ok() {}
+        let closed = tokio::time::timeout(Duration::from_secs(5), source.close());
+        assert!(closed.await.is_ok());
     }
 }

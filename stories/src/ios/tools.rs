@@ -61,7 +61,7 @@ pub async fn listing<T: DeserializeOwned>(env: &Env, kind: &str) -> Option<T> {
             serde_json::from_value(lists.remove(kind)?).ok()
         }
         Err(error) => {
-            eprintln!("simctl list {kind}: {error}");
+            say!("simctl list {kind}: {error}");
             None
         }
     }
@@ -73,7 +73,7 @@ async fn targets<T: DeserializeOwned>(env: &Env, kind: &str) -> Option<Vec<T>> {
     if let Some(items) = listing(env, kind).await {
         return Some(items);
     }
-    eprintln!("Retrying simctl list {kind}");
+    say!("Retrying simctl list {kind}");
     listing(env, kind).await
 }
 

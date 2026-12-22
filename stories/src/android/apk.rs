@@ -75,7 +75,7 @@ pub async fn prepare(env: &Env, cancel: &Cancel, dir: &Path) -> Result<()> {
         return Ok(());
     }
     let before = inputs(dir)?;
-    eprintln!("[android] Building the APK");
+    say!("[android] Building the APK");
     let mut command = env.command(dir.join("gradlew"));
     command
         .args([":app:assembleDebug", "--no-daemon"])

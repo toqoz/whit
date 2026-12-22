@@ -22,7 +22,7 @@ pub struct Driver {
 
 impl Driver {
     pub async fn install(env: &Env, cancel: &Cancel, script: PathBuf) -> Result<Self> {
-        println!("[smoke] Preparing Playwright in a temporary directory");
+        tell!("[smoke] Preparing Playwright in a temporary directory");
         let dir = tempfile::Builder::new().prefix("whit-smoke-").tempdir()?;
         let mut command = env.command("npm");
         command
@@ -85,7 +85,7 @@ impl Driver {
                         }
                     }
                 }
-                eprintln!("{line}");
+                say!("{line}");
             })
             .await;
             browser.wait().await
@@ -106,7 +106,7 @@ impl Driver {
 
 /// Print one result and pass it on.
 pub fn verdict(platform: Platform, ok: bool, label: &str) -> bool {
-    println!("[{platform}] {}  {label}", if ok { "OK" } else { "FAIL" });
+    tell!("[{platform}] {}  {label}", if ok { "OK" } else { "FAIL" });
     ok
 }
 
@@ -175,13 +175,13 @@ pub fn show_ios(trace: &Trace) {
         .lines()
         .filter(|line| recovery.iter().any(|start| line.starts_with(start)))
     {
-        eprintln!("[ios] {line}");
+        say!("[ios] {line}");
     }
-    eprintln!("[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw,");
-    eprintln!("[ios]   Q = story request, V = component added, P = its commit is done):");
+    say!("[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw,");
+    say!("[ios]   Q = story request, V = component added, P = its commit is done):");
     let events: Vec<_> = trace.guest.lines().collect();
     for event in &events[events.len().saturating_sub(16)..] {
-        eprintln!("[ios] {event}");
+        say!("[ios] {event}");
     }
 }
 

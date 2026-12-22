@@ -1,6 +1,7 @@
 //! Measure what a person waits for: the time to the first press.
 use crate::{
     App, android, ios,
+    process::Env,
     report::{Platform, Timings},
     smoke::Driver,
 };
@@ -23,10 +24,22 @@ pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<b
     }
     let result = trials(&app, driver, platform).await;
     if platform == Platform::Ios {
-        ios::phone::Saved::open(&app.env)?.clean(&app.env).await?;
-        println!("[ios] OK  Removed benchmark iPhone");
+        if let Err(error) = remove(&app.env).await {
+            // The record names the iPhone, so it must outlive this run.
+            let kept = cache.keep();
+            return Err(error.context(format!(
+                "could not remove the benchmark iPhone. Shut it down in Simulator, then run: \
+                 WHIT_STORIES_IOS_CACHE='{}' whit stories clean",
+                kept.display()
+            )));
+        }
+        tell!("[ios] OK  Removed benchmark iPhone");
     }
     result
+}
+
+async fn remove(env: &Env) -> Result<()> {
+    ios::phone::Saved::open(env)?.clean(env).await
 }
 
 async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> {
@@ -37,7 +50,7 @@ async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> 
     let mut presses = vec![];
     for (i, trial) in trials.iter().enumerate() {
         let label = format!("{platform}-{}-{trial}", i + 1);
-        println!("[startup] Starting {label}");
+        tell!("[startup] Starting {label}");
         let mut app = app.clone();
         if let Some(screens) = &mut app.screens {
             screens.push(&label);
@@ -67,7 +80,7 @@ async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> 
             .iter()
             .map(|(name, time)| ((*name).to_owned(), (*time).into()))
             .collect();
-        println!(
+        tell!(
             "[startup] {}",
             serde_json::json!({ "trial": label, "seconds": seconds, "ok": ok })
         );
@@ -77,7 +90,7 @@ async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> 
         presses.extend(time("press").filter(|_| i > 0 || platform == Platform::Android));
     }
     let mean = presses.iter().sum::<f64>() / presses.len() as f64;
-    println!(
+    tell!(
         "[startup] {platform} mean first press ({} runs): {mean:.2}s",
         presses.len()
     );

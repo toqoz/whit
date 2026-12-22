@@ -26,3 +26,8 @@ tokio-tungstenite = { version = "0.28", default-features = false, features = ["h
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }
+
+[lints.clippy]
+# They panic once the terminal has closed. See the macros in report.rs.
+print_stdout = "deny"
+print_stderr = "deny"

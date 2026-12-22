@@ -73,7 +73,7 @@ async fn inventory(env: &Env) -> Result<Devices> {
     // the read, without inferring anything from an empty response.
     for attempt in 0..3 {
         if attempt > 0 {
-            eprintln!("Retrying simctl list devices");
+            say!("Retrying simctl list devices");
             sleep(Duration::from_secs(attempt)).await;
         }
         if let Some(devices) = listing::<Devices>(env, "devices").await
@@ -149,9 +149,10 @@ impl Phone {
                 Ok(self)
             }
             _ => {
-                eprintln!(
+                say!(
                     "Checking for an incomplete {} of {}",
-                    args[0], self.identity.name
+                    args[0],
+                    self.identity.name
                 );
                 let error = match reply {
                     Err(error) => {
@@ -272,7 +273,7 @@ impl Phone {
         }
         if state.is_some() {
             if let Err(error) = simctl(env, &["delete", &udid], 90).await {
-                eprintln!("Checking for an incomplete deletion of {udid}: {error}");
+                say!("Checking for an incomplete deletion of {udid}: {error}");
             }
             ensure!(
                 self.state(env).await?.is_none(),
@@ -427,7 +428,7 @@ impl Saved {
                         return Ok(Some(phone));
                     }
                     phone.delete(env).await?;
-                    eprintln!("Removed Stories iPhone {}", phone.udid()?);
+                    say!("Removed Stories iPhone {}", phone.udid()?);
                 }
                 Some(state) => bail!(
                     "Stories iPhone {} is {state}. Shut it down or use --fresh",

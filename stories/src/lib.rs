@@ -1,4 +1,7 @@
 //! Show native iOS and Android components side by side in a local browser page.
+#[macro_use]
+mod report;
+
 mod android;
 mod assets;
 mod benchmark;
@@ -6,7 +9,6 @@ mod bridge;
 mod doctor;
 mod ios;
 mod process;
-mod report;
 mod session;
 mod smoke;
 #[cfg(test)]
@@ -212,7 +214,7 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
     } else {
         ok &= app.show(&ready, Some(&driver), None).await?;
     }
-    println!("[smoke] {}", if ok { "OK" } else { "FAIL" });
+    tell!("[smoke] {}", if ok { "OK" } else { "FAIL" });
     Ok(ok)
 }
 
@@ -274,7 +276,7 @@ impl App {
         };
         let browser = async {
             let Some(driver) = driver else {
-                println!("{}", viewer.url());
+                tell!("{}", viewer.url());
                 return true;
             };
             let url = viewer.url();
@@ -292,7 +294,7 @@ impl App {
             if let Err(error) = &result
                 && !error.is::<process::Cancelled>()
             {
-                eprintln!("[smoke] {error:#}");
+                say!("[smoke] {error:#}");
             }
             // A preview that was lost on the way has not passed.
             let ok = result.is_ok() && platforms.iter().all(|name| viewer.is_live(*name));
