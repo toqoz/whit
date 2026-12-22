@@ -1,0 +1,166 @@
+use super::*;
+use crate::testing::Tools;
+
+#[test]
+fn accepts_one_socket_from_the_owner_of_this_control_socket() {
+    let root = Path::new("/example/run/whit-a");
+    let app = "p31\nn/example/run/whit-a/control.sock\nn/tmp/ds-abs-31-abcd.sock\n";
+    let other = "p42\nn/example/run/whit-b/control.sock\nn/tmp/ds-abs-42-aabb.sock\n";
+    assert_eq!(
+        mac_socket(&format!("{other}{app}"), root).unwrap(),
+        "/tmp/ds-abs-31-abcd.sock"
+    );
+    for table in [
+        other.to_owned(),
+        format!("{app}n/tmp/ds-abs-31-abce.sock\n"),
+        app.replace("abs-31", "abs-32"),
+        app.replace("/tmp/", "/other/"),
+        app.replace("abcd", ""),
+    ] {
+        assert!(mac_socket(&table, root).is_err(), "{table}");
+    }
+}
+
+#[test]
+fn removes_only_the_socket_that_it_found() {
+    let tools = Tools::new();
+    let path = tools.path("s");
+    let name = path.to_str().unwrap();
+    tools.write("s", "");
+    assert!(Socket::own(name).is_err());
+    fs::remove_file(&path).unwrap();
+    let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+    let socket = Socket::own(name).unwrap();
+    assert!(socket.remove() && socket.remove());
+    // Keep the first inode in use, so that the next file cannot get it.
+    fs::write(tools.path("other"), "").unwrap();
+    fs::rename(tools.path("other"), &path).unwrap();
+    drop(listener);
+    let replaced = !socket.remove();
+    assert!(replaced && path.exists());
+}
+
+/// A session with a fake `android` command, where the app itself runs here.
+#[cfg(target_os = "linux")]
+mod session {
+    use super::*;
+    use crate::{
+        Android,
+        report::Platform,
+        testing::{frame, until_live},
+    };
+    use std::{
+        io::{Read, Write},
+        os::{
+            linux::net::SocketAddrExt,
+            unix::net::{SocketAddr, UnixListener},
+        },
+    };
+
+    const APKSIM: &str = r#"
+echo "$*" > "$TEST/arguments"
+echo $$ > "$TEST/app.pid"
+[[ $ANDROID_CLI_APKSIM == 1 && $1 == --no-metrics && $2 == apksim && -f $4 && $5 == --instance ]] || exit 1
+files="$HOME/.apksim/run/$6/data/data/dev.whit.stories/files"
+mkdir -p "$files"
+if [[ -f "$TEST/exit" ]]; then echo "renderer failed"; exit 2; fi
+echo '[{"id":"button","title":"Button","framework":"Compose"}]' > "$files/stories.json"
+cat "$TEST/bounds" > "$files/bounds.new"
+mv "$files/bounds.new" "$files/bounds"
+exec sleep 30"#;
+
+    fn setup() -> Tools {
+        let tools = Tools::new();
+        tools.script("android", APKSIM);
+        crate::android::apk::tests::fake_build(&tools.path("sources/android"));
+        // Someone else's instance.
+        tools.write("home/.apksim/run/another/file", "");
+        tools
+    }
+
+    fn instances(tools: &Tools) -> Vec<std::ffi::OsString> {
+        let entries = fs::read_dir(tools.path("home/.apksim/run")).unwrap();
+        entries.map(|entry| entry.unwrap().file_name()).collect()
+    }
+
+    async fn launch(tools: &Tools) -> (Ending, bool) {
+        let run = async |session: &Session<'_>| crate::android::run(session, Android::Apksim).await;
+        let sources = tools.path("sources");
+        until_live(
+            Platform::Android,
+            &tools.env,
+            false,
+            &sources,
+            run,
+            async || {},
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn shows_the_app_and_removes_only_its_own_instance() {
+        let tools = setup();
+        let id = random_hex(18).unwrap();
+        tools.write("bounds", format!("60 672 960 576 whit_{id}\n"));
+        let address = SocketAddr::from_abstract_name(format!("whit_{id}")).unwrap();
+        let listener = UnixListener::bind_addr(&address).unwrap();
+        let app = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut token = [0; 33];
+            socket.read_exact(&mut token).unwrap();
+            socket.write_all(&frame()).unwrap();
+            // Closing the preview must hang up, although frames are being read.
+            let mut rest = String::new();
+            socket.read_to_string(&mut rest).unwrap();
+            assert!(rest.is_empty());
+            String::from_utf8(token.to_vec()).unwrap()
+        });
+        let (ending, live) = launch(&tools).await;
+        assert!(live && ending.cancelled(), "{:?}", ending.result);
+        assert_eq!(
+            ending.cleanup,
+            Some(Cleanup {
+                ok: true,
+                retained: false
+            })
+        );
+        assert_eq!(instances(&tools), ["another"]);
+        let token = app.join().unwrap();
+        assert!(
+            tools
+                .read("arguments")
+                .contains(&format!("--es session {}", token.trim()))
+        );
+        let pid = tools.read("app.pid").trim().parse().unwrap();
+        let pid = rustix::process::Pid::from_raw(pid).unwrap();
+        assert!(rustix::process::test_kill_process(pid).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_early_exit_or_bad_bounds_publish_nothing_and_clean_up() {
+        for (bounds, exit, message) in [
+            ("", true, "apksim stopped"),
+            (
+                "60 672 960 576 ../outside",
+                false,
+                "unexpected Compose bounds",
+            ),
+            (
+                "0 0 1080 1920 whit_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+                false,
+                "unexpected Compose bounds",
+            ),
+        ] {
+            let tools = setup();
+            tools.write("bounds", bounds);
+            if exit {
+                tools.write("exit", "");
+            }
+            let (ending, live) = launch(&tools).await;
+            let error = ending.result.unwrap_err().to_string();
+            assert!(!live && error.contains(message), "{error}");
+            assert!(ending.cleanup.unwrap().ok);
+            assert_eq!(instances(&tools), ["another"]);
+        }
+    }
+}

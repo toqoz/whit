@@ -4,15 +4,13 @@ on:
     branches: [main]
     paths: &paths
       - 'stories/**'
-      - 'cli/build.rs'
-      - 'cli/src/stories.rs'
       - '.github/workflows/stories.yml'
   pull_request:
     paths: *paths
   workflow_dispatch:
     inputs:
       startup:
-        description: Compare startup times instead of running the checks
+        description: Measure startup times instead of running the checks
         type: choice
         options: [none, ios, android, emulator]
         default: none
@@ -22,7 +20,7 @@ concurrency:
   group: stories-${{ github.ref }}-${{ inputs.startup }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  launcher:
+  page:
     if: inputs.startup == '' || inputs.startup == 'none'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -30,25 +28,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - name: Check the launchers and cleanup without devices
-        run: |
-          python3 -m unittest discover -s stories -p 'test_stories*.py'
-          python3 -m unittest discover -s stories/ios
-          python3 -m unittest discover -s stories/android
-      - name: Check the page and both connections with test frames
-        run: |
-          tmp=$(mktemp -d)
-          npm install --prefix "$tmp" --no-save --no-audit --no-fund --ignore-scripts playwright-core@1.57.0
-          cargo build --locked --release --manifest-path stories/bridge/Cargo.toml
-          python3 stories/test_viewer_pair.py > "$tmp/url" &
-          viewer=$!
-          trap 'kill -TERM "$viewer" || true; wait "$viewer" || true' EXIT
-          for i in {1..120}; do
-            [[ -s "$tmp/url" ]] && break
-            kill -0 "$viewer"
-            sleep .1
-          done
-          WHIT_REQUIRE_STORIES=1 node stories/smoke.mjs "$tmp" "$tmp/screens" "$(cat "$tmp/url")" both
+      # The Check workflow runs the other tests of this crate.
+      - name: Check the page and both connections with test components
+        run: cargo test --locked -p whit-stories -- --ignored
 
   viewer:
     strategy:
@@ -106,7 +88,6 @@ jobs:
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;default;x86_64" > /dev/null
-          stories/android/gradlew -p stories/android :app:assembleDebug --no-daemon
       - name: Check Android
         if: matrix.mode == 'android' || matrix.mode == 'emulator'
         env:
@@ -125,10 +106,10 @@ jobs:
             # Replace the Activity during a drag.
             export WHIT_TEST_RECREATE=1
           fi
-          python3 stories/stories.py doctor --smoke "$@"
-      - name: Compare iOS startup
+          cargo run --locked -p whit-build -- stories doctor --smoke "$@"
+      - name: Measure iOS startup
         if: matrix.mode == 'ios'
-        run: caffeinate -du python3 stories/stories.py doctor --smoke --benchmark --only ios
+        run: caffeinate -du cargo run --locked -p whit-build -- stories doctor --smoke --benchmark --only ios
       - name: Check iOS and Android together with the installed CLI
         if: matrix.mode == 'both'
         env:
@@ -148,10 +129,10 @@ jobs:
           caffeinate -du whit stories doctor --smoke
           WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
             caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
-          grep -Fx '[ios] Fixture reused' reuse.log
-      - name: Verify launcher shutdown on macOS
+          grep -Fx '[ios] Reused the installed app' reuse.log
+      - name: Check process and iPhone cleanup on macOS
         if: always() && matrix.mode == 'both'
-        run: python3 -m unittest discover -s stories -p 'test_stories*.py' -v
+        run: cargo test --locked -p whit-stories
       - uses: actions/upload-artifact@v4
         if: always() && matrix.mode != 'ios'
         with:

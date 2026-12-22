@@ -37,20 +37,20 @@ HOST_CHECKS=both CHECK_RUNS=10 bash check.sh
 
 ## Work on Stories
 
-Run the viewer from this checkout with `python3 stories/stories.py`. The
-installed `whit stories` uses the sources embedded when the CLI was built.
-[build.rs](cli/build.rs) embeds everything in `stories` except tests, docs
-and build products. The launcher tests need no SDK or device.
+Run the viewer from this checkout with `cargo run -p whit-build -- stories`.
+[build.rs](stories/build.rs) embeds both apps and the browser script, so a
+change to any of them needs a new build of the CLI. The tests replace Xcode,
+the Simulator and the Android SDK with shell scripts. The second command also
+drives the page in Chrome and needs Node.js, npm and network access.
 
 ```sh
-python3 -m unittest discover -s stories -p 'test_stories*.py'
-python3 -m unittest discover -s stories/ios
-python3 -m unittest discover -s stories/android
+cargo test -p whit-stories
+cargo test -p whit-stories -- --ignored
 ```
 
-[CI](.github/workflows/stories.yml) also checks the page with test frames,
-Compose on apksim and an Android 15 emulator, and both platforms on one Mac
-with the installed CLI. Run the workflow by hand to compare startup times.
+[CI](.github/workflows/stories.yml) also checks Compose on apksim and an
+Android 15 emulator, and both platforms on one Mac with the installed CLI. Run
+the workflow by hand to measure startup times.
 
 ## Measure paging
 

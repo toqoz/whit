@@ -11,6 +11,7 @@ members = [
     "query/rust/whit-query-uniffi",
     "query/rust/whit-query-bindgen",
     "sqlite",
+    "stories",
     "sync",
     "query/rust/whit-query-sqlite",
 ]

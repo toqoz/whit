@@ -27,3 +27,4 @@ toml = "1"
 uniffi_bindgen = { version = "0.33", default-features = false }
 uniffi_meta = "0.33"
 whit-query-bindgen = { path = "../query/rust/whit-query-bindgen", version = "0.1.0" }
+whit-stories = { path = "../stories", version = "0.1.0" }
