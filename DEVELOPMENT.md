@@ -110,8 +110,8 @@ Runner and SQLite outbox together the way the standard Worker runs a job, so
 every report comes from an actual batch. Two keys, a scan limit of one and
 budgets for writes, delivery and pull faults, a remote removal, a refresh and
 a resume. Inputs and one-second ticks can also arrive while a delivery waits
-for its reply or a pull runs. A reference history tracks writes and replies
-on its own. It checks that no delivery starts before its backoff, no job is
+for its reply or a pull runs. A step can also drop a delivery unsettled. A
+reference history tracks writes and replies on its own. It checks that no delivery starts before its backoff, no job is
 started for nothing at one instant, the Driver is never idle while a write or
 refresh is owed, every write is delivered or removed, every refresh pulls, and
 the Runner forgets retries of removed rows. A wider configuration with both
@@ -201,9 +201,9 @@ previous value is marked and opted into, an idle observer shows the current
 source or a failure no write has overtaken, an error from a cancelled read
 stays hidden, every visible change is notified, a key has one read at a time,
 the idle cache stays bounded, only a switch to a key without data, error or
-read waits for the debounce, a write ends that wait, and admission agrees
-with the deadline and pause. Every observer eventually settles while reads
-start and finish and time advances. The three small budgets run in CI. A
+read waits for the debounce, only the interval or another observer's read ends
+that wait, and admission agrees with the deadline and pause. Every observer
+eventually settles while reads start and finish and time advances. The three small budgets run in CI. A
 wider configuration takes about a minute and a half in release:
 
 ```sh

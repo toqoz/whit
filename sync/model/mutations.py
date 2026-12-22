@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODEL = "driver::model"
 CHOOSE = "if self.refresh || self.sync || sync_retry.is_due(now) {"
 TAKE = "self.sync_retry.alarm.take();"
+UNSETTLED = "            self.back_off(queue, id);"
 WAIT = "return due.map_or(Next::Idle, Next::WaitUntil);"
 
 # The model must report the expected violation. A compiler error, a missing
@@ -58,6 +59,8 @@ SUITES = {
     f"{MODEL}::runner::deliveries_with_the_real_runner": [
         ("NotBefore", "            Decision::Retry => batch.back_off(pending.queue.name, id),",
          "            Decision::Retry => {}", "sync/src/lib.rs"),
+        ("NotBefore", UNSETTLED, "            let _ = (queue, id);", "sync/src/lib.rs"),
+        ("IdleWithWork", UNSETTLED, UNSETTLED + " self.take_alarm(id);", "sync/src/lib.rs"),
         ("RetryForgotten", "            for id in std::mem::take(&mut self.unseen) {\n"
          "                self.batch.forget(id);\n            }",
          "            self.unseen.clear();", "sync/src/lib.rs"),
@@ -70,6 +73,7 @@ SUITES = {
 # The Query Store under writes, key switches, discards, prefetch and pauses.
 STORE = "query/rust/whit-query/src/lib.rs"
 PENDING = "            e.stale && e.running.is_none()\n"
+REFRESH_DUE = "let refresh = !e.stale || e.data.is_some() || e.running.is_some();"
 DEBOUNCE = "let due = if cached || entry.running.is_some() || entry.error.is_some() {"
 QUERY = {
     "model::prefetch_and_discard": [
@@ -81,7 +85,7 @@ QUERY = {
          "            w.dirty = true;\n        }\n        Some(Job {", "        Some(Job {"),
         ("CacheBound", "        if idle.len() > self.idle_limit {", "        if false {"),
         ("SwitchDebounce", DEBOUNCE, "let due = if true {"),
-        ("RefreshImmediate", "                w.due = now;\n", ""),
+        ("DebounceKept", REFRESH_DUE, "let refresh = true;"),
         ("CurrentCompletion", "            e.generation += 1;\n",
          "            if e.running.is_none() { e.generation += 1; }\n"),
         ("OneReadPerKey", PENDING, "            e.stale\n"),
@@ -103,6 +107,7 @@ QUERY = {
     "model::switch_after_failure": [
         ("PreviousOptIn", "let previous = if options.keep_previous {", "let previous = if true {"),
         ("SwitchDebounce", DEBOUNCE, "let due = if cached || entry.running.is_some() {"),
+        ("RefreshImmediate", REFRESH_DUE, "let refresh = !e.stale || e.data.is_some();"),
         ("IdleIsCurrent", "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n        true",
          "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n"
          "        if let Some(e) = self.entries.get_mut(&old.key) { e.stale = false; }\n        true"),
