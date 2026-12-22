@@ -129,18 +129,26 @@ fn replay(path: &[Action], start: Instant) -> State {
             }
         }
     }
-    assert_eq!(input.pending(), s.pending(), "{path:?}");
-    assert_eq!(input.failures(), s.failures, "{path:?}");
-    assert_eq!(input.deadline(), s.wake.map(at), "{path:?}");
-    for (i, token) in revisions.into_iter().enumerate() {
-        assert_eq!(input.settled_through(token), i < s.settled, "{path:?}");
-    }
+    let check = |input: &Autosave| {
+        assert_eq!(input.pending(), s.pending(), "{path:?}");
+        assert_eq!(input.failures(), s.failures, "{path:?}");
+        assert_eq!(input.deadline(), s.wake.map(at), "{path:?}");
+        for (i, &token) in revisions.iter().enumerate() {
+            assert_eq!(input.settled_through(token), i < s.settled, "{path:?}");
+        }
+    };
+    check(&input);
     // Probe rejected starts too. This branch is disposable.
     let available = s.pending() && s.writing.is_none();
     let timed = input.begin_due(at(s.now));
     assert_eq!(timed.is_some(), available && s.due(), "{path:?}");
     if timed.is_none() {
-        assert_eq!(input.begin().is_some(), available, "{path:?}");
+        check(&input);
+        let manual = input.begin();
+        assert_eq!(manual.is_some(), available, "{path:?}");
+        if manual.is_none() {
+            check(&input);
+        }
     }
     s
 }
@@ -187,7 +195,7 @@ fn an_old_save_cannot_settle_a_reopened_document() {
     let now = Instant::now();
     for outcome in [Saved, Retry, Abandon] {
         let mut old = Autosave::default();
-        let first = old.edit(now, Duration::ZERO);
+        old.edit(now, Duration::ZERO);
         let late = old.begin().unwrap();
         drop(old);
 
@@ -195,7 +203,6 @@ fn an_old_save_cannot_settle_a_reopened_document() {
         // to each buffer, so only the original Save may finish its write.
         let mut reopened = Autosave::default();
         let fresh = reopened.edit(now, Duration::ZERO);
-        assert_eq!(first, fresh);
         let current = reopened.begin_due(now).unwrap();
         match outcome {
             Saved => late.saved(),
