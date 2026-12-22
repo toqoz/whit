@@ -637,8 +637,8 @@ impl World {
                     job_actions.push(Pull(Pulled::Fail));
                 }
                 if self.budget.removals > 0 {
-                    for k in 0..2 {
-                        if self.history.owed[k] {
+                    for (k, &owed) in self.history.owed.iter().enumerate() {
+                        if owed {
                             job_actions.push(Pull(Pulled::Remove(k)));
                         }
                     }
