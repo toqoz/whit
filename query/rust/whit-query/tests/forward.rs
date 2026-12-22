@@ -131,3 +131,34 @@ fn provisional_head_never_becomes_a_fresh_cache_hit() {
         assert_eq!(p.snapshot(view, t).unwrap().value.unwrap().items, [2]);
     }
 }
+
+#[test]
+fn a_head_overtaken_by_every_write_still_updates() {
+    let t = Instant::now();
+    let mut p = feed();
+    let id = p.observe("a".into(), None, t);
+    let overtaken_read = |p: &mut Feed, filter: &str, item| {
+        let job = p.take_ready(t).unwrap();
+        assert_eq!(job.key().filter, filter);
+        p.refresh(t);
+        let page = ForwardPage {
+            items: vec![item],
+            next: None,
+        };
+        assert!(!p.complete(job, Ok(page)));
+        assert_eq!(p.snapshot(id, t).unwrap().value.unwrap().items, [item]);
+    };
+    for n in 0..5 {
+        overtaken_read(&mut p, "a", n);
+    }
+    // Rows of the previous filter do not outlast a read of the new one.
+    p.set_filter(id, "b".into(), t);
+    for n in 10..15 {
+        overtaken_read(&mut p, "b", n);
+    }
+    // A failed read keeps the rows.
+    let job = p.take_ready(t).unwrap();
+    p.refresh(t);
+    p.complete(job, Err("offline"));
+    assert_eq!(p.snapshot(id, t).unwrap().value.unwrap().items, [14]);
+}
