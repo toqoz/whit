@@ -111,3 +111,18 @@ It checks the baseline, then changes one part of the Driver at a time.
 Each change must fail the model test for the expected reason. Update the
 source fragments if the corresponding implementation moves. Neither check
 requires modifying the working tree.
+
+## Check shared query cancellation
+
+```sh
+cargo test --locked -p whit-query --test shared_read -- --nocapture
+```
+
+The [shared read model](query/rust/whit-query/tests/shared_read.rs) replays
+each path on a fresh Store with a fixed clock, one key, at most two observers
+and no idle cache. Branches never share a cancellation flag. A returning
+observer waits for the cancelled worker to finish. A late success supplies
+the value. An interruption must leave a new read eligible without exposing
+the error. The test checks admission and the snapshots of all live observers.
+It assumes no eventual worker response and makes no claim about key switches
+or invalidation.
