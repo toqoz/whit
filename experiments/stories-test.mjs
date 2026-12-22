@@ -20,6 +20,10 @@ const page = await browser.newPage({viewport:{width:1280,height:840},hasTouch:tr
 const card = name => page.locator('section[data-platform="'+name+'"]');
 const canvas = name => card(name).locator('canvas');
 const blue = 0x659fff, mint = 0x45f0af, orange = 0xff925c;
+// Screenshots are evidence for a person. The canvas checks decide the result,
+// so a loaded host that cannot encode one in time only loses the picture.
+const capture = name => page.screenshot({path:resolve(out,name),fullPage:true})
+  .catch(error => console.error('Screenshot '+name+':',error.message.split('\n')[0]));
 await page.addInitScript(() => {
   for (const type of ['whit-input','whit-frame']) {
     window.addEventListener(type, ({target,detail}) => {
@@ -120,7 +124,7 @@ async function twoFingers() {
   await send('touchMove',[[.4,.5],[.8,.25]]);
   const end = [[.7,.3],[.25,.65]];
   await send('touchMove',end);
-  await page.screenshot({path:resolve(out,'together.png'),fullPage:true});
+  await capture('together.png');
   await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
   await check(end,orange);
   await cdp.detach();
@@ -174,7 +178,7 @@ try {
       cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
     // Keep screenshot encoding off the measured path to the first press.
     if (!process.env.WHIT_STORIES_TRIAL)
-      await page.screenshot({path:resolve(out,'startup.png'),fullPage:true});
+      await capture('startup.png');
   });
   for (const name of platforms) {
     const status = await card(name).locator('[data-field=status]').innerText();
@@ -200,7 +204,7 @@ try {
     const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
     assert.ok(a.x+a.width <= b.x && Math.abs(a.y-b.y)<2, 'Expected side-by-side previews');
     for (const name of live) await isolated(name, () => drag(name,width));
-    if (width === 480) await page.screenshot({path:resolve(out,'viewer.png'),fullPage:true});
+    if (width === 480) await capture('viewer.png');
     for (const name of live) await isolated(name, () => reset(name));
     console.log(mode, width, 'px, verified drag, release and reset');
   }
@@ -212,7 +216,7 @@ try {
   for (let i=0; i<3; i++) {
     for (const name of live) await isolated(name, () => drag(name));
   }
-  await page.screenshot({path:resolve(out,'narrow.png'),fullPage:true});
+  await capture('narrow.png');
   console.log(mode, 'verified narrow layout and input');
   if (mode === 'both') await changingPeer();
 } finally {
