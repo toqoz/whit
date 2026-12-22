@@ -35,6 +35,23 @@ HOST_CHECKS=both CHECK_RUNS=10 bash check.sh
   The host supplies a compatible Compose runtime and foundation. Run
   `gradle -p restore/kotlin check jar` for [standalone restoration](restore/kotlin/README.md).
 
+## Work on Stories
+
+Run the viewer from this checkout with `python3 stories/stories.py`. The
+installed `whit stories` uses the sources embedded when the CLI was built.
+[build.rs](cli/build.rs) embeds everything in `stories` except tests, docs
+and build products. The launcher tests need no SDK or device.
+
+```sh
+python3 -m unittest discover -s stories -p 'test_stories*.py'
+python3 -m unittest discover -s stories/ios
+python3 -m unittest discover -s stories/android
+```
+
+[CI](.github/workflows/stories.yml) also checks the page with test frames,
+Compose on apksim and an Android 15 emulator, and both platforms on one Mac
+with the installed CLI. Run the workflow by hand to compare startup times.
+
 ## Measure paging
 
 ```sh
