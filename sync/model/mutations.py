@@ -148,6 +148,7 @@ FORWARD = {
          "                chain.pending = true;\n                chain.restart = true;\n", "\n"),
     ],
     "forward::model::filters_discards_and_faults": [
+        ("HeadIsShown", "} else if (sample && self.chains[&id].restart)", "} else if false"),
         ("MalformedKeepsWindow",
          "            if page.next.is_some() && (page.items.is_empty() || page.next == key.anchor) {",
          "            if false {"),

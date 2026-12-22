@@ -286,7 +286,7 @@ Each active observer can retain a window. The idle cache limit applies separatel
 
 Use `#[infinite_query(Recent, forward = 3, limit = 50, margin = 10)]` for an endpoint returning `Result<ForwardPage<Row, Token>, Error>`. The [example](https://github.com/toqoz/whit/blob/main/examples/catalog/src/feed.rs) uses an opaque string token in `Request::anchor`. A missing next token ends the list. Return unique, nonoverlapping rows and an advancing token. A repeated immediate token, over-limit response or empty nonterminal page fails without replacing visible rows.
 
-Here 3 is the number of pages retained per active observer. Earlier pages are discarded. A filter change starts a new chain. Refresh restarts at the head, including after an error. There is no random seek or restoration outside the retained rows.
+Here 3 is the number of pages retained per active observer. Earlier pages are discarded. A filter change starts a new chain. Refresh restarts at the head, including after an error. When writes keep overtaking the head, each successful read is still displayed while the next one remains queued. There is no random seek or restoration outside the retained rows.
 
 ### Bounded list reads
 

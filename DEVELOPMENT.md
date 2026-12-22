@@ -222,7 +222,8 @@ million states, which takes about four minutes.
 
 The [ForwardPager model](query/rust/whit-query/src/forward/model.rs) does the
 same for continuation tokens with two-row pages and a history of two pages,
-adding discards. It checks that a settled window is a gap-free run of the
+adding discards. It checks that every successful read of the head is shown,
+even one a later write overtook, a settled window is a gap-free run of the
 current rows, rows stay ordered, the history stays bounded, a discard clears
 every window, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.

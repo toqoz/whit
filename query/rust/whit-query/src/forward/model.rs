@@ -244,6 +244,7 @@ impl Sim {
         let now = *now;
         let before = [0, 1].map(|o| ids[o].and_then(|id| pager.snapshot(id, now)));
         let mut malformed = None;
+        let mut sampled = None;
         match action {
             Observe(o) => {
                 ids[o] = Some(pager.observe(0, None, now));
@@ -287,7 +288,10 @@ impl Sim {
             }
             Complete(slot, outcome) => {
                 let job = jobs[slot].take().unwrap();
-                let (source, _) = world.reads[slot].take().unwrap();
+                let (source, epoch) = world.reads[slot].take().unwrap();
+                if outcome == Read && epoch == world.epoch {
+                    sampled = Some((job.key().clone(), read(job.key(), source)));
+                }
                 let result = match outcome {
                     Read => Ok(read(job.key(), source)),
                     Fail => Err("failed"),
@@ -343,6 +347,17 @@ impl Sim {
                     .as_ref()
                     .and_then(|s| s.value.as_deref().map(|w| w.items.clone()));
                 check!("MalformedKeepsWindow", shown.items == old, path);
+            }
+            // Shown even when a write overtook the read: writes may never stop.
+            if let Some((key, page)) = &sampled
+                && key.anchor.is_none()
+                && pager.store.watches[&id].key == *key
+            {
+                check!(
+                    "HeadIsShown",
+                    shown.items.as_ref() == Some(&page.items) && shown.after == page.next.is_some(),
+                    path
+                );
             }
             if !changed.contains(&id) {
                 check!("Notified", world.shown[o].as_ref() == Some(&shown), path);
