@@ -244,6 +244,8 @@ impl Sim {
         let now = *now;
         let before = [0, 1].map(|o| ids[o].and_then(|id| pager.snapshot(id, now)));
         let mut malformed = None;
+        let mut sampled = None;
+        let mut fenced = false;
         match action {
             Observe(o) => {
                 ids[o] = Some(pager.observe(0, None, now));
@@ -287,7 +289,11 @@ impl Sim {
             }
             Complete(slot, outcome) => {
                 let job = jobs[slot].take().unwrap();
-                let (source, _) = world.reads[slot].take().unwrap();
+                let (source, epoch) = world.reads[slot].take().unwrap();
+                fenced = epoch != world.epoch;
+                if outcome == Read && !fenced {
+                    sampled = Some((job.key().clone(), read(job.key(), source)));
+                }
                 let result = match outcome {
                     Read => Ok(read(job.key(), source)),
                     Fail => Err("failed"),
@@ -333,6 +339,13 @@ impl Sim {
             if action == Discard {
                 check!("DiscardClears", shown.items.is_none(), path);
             }
+            // A read that began before a discard never shows its rows.
+            if fenced {
+                let old = before[o]
+                    .as_ref()
+                    .and_then(|s| s.value.as_deref().map(|w| w.items.clone()));
+                check!("DiscardFence", shown.items == old, path);
+            }
             if shown.idle && !shown.previous && !shown.error {
                 check!("IdleIsCurrent", world.current(filter, &shown), path);
             }
@@ -343,6 +356,17 @@ impl Sim {
                     .as_ref()
                     .and_then(|s| s.value.as_deref().map(|w| w.items.clone()));
                 check!("MalformedKeepsWindow", shown.items == old, path);
+            }
+            // Shown even when a write overtook the read: writes may never stop.
+            if let Some((key, page)) = &sampled
+                && key.anchor.is_none()
+                && pager.store.watches[&id].key == *key
+            {
+                check!(
+                    "HeadIsShown",
+                    shown.items.as_ref() == Some(&page.items) && shown.after == page.next.is_some(),
+                    path
+                );
             }
             if !changed.contains(&id) {
                 check!("Notified", world.shown[o].as_ref() == Some(&shown), path);

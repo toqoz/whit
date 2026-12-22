@@ -425,6 +425,9 @@ impl Sim {
 
         let errors = [0, 1]
             .map(|o| ids[o].is_some_and(|id| store.snapshot(id, now).unwrap().error.is_some()));
+        let waiting = [0, 1].map(|o| {
+            ids[o].is_some_and(|id| store.snapshot(id, now).unwrap().phase == Phase::Waiting)
+        });
         let mut hidden = None;
         match action {
             Observe(o, k) => {
@@ -559,9 +562,12 @@ impl Sim {
                     (snapshot.phase == Phase::Waiting) == waits,
                     path
                 );
-            }
-            // A write or discard ends any debounce for the keys it affects.
-            if action == Discard || action == Write(k) {
+            } else if waiting[o] {
+                // Only the interval or another observer's read ends the wait.
+                // A key nobody has read has nothing to refresh.
+                let early = snapshot.phase == Phase::Queued && action != Tick;
+                check!("DebounceKept", !early, path);
+            } else {
                 check!("RefreshImmediate", snapshot.phase != Phase::Waiting, path);
             }
             if hidden == Some(k) {

@@ -390,6 +390,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
     pub fn next(&mut self) -> Result<Option<Delivery<'_, Self, K, R>>, S::Error> {
         #[cfg(feature = "tracing")]
         let _phase = self.batch.span().entered();
+        self.batch.back_off_unsettled();
         loop {
             for (seq, key, revision) in self.work.by_ref() {
                 if self.batch.blocked.contains(&(seq, revision))
@@ -446,6 +447,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
                 self.batch.blocked.insert((attempt.seq, attempt.revision));
                 // This attempt is what the delivery's alarm was for.
                 self.batch.take_alarm((attempt.seq, attempt.revision));
+                self.batch.unsettled = Some((self.queue.name, (attempt.seq, attempt.revision)));
                 return Ok(Some(Delivery {
                     #[cfg(feature = "tracing")]
                     trace: diagnostics::Attempt::new(),
@@ -504,7 +506,9 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
 
 /// A receipt is tied to the frozen request and its original store. Borrowing
 /// the batch exclusively prevents the next delivery until this one is done.
-/// Cancellation leaves the frozen payload in SQLite for the next run.
+/// Dropping it leaves the frozen payload in SQLite. If the step then fails,
+/// that failure decides when it is sent again. If the run goes on, it is
+/// retried after a backoff, as with [`Decision::Retry`].
 #[must_use = "settle the reply or leave the request frozen for replay"]
 pub struct Delivery<'a, D, K, R> {
     #[cfg(feature = "tracing")]
@@ -609,6 +613,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
         trace.settled(&decision);
         let decision = decision?;
         let batch = &mut pending.batch;
+        batch.unsettled = None;
         let id = (self.attempt.seq, self.attempt.revision);
         match decision {
             Decision::Retry => batch.back_off(pending.queue.name, id),
@@ -654,6 +659,9 @@ pub struct Batch {
     #[cfg(feature = "tracing")]
     phase: Option<tracing::Span>,
     blocked: HashSet<(i64, i64)>,
+    /// The delivery handed out last, until its settlement commits. Its
+    /// alarm is gone, so the run must not go on and forget it.
+    unsettled: Option<(&'static str, (i64, i64))>,
     pub sent: u32,
     /// Unknown outcomes kept for a later run ([`Decision::Retry`]).
     pub retried: u32,
@@ -740,6 +748,15 @@ impl Batch {
         });
         retry.not_before = retry.failures.record(&clock.backoff, now);
         retry.alarm = retry.not_before.alarm();
+    }
+
+    /// The run goes on past a delivery that was dropped, or whose settlement
+    /// failed. Its outcome is unknown, as after [`Decision::Retry`]. If the
+    /// step fails instead, the job's failure decides when it is sent again.
+    fn back_off_unsettled(&mut self) {
+        if let Some((queue, id)) = self.unsettled.take() {
+            self.back_off(queue, id);
+        }
     }
 
     fn forget(&mut self, id: (i64, i64)) {
@@ -1013,6 +1030,7 @@ impl Run<'_> {
     /// A recoverable pull error can be returned after draining the remaining steps.
     pub fn next_step(&mut self) -> Option<Step<'_>> {
         if matches!(self.phase, Phase::Pull) {
+            self.batch.back_off_unsettled();
             self.phase = Phase::Drain;
             #[cfg(feature = "tracing")]
             {
@@ -1028,6 +1046,7 @@ impl Run<'_> {
     /// Push-only clients can drive the same wake protocol without a pull.
     pub fn next_push(&mut self) -> Option<&mut Batch> {
         let owner = self.owner?;
+        self.batch.back_off_unsettled();
         #[cfg(feature = "tracing")]
         let initial = matches!(self.phase, Phase::Start);
         if matches!(self.phase, Phase::Start) {

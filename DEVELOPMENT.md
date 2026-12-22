@@ -71,6 +71,10 @@ frame times in an app.
 
 ## Check sync scheduling
 
+Read [Verifying state machines](VERIFICATION.md) before changing a state
+machine or its model. This section and the next ones describe the current
+checks.
+
 [Whit Machine](machine/README.md) runs as a development dependency of
 Whit Sync. The workspace tests explore the real Driver with a simulated
 clock and a separate history of requests. Run the focused checks with
@@ -107,8 +111,8 @@ Runner and SQLite outbox together the way the standard Worker runs a job, so
 every report comes from an actual batch. Two keys, a scan limit of one and
 budgets for writes, delivery and pull faults, a remote removal, a refresh and
 a resume. Inputs and one-second ticks can also arrive while a delivery waits
-for its reply or a pull runs. A reference history tracks writes and replies
-on its own. It checks that no delivery starts before its backoff, no job is
+for its reply or a pull runs. A step can also drop a delivery unsettled. A
+reference history tracks writes and replies on its own. It checks that no delivery starts before its backoff, no job is
 started for nothing at one instant, the Driver is never idle while a write or
 refresh is owed, every write is delivered or removed, every refresh pulls, and
 the Runner forgets retries of removed rows. A wider configuration with both
@@ -184,7 +188,7 @@ or invalidation.
 cargo test --locked -p whit-query --lib model -- --nocapture
 ```
 
-The [Store model](query/rust/whit-query/src/model.rs) drives the real Store
+The [Store model](query/rust/whit-query/src/model/mod.rs) drives the real Store
 with two keys, two observers and an idle cache of one key. One observer keeps
 previous data and debounces key switches by a tick. Writes, discards, key
 switches, prefetch hints, pauses, failed and panicked reads, ticks and up to
@@ -198,14 +202,20 @@ previous value is marked and opted into, an idle observer shows the current
 source or a failure no write has overtaken, an error from a cancelled read
 stays hidden, every visible change is notified, a key has one read at a time,
 the idle cache stays bounded, only a switch to a key without data, error or
-read waits for the debounce, a write ends that wait, and admission agrees
-with the deadline and pause. Every observer eventually settles while reads
-start and finish and time advances. The three small budgets run in CI. A
+read waits for the debounce, only the interval or another observer's read ends
+that wait, and admission agrees with the deadline and pause. Every observer
+eventually settles while reads start and finish and time advances. The three small budgets run in CI. A
 wider configuration takes about a minute and a half in release:
 
 ```sh
 cargo test --release -p whit-query --lib model -- --ignored --nocapture
 ```
+
+The [scheduler model](query/rust/whit-query/src/scheduler/model.rs) runs the
+real admission policy for the shared read slots with up to six threads. A
+notified thread takes the lock back later, in any order, and may find any
+demand or none. It checks that no thread stays asleep while it may run, the
+counters match the threads, and only missing values use the reserved slot.
 
 The [Pager model](query/rust/whit-query/src/paging/model.rs) drives the
 real Pager the same way over a source of up to seven rows with gaps,
@@ -214,7 +224,8 @@ switch between two filters and leave, while edits with their refresh,
 failed and malformed reads and up to two concurrent reads interleave. It
 checks that an idle window is a gap-free slice of the current rows that
 contains the leading visible row, every window shown as its own data keeps
-that row even while a later write overtakes its read, restoration points at that row or its
+that row even while a later write overtakes its read, a shown window never
+turns empty, a shift seeks a visible row rather than the head, restoration points at that row or its
 successor, a scroll to an edge row moves the window, a position is offered
 only for a settled window, a malformed read never replaces a window, every
 visible change is notified, and every observer eventually settles. The
@@ -223,7 +234,18 @@ million states, which takes about four minutes.
 
 The [ForwardPager model](query/rust/whit-query/src/forward/model.rs) does the
 same for continuation tokens with two-row pages and a history of two pages,
-adding discards. It checks that a settled window is a gap-free run of the
+adding discards. It checks that every successful read of the head is shown,
+even one a later write overtook, a settled window is a gap-free run of the
 current rows, rows stay ordered, the history stays bounded, a discard clears
-every window, a malformed page never replaces a window, every visible change
+every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.
+
+## Check restoration saves
+
+The [SavePolicy model](restore/tests/SavePolicyModelTests.swift) runs with
+`swift test`. It drives the real Swift policy through every order of up to
+four changes (fields, navigation and navigation that cannot be encoded),
+flushes, write outcomes, late timers and closing within nine ticks. Each step
+must start the write, set the timer and report the result that the
+[README](restore/swift/README.md#saving-changes) promises, and a change is
+never left without a write or a timer until one write has attempted it.

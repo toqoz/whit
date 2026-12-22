@@ -59,8 +59,9 @@ pub struct Options {
     /// Spacing of retries, for failed deliveries and for failed jobs.
     pub backoff: Backoff,
     /// Scans per queue in one job. A job that runs out continues at once
-    /// while it makes progress. `None` scans without a limit. Zero is not
-    /// allowed: no delivery could ever proceed.
+    /// while it makes progress. `None` scans without a limit, so edits that
+    /// keep arriving during sends can hold back the pull of a refresh for as
+    /// long as they last. Zero is not allowed: no delivery could ever proceed.
     pub scan_limit: Option<NonZeroU32>,
     /// Hold the first recovery job until [`Worker::resume`]. Useful when
     /// credentials are installed after opening the store.

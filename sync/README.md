@@ -104,6 +104,11 @@ idempotent operation or a stable server-side deduplication key.
   The runner gives that delivery no backoff of its own: the `Failure` the
   host maps the error to decides when the job, and with it the delivery,
   runs again.
+- A delivery dropped without `settle`, or whose `settle` fails, stays
+  frozen. If the step returns a `Failure`, that decides when it is sent
+  again. If the run goes on instead, the outcome is unknown and the runner
+  retries it after a backoff, as with `Retry`. It is not counted in
+  `batch.retried`.
 - `Delivery::checkpoint` saves progress and related local changes atomically.
   Checkpoint versions are independent of payload and schema versions.
 - `with_format` configures a decoder for known JSON versions. A newer
@@ -128,6 +133,8 @@ scan was denied or the budget prevented servicing a pending wake. Schedule
 a fresh run in that case. A deferred rescan can turn out to be empty.
 Simply using the final scan does not by itself set the flag. A zero limit
 prevents all scans, so avoid automatically retrying with a zero budget.
+Without a limit, edits that keep arriving during sends extend the push
+step, and a pull waits until they stop.
 
 Use `next_step` for push, one pull and any requested follow-up pushes.
 Fetch from `Pull::position` outside the transaction. Pass the starting and
@@ -289,7 +296,7 @@ cross-process notification when another process writes the database.
 `stop`, including by drop, waits for the running step to return and runs
 no further step, so a refresh that was pushing does not go on to pull. Whit does not interrupt the transport, so cancel it from the
 application when stopping must be quick. A delivery that was not settled
-stays frozen and is replayed later. Stop the worker before closing its
+stays frozen and is replayed by the next worker. Stop the worker before closing its
 database. Dropping the worker from inside a step, for example by
 releasing the last reference to an account on the sync thread, stops it
 after that step without waiting for itself.
@@ -323,11 +330,12 @@ waits behind a failure and never resends one early.
 | Failure | Retry | New work |
 | --- | --- | --- |
 | `Decision::Retry` for one delivery | That delivery, after its own backoff in the `Runner`, counted from the reply. | Pushes at once and skips it. |
+| A delivery left unsettled while the run goes on | As `Decision::Retry`. | As `Decision::Retry`. |
 | `Decision::Stop` | As the `Failure` the host maps its error to. The delivery gets no backoff of its own. | As that `Failure`. |
 | `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only, and not before the backoff of a failed push ends, since a sync pushes first. | Pushes at once. |
 | `Failure::Outage` | Everything, after the backoff or `Resumed`. A request sent before the last `Resumed` retries once at once instead. | Waits too. |
 | `Failure::Unauthorized` | After `Authorized`. A job that started with older credentials does not stop the driver. | Waits too. |
-| `Failure::Interrupted` | At once, without a penalty. | Pushes at once. |
+| `Failure::Interrupted` | At once, without a penalty. An outage backoff still in force holds it back, and keeps its failure count. | Pushes at once, unless an outage holds it back. |
 
 A job cut short by `Outage`, `Unauthorized` or `Interrupted` says nothing
 about whether its push or pull would succeed. It neither adds to nor clears

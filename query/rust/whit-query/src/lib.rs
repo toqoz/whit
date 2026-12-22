@@ -510,13 +510,18 @@ impl<K: Clone + Hash + Eq, V: PartialEq, E> Store<K, V, E> {
                 continue;
             }
             e.generation += 1;
+            // A key that was never read has nothing to refresh. Its observers
+            // keep waiting for a pause in key changes.
+            let refresh = !e.stale || e.data.is_some() || e.running.is_some();
             // Start a wait on the first write. Later writes keep its place.
             if !e.stale {
                 e.waiting_since = e.waiting_since.map(|_| self.turn);
             }
             e.stale = true;
             for w in self.watches.values_mut().filter(|w| &w.key == key) {
-                w.due = now;
+                if refresh {
+                    w.due = now;
+                }
                 w.dirty = true;
             }
         }

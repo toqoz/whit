@@ -11,6 +11,7 @@ ROOT = Path(__file__).resolve().parents[2]
 MODEL = "driver::model"
 CHOOSE = "if self.refresh || self.sync || sync_retry.is_due(now) {"
 TAKE = "self.sync_retry.alarm.take();"
+UNSETTLED = "            self.back_off(queue, id);"
 WAIT = "return due.map_or(Next::Idle, Next::WaitUntil);"
 
 # The model must report the expected violation. A compiler error, a missing
@@ -50,12 +51,16 @@ SUITES = {
     f"{MODEL}::scenarios::combined_events": [
         ("CombinedEvents", "self.push = true;\n                self.push_retry.reset();",
          "self.push = true;"),
-        ("CombinedEvents", "if failure != Some(Failure::Outage) {", "if failure.is_none() {"),
+        ("CombinedEvents", "if !matches!(failure, Some(Failure::Outage | Failure::Interrupted)) {",
+         "if failure.is_none() {"),
+        ("CombinedEvents", "Some(Failure::Outage | Failure::Interrupted)", "Some(Failure::Outage)"),
     ],
     # The real Runner and outbox under the Driver. A fault names its file.
     f"{MODEL}::runner::deliveries_with_the_real_runner": [
         ("NotBefore", "            Decision::Retry => batch.back_off(pending.queue.name, id),",
          "            Decision::Retry => {}", "sync/src/lib.rs"),
+        ("NotBefore", UNSETTLED, "            let _ = (queue, id);", "sync/src/lib.rs"),
+        ("IdleWithWork", UNSETTLED, UNSETTLED + " self.take_alarm(id);", "sync/src/lib.rs"),
         ("RetryForgotten", "            for id in std::mem::take(&mut self.unseen) {\n"
          "                self.batch.forget(id);\n            }",
          "            self.unseen.clear();", "sync/src/lib.rs"),
@@ -68,6 +73,7 @@ SUITES = {
 # The Query Store under writes, key switches, discards, prefetch and pauses.
 STORE = "query/rust/whit-query/src/lib.rs"
 PENDING = "            e.stale && e.running.is_none()\n"
+REFRESH_DUE = "let refresh = !e.stale || e.data.is_some() || e.running.is_some();"
 DEBOUNCE = "let due = if cached || entry.running.is_some() || entry.error.is_some() {"
 QUERY = {
     "model::prefetch_and_discard": [
@@ -79,7 +85,7 @@ QUERY = {
          "            w.dirty = true;\n        }\n        Some(Job {", "        Some(Job {"),
         ("CacheBound", "        if idle.len() > self.idle_limit {", "        if false {"),
         ("SwitchDebounce", DEBOUNCE, "let due = if true {"),
-        ("RefreshImmediate", "                w.due = now;\n", ""),
+        ("DebounceKept", REFRESH_DUE, "let refresh = true;"),
         ("CurrentCompletion", "            e.generation += 1;\n",
          "            if e.running.is_none() { e.generation += 1; }\n"),
         ("OneReadPerKey", PENDING, "            e.stale\n"),
@@ -101,6 +107,7 @@ QUERY = {
     "model::switch_after_failure": [
         ("PreviousOptIn", "let previous = if options.keep_previous {", "let previous = if true {"),
         ("SwitchDebounce", DEBOUNCE, "let due = if cached || entry.running.is_some() {"),
+        ("RefreshImmediate", REFRESH_DUE, "let refresh = !e.stale || e.data.is_some();"),
         ("IdleIsCurrent", "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n        true",
          "        self.cancel_if_unobserved(&old.key);\n        self.prune();\n"
          "        if let Some(e) = self.entries.get_mut(&old.key) { e.stale = false; }\n        true"),
@@ -125,6 +132,8 @@ PAGING = {
         ("AnchorRestored", "        if entry.data.is_none() {\n            if at_edge",
          "        if false {\n            if at_edge"),
         ("PositionOnlyWhenSettled", "            || snapshot.phase != crate::Phase::Idle\n", "\n"),
+        ("KeepsDisplay", "entry.data.clone().or_else(|| w.previous.clone());", "entry.data.clone();"),
+        ("ShiftSeeksRow", "                key.anchor = position.anchor.clone();", "                key.anchor = None;"),
     ],
     "paging::model::filters_and_faults": [
         ("ShownKeepsAnchor", "            if window.anchor_index != expected\n"
@@ -148,6 +157,7 @@ FORWARD = {
          "                chain.pending = true;\n                chain.restart = true;\n", "\n"),
     ],
     "forward::model::filters_discards_and_faults": [
+        ("HeadIsShown", "} else if (sample && self.chains[&id].restart)", "} else if false"),
         ("MalformedKeepsWindow",
          "            if page.next.is_some() && (page.items.is_empty() || page.next == key.anchor) {",
          "            if false {"),
@@ -158,6 +168,19 @@ FORWARD = {
 }
 SUITES.update({("whit-query", test): [(*f, "query/rust/whit-query/src/forward.rs") for f in faults]
                for test, faults in FORWARD.items()})
+# A read begun before a discard must stay fenced in the Store under the ForwardPager too.
+SUITES[("whit-query", "forward::model::filters_discards_and_faults")].append(
+    ("DiscardFence", "let sample = job.generation >= e.barrier\n", "let sample = true\n",
+     "query/rust/whit-query/src/lib.rs"))
+
+# Shared read slots: a waiter that runs or loses priority wakes the others.
+SUITES[("whit-query", "scheduler::model::admission")] = [
+    (*f, "query/rust/whit-query/src/scheduler.rs") for f in [
+        ("NoMissedWake", "admitted || before < index", "before < index"),
+        ("NoMissedWake", "admitted || before < index", "admitted"),
+        ("Counts", "self.running < limit &&", "self.running <= limit &&"),
+    ]
+]
 
 
 def check(root, suite, expected=None):
