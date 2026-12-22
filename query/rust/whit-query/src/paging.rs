@@ -54,6 +54,9 @@ pub enum PageError<E> {
     Unordered,
 }
 
+#[cfg(test)]
+mod model;
+
 /// Whether a window cannot show the row at the target, or the head for None.
 fn misses<T, K: Ord>(window: &Window<T>, target: &Option<K>, cursor: fn(&T) -> K) -> bool {
     match target {

@@ -134,13 +134,13 @@ not observe the return value of a poll that starts no work.
 
 The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
 second command on Linux with stable Rust for PRs touching the Driver, its
-models, the Runner, the Query Store, Whit Machine or that workflow. The
+models, the Runner, the Query Store and its pagers, Whit Machine or that workflow. The
 [Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
 interleavings for PRs touching the worker. TLC remains a local check.
 
 The script uses a temporary copy of the Git-tracked working files.
-It checks each baseline, then changes one part of the Driver, the Runner or
-the Store at a time.
+It checks each baseline, then changes one part of the Driver, the Runner,
+the Store or a pager at a time.
 Each change must fail the model test for the expected reason. Update the
 source fragments if the corresponding implementation moves. Neither check
 requires modifying the working tree.
@@ -188,3 +188,24 @@ wider configuration takes about a minute and a half in release:
 ```sh
 cargo test --release -p whit-query --lib model -- --ignored --nocapture
 ```
+
+The [Pager model](query/rust/whit-query/src/paging/model.rs) drives the
+real Pager the same way over a source of up to seven rows with gaps,
+three-row windows and no margin. Up to two observers scroll one or two rows,
+switch between two filters and leave, while edits with their refresh,
+failed and malformed reads and up to two concurrent reads interleave. It
+checks that an idle window is a gap-free slice of the current rows that
+contains the leading visible row, every window shown as its own data keeps
+that row even while a later write overtakes its read, restoration points at that row or its
+successor, a scroll to an edge row moves the window, a position is offered
+only for a settled window, a malformed read never replaces a window, every
+visible change is notified, and every observer eventually settles. The
+`--ignored` command above also runs its wider configuration of about 1.3
+million states, which takes about four minutes.
+
+The [ForwardPager model](query/rust/whit-query/src/forward/model.rs) does the
+same for continuation tokens with two-row pages and a history of two pages,
+adding discards. It checks that a settled window is a gap-free run of the
+current rows, rows stay ordered, the history stays bounded, a discard clears
+every window, a malformed page never replaces a window, every visible change
+is notified, and every observer eventually settles.

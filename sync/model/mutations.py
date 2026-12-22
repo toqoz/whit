@@ -108,6 +108,57 @@ QUERY = {
 }
 SUITES.update({("whit-query", test): [(*f, STORE) for f in faults] for test, faults in QUERY.items()})
 
+# The Pager's scrolling, refresh and re-seeking over the same Store.
+PAGER = "query/rust/whit-query/src/paging.rs"
+PAGING = {
+    "paging::model::scrolls_and_edits": [
+        ("ShownKeepsAnchor", "if misses(window, target, self.cursor) && *target != key.anchor {", "if false {"),
+        ("ShownKeepsAnchor", "            if job.generation >= entry.barrier {",
+         "            if entry.data.is_some() && entry.generation == job.generation {"),
+        ("ShownKeepsAnchor", "            if job.generation >= entry.barrier {",
+         "            if entry.generation == job.generation {"),
+        ("ShownKeepsAnchor", "            if cached.is_some_and(", "            if false && cached.is_some_and("),
+        ("AnchorRestored", "            Some((self.cursor)(&window.items[range.start]))\n",
+         "            Some((self.cursor)(&window.items[range.start + range.len() / 2]))\n"),
+        ("EdgeShifts", "window.has_after && len - range.end <= self.margin;",
+         "window.has_after && len - range.end < self.margin;"),
+        ("AnchorRestored", "        if entry.data.is_none() {\n            if at_edge",
+         "        if false {\n            if at_edge"),
+        ("PositionOnlyWhenSettled", "            || snapshot.phase != crate::Phase::Idle\n", "\n"),
+    ],
+    "paging::model::filters_and_faults": [
+        ("ShownKeepsAnchor", "            if window.anchor_index != expected\n"
+         "                || (job.key().anchor.is_none() && window.has_before)", "            if false"),
+        ("AnchorRestored", "        position.filter = filter.clone();\n        position.anchor = None;",
+         "        position.filter = filter.clone();"),
+    ],
+}
+SUITES.update({("whit-query", test): [(*f, PAGER) for f in faults] for test, faults in PAGING.items()})
+
+# The ForwardPager's chains of continuation tokens over the same Store.
+FORWARD = {
+    "forward::model::scrolls_and_edits": [
+        ("Ordered", "            chain.pending = true;\n            chain.restart = true;\n            let mut request",
+         "            chain.pending = true;\n            let mut request"),
+        ("IdleIsCurrent", "            || (entry.stale && !provisional)\n", ""),
+        ("Ordered", "        request.anchor = chain.pages.back().unwrap().next.clone();",
+         "        request.anchor = chain.pages.front().unwrap().next.clone();"),
+        ("Retention", "        if chain.pages.len() > self.retention {", "        if false {"),
+        ("IdleIsCurrent", "                let chain = self.chains.get_mut(&id).unwrap();\n"
+         "                chain.pending = true;\n                chain.restart = true;\n", "\n"),
+    ],
+    "forward::model::filters_discards_and_faults": [
+        ("MalformedKeepsWindow",
+         "            if page.next.is_some() && (page.items.is_empty() || page.next == key.anchor) {",
+         "            if false {"),
+        ("Ordered", "            if page.items.len() > self.limit.get() {", "            if false {"),
+        ("DiscardClears", "        for chain in self.chains.values_mut() {\n            *chain = Chain::empty();\n        }\n",
+         ""),
+    ],
+}
+SUITES.update({("whit-query", test): [(*f, "query/rust/whit-query/src/forward.rs") for f in faults]
+               for test, faults in FORWARD.items()})
+
 
 def check(root, suite, expected=None):
     package, test = suite if isinstance(suite, tuple) else ("whit-sync", suite)

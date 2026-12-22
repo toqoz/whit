@@ -10,7 +10,8 @@
 //! turns and use order, and deadlines relative to now.
 use crate::{Job, Observer, Options, Phase, Snapshot, Store};
 use std::{
-    collections::{BTreeSet, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
+    hash::Hash,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -146,34 +147,47 @@ impl World {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Entry {
-    data: Option<Value>,
-    error: bool,
-    panicked: bool,
-    stale: bool,
-    cancelled: Option<bool>,
+pub(crate) struct Entry<W> {
+    pub(crate) data: Option<W>,
+    pub(crate) error: bool,
+    pub(crate) panicked: bool,
+    pub(crate) stale: bool,
+    pub(crate) cancelled: Option<bool>,
     /// Whether the in-flight job is current, and whether it is behind the barrier.
-    job: Option<(bool, bool)>,
-    waiting: Option<usize>,
-    used: usize,
+    pub(crate) job: Option<(bool, bool)>,
+    pub(crate) waiting: Option<usize>,
+    pub(crate) used: usize,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct Watch {
-    key: u8,
-    previous: Option<Value>,
-    delay: i64,
-    dirty: bool,
+pub(crate) struct Watch<K, W> {
+    pub(crate) key: K,
+    pub(crate) previous: Option<W>,
+    pub(crate) delay: i64,
+    pub(crate) dirty: bool,
+}
+
+/// The private state of a Store, with ranks for turns and use order and
+/// deadlines relative to now. Watches follow the observer slots.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct Internals<K, W> {
+    pub(crate) entries: Vec<(K, Entry<W>)>,
+    pub(crate) watches: Vec<Option<Watch<K, W>>>,
+    pub(crate) speculative: Vec<(K, i64)>,
+    pub(crate) paused: bool,
+    pub(crate) turn: usize,
+}
+
+impl<K: PartialEq, W> Internals<K, W> {
+    pub(crate) fn entry(&self, key: &K) -> Option<&Entry<W>> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, e)| e)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 struct Key {
     world: World,
-    entries: [Option<Entry>; 2],
-    watches: [Option<Watch>; 2],
-    speculative: Vec<(u8, i64)>,
-    paused: bool,
-    turn: usize,
+    store: Internals<u8, Value>,
 }
 
 fn options(o: usize) -> Options {
@@ -197,17 +211,19 @@ fn delay(due: Instant, now: Instant, past: &BTreeSet<Instant>) -> i64 {
     }
 }
 
-fn rank(values: &BTreeSet<u64>, v: u64) -> usize {
+fn rank<T: Ord>(values: &BTreeSet<T>, v: T) -> usize {
     values.range(..v).count()
 }
 
-fn key(
-    store: &Model,
-    world: &World,
-    ids: &[Option<Observer>; 2],
-    jobs: &[Option<Job<u8>>; 2],
+/// `order` must be injective on the keys present.
+pub(crate) fn internals<K: Clone + Hash + Eq, V, E, W, O: Ord>(
+    store: &Store<K, V, E>,
+    ids: &[Option<Observer>],
+    jobs: &[Option<Job<K>>],
+    value: impl Fn(&V) -> W,
+    order: impl Fn(&K) -> O,
     now: Instant,
-) -> Key {
+) -> Internals<K, W> {
     let mut turns: BTreeSet<u64> = store
         .entries
         .values()
@@ -223,43 +239,129 @@ fn key(
         .chain([now])
         .filter(|t| *t <= now)
         .collect();
-    let entries = KEYS.map(|k| {
-        store.entries.get(&k).map(|e| Entry {
-            data: e.data.as_ref().map(|(_, v)| **v),
-            error: e.error.is_some(),
-            panicked: e.panicked,
-            stale: e.stale,
-            cancelled: e.running.as_ref().map(|f| f.load(Ordering::Acquire)),
-            job: jobs[k as usize]
-                .as_ref()
-                .map(|j| (j.generation == e.generation, j.generation >= e.barrier)),
-            waiting: e.waiting_since.map(|t| rank(&turns, t)),
-            used: rank(&used, e.last_used),
+    let mut entries: Vec<_> = store
+        .entries
+        .iter()
+        .map(|(k, e)| {
+            let job = jobs.iter().flatten().find(|j| j.key == *k);
+            let entry = Entry {
+                data: e.data.as_ref().map(|(_, v)| value(v)),
+                error: e.error.is_some(),
+                panicked: e.panicked,
+                stale: e.stale,
+                cancelled: e.running.as_ref().map(|f| f.load(Ordering::Acquire)),
+                job: job.map(|j| (j.generation == e.generation, j.generation >= e.barrier)),
+                waiting: e.waiting_since.map(|t| rank(&turns, t)),
+                used: rank(&used, e.last_used),
+            };
+            (k.clone(), entry)
         })
-    });
-    let watches = [0, 1].map(|o| {
-        ids[o].map(|id| {
-            let w = &store.watches[&id];
-            Watch {
-                key: w.key,
-                previous: w.previous.as_ref().map(|(_, v)| **v),
-                delay: delay(w.due, now, &past),
-                dirty: w.dirty,
-            }
+        .collect();
+    entries.sort_by_key(|(k, _)| order(k));
+    let watches = ids
+        .iter()
+        .map(|id| {
+            id.map(|id| {
+                let w = &store.watches[&id];
+                Watch {
+                    key: w.key.clone(),
+                    previous: w.previous.as_ref().map(|(_, v)| value(v)),
+                    delay: delay(w.due, now, &past),
+                    dirty: w.dirty,
+                }
+            })
         })
-    });
-    Key {
-        world: world.clone(),
+        .collect();
+    Internals {
         entries,
         watches,
         speculative: store
             .speculative
             .iter()
-            .map(|(k, t)| (*k, delay(*t, now, &past)))
+            .map(|(k, t)| (k.clone(), delay(*t, now, &past)))
             .collect(),
         paused: store.paused,
         turn: rank(&turns, store.turn),
     }
+}
+
+/// A Store with the jobs it handed out.
+type Copied<K, V, E> = (Store<K, V, E>, Vec<Option<Job<K>>>);
+
+/// A deep copy of a Store and its outstanding jobs. Each copied entry and
+/// its copied job share a fresh cancellation flag, as in the original.
+pub(crate) fn copy<K: Clone + Hash + Eq, V, E>(
+    store: &Store<K, V, E>,
+    jobs: &[Option<Job<K>>],
+) -> Copied<K, V, E> {
+    let flags: HashMap<K, Arc<AtomicBool>> = store
+        .entries
+        .iter()
+        .filter_map(|(k, e)| {
+            let f = e.running.as_ref()?;
+            Some((
+                k.clone(),
+                Arc::new(AtomicBool::new(f.load(Ordering::Acquire))),
+            ))
+        })
+        .collect();
+    let entries = store
+        .entries
+        .iter()
+        .map(|(k, e)| {
+            let entry = crate::Entry {
+                data: e.data.clone(),
+                error: e.error.clone(),
+                generation: e.generation,
+                running: e.running.as_ref().map(|_| flags[k].clone()),
+                panicked: e.panicked,
+                barrier: e.barrier,
+                stale: e.stale,
+                waiting_since: e.waiting_since,
+                last_used: e.last_used,
+            };
+            (k.clone(), entry)
+        })
+        .collect();
+    let watches = store
+        .watches
+        .iter()
+        .map(|(id, w)| {
+            let watch = crate::Watch {
+                key: w.key.clone(),
+                options: w.options,
+                previous: w.previous.clone(),
+                due: w.due,
+                dirty: w.dirty,
+            };
+            (*id, watch)
+        })
+        .collect();
+    let jobs = jobs
+        .iter()
+        .map(|j| {
+            j.as_ref().map(|j| Job {
+                #[cfg(feature = "tracing")]
+                demand: j.demand,
+                owner: j.owner,
+                started: j.started,
+                key: j.key.clone(),
+                generation: j.generation,
+                cancellation: flags[&j.key].clone(),
+            })
+        })
+        .collect();
+    let copy = Store {
+        owner: store.owner,
+        entries,
+        watches,
+        speculative: store.speculative.clone(),
+        idle_limit: store.idle_limit,
+        turn: store.turn,
+        paused: store.paused,
+        last_read: store.last_read,
+    };
+    (copy, jobs)
 }
 
 macro_rules! check {
@@ -295,78 +397,15 @@ impl Sim {
         sim
     }
 
-    /// A deep copy with fresh cancellation flags, shared between each
-    /// copied entry and its copied job as in the original.
     fn fork(&self) -> Self {
-        let s = &self.store;
-        let flags = KEYS.map(|k| {
-            s.entries
-                .get(&k)
-                .and_then(|e| e.running.as_ref())
-                .map(|f| Arc::new(AtomicBool::new(f.load(Ordering::Acquire))))
-        });
-        let entries = s
-            .entries
-            .iter()
-            .map(|(k, e)| {
-                let entry = crate::Entry {
-                    data: e.data.clone(),
-                    error: e.error.clone(),
-                    generation: e.generation,
-                    running: e
-                        .running
-                        .as_ref()
-                        .map(|_| flags[*k as usize].clone().unwrap()),
-                    panicked: e.panicked,
-                    barrier: e.barrier,
-                    stale: e.stale,
-                    waiting_since: e.waiting_since,
-                    last_used: e.last_used,
-                };
-                (*k, entry)
-            })
-            .collect();
-        let watches = s
-            .watches
-            .iter()
-            .map(|(id, w)| {
-                let watch = crate::Watch {
-                    key: w.key,
-                    options: w.options,
-                    previous: w.previous.clone(),
-                    due: w.due,
-                    dirty: w.dirty,
-                };
-                (*id, watch)
-            })
-            .collect();
-        let jobs = KEYS.map(|k| {
-            self.jobs[k as usize].as_ref().map(|j| Job {
-                #[cfg(feature = "tracing")]
-                demand: j.demand,
-                owner: j.owner,
-                started: j.started,
-                key: j.key,
-                generation: j.generation,
-                cancellation: flags[k as usize].clone().unwrap(),
-            })
-        });
+        let (store, jobs) = copy(&self.store, &self.jobs);
         Self {
             path: self.path.clone(),
             now: self.now,
-            store: Store {
-                owner: s.owner,
-                entries,
-                watches,
-                speculative: s.speculative.clone(),
-                idle_limit: s.idle_limit,
-                turn: s.turn,
-                paused: s.paused,
-                last_read: s.last_read,
-            },
+            store,
             world: self.world.clone(),
             ids: self.ids,
-            jobs,
+            jobs: jobs.try_into().unwrap(),
             ready: false,
             later: false,
         }
@@ -573,7 +612,10 @@ impl Sim {
     }
 
     fn key(&self) -> Key {
-        key(&self.store, &self.world, &self.ids, &self.jobs, self.now)
+        Key {
+            world: self.world.clone(),
+            store: internals(&self.store, &self.ids, &self.jobs, |v| *v, |k| *k, self.now),
+        }
     }
 }
 
@@ -649,16 +691,16 @@ fn check_graph(graph: &whit_machine::Graph<Key, Action>, expect: &[&str]) {
             .edges()
             .any(|(s, a, _)| a == Discard && s.world.reads.iter().any(Option::is_some)),
         "cancelled failure" => graph.edges().any(|(s, a, _)| {
-            matches!(a, Complete(k, Fail) if s.entries[k as usize].as_ref().is_some_and(|e| e.cancelled == Some(true)))
+            matches!(a, Complete(k, Fail) if s.store.entry(&k).is_some_and(|e| e.cancelled == Some(true)))
         }),
         "prefetch read" => graph.edges().any(|(s, a, t)| {
-            a == Take && !s.speculative.is_empty() && t.speculative.is_empty()
+            a == Take && !s.store.speculative.is_empty() && t.store.speculative.is_empty()
         }),
         "paused read" => graph
             .edges()
             .any(|(s, a, _)| matches!(a, Complete(..)) && s.world.paused),
         "switch to a failed key" => graph.edges().any(|(s, a, t)| {
-            matches!(a, Switch(o, k) if s.entries[k as usize].as_ref().is_some_and(|e| e.error && e.data.is_none())
+            matches!(a, Switch(o, k) if s.store.entry(&k).is_some_and(|e| e.error && e.data.is_none())
                 && t.world.watching[o] == Some(k))
         }),
         _ => unreachable!("{name}"),
