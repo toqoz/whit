@@ -54,6 +54,23 @@ pub enum PageError<E> {
     Unordered,
 }
 
+/// Whether a window cannot show the row at the target, or the head for None.
+fn misses<T, K: Ord>(window: &Window<T>, target: &Option<K>, cursor: fn(&T) -> K) -> bool {
+    match target {
+        None => window.has_before,
+        Some(k) => {
+            window
+                .items
+                .first()
+                .is_some_and(|r| window.has_before && cursor(r) > *k)
+                || window
+                    .items
+                    .last()
+                    .is_some_and(|r| window.has_after && cursor(r) < *k)
+        }
+    }
+}
+
 struct Position<F, K> {
     filter: F,
     anchor: Option<K>,
@@ -199,11 +216,17 @@ impl<F: Clone + Eq + Hash, K: Clone + Ord + Hash, T: PartialEq, E> Pager<F, K, T
             // Recenter around the visible midpoint. Retain the leading row
             // separately as the anchor for invalidations.
             let middle = range.start + range.len() / 2;
-            let key = Request {
+            let mut key = Request {
                 filter: position.filter.clone(),
                 anchor: Some((self.cursor)(&window.items[middle])),
                 limit: self.limit,
             };
+            // The window on screen may await a refresh. A window cached for
+            // the midpoint can then miss the leading row. Seek that row instead.
+            let cached = self.store.entries.get(&key).and_then(|e| e.data.as_ref());
+            if cached.is_some_and(|(_, w)| misses(w, &position.anchor, self.cursor)) {
+                key.anchor = position.anchor.clone();
+            }
             if self.store.switch(id, key, now) {
                 if at_edge && self.store.snapshot(id, now).is_some_and(|s| s.previous) {
                     self.record_edge(id, revision);
@@ -222,17 +245,26 @@ impl<F: Clone + Eq + Hash, K: Clone + Ord + Hash, T: PartialEq, E> Pager<F, K, T
     /// stale without being fetched. Preserve the original fetch key for stable windows.
     pub fn refresh(&mut self, now: Instant) {
         self.store.invalidate(|_| true, now);
-        for (&id, p) in &self.positions {
-            let w = &self.store.watches[&id];
-            // A pending shift has no committed window to revalidate.
-            if self.store.entries[&w.key].data.is_some() || w.previous.is_none() {
-                continue;
-            }
-            let key = Request {
-                filter: p.filter.clone(),
-                anchor: p.anchor.clone(),
-                limit: self.limit,
-            };
+        // A pending shift has no committed window to revalidate. Re-seek in
+        // subscription order, which decides the order of the new reads.
+        let mut pending: Vec<_> = self
+            .positions
+            .iter()
+            .filter(|(id, _)| {
+                let w = &self.store.watches[id];
+                self.store.entries[&w.key].data.is_none() && w.previous.is_some()
+            })
+            .map(|(&id, p)| {
+                let key = Request {
+                    filter: p.filter.clone(),
+                    anchor: p.anchor.clone(),
+                    limit: self.limit,
+                };
+                (id, key)
+            })
+            .collect();
+        pending.sort_by_key(|(id, _)| id.0);
+        for (id, key) in pending {
             self.store.switch(id, key, now);
         }
     }
@@ -284,39 +316,29 @@ impl<F: Clone + Eq + Hash, K: Clone + Ord + Hash, T: PartialEq, E> Pager<F, K, T
             }
             Ok(window)
         });
-        // A large edit can move a visible row outside the old window.
-        // Re-seek only the affected observers and keep their prior display.
+        // A large edit can move a visible row outside the old window, also
+        // before a shift computed from a window awaiting its refresh. Re-seek
+        // only the affected observers and keep their prior display.
         let mut displaced = Vec::new();
         if let Ok(ref window) = checked {
             let key = job.key();
             let entry = &self.store.entries[key];
-            if entry.data.is_some() && entry.generation == job.generation {
+            if entry.generation == job.generation {
                 for (&id, w) in &self.store.watches {
                     if w.key != *key {
                         continue;
                     }
                     let target = &self.positions[&id].anchor;
-                    let outside = match target {
-                        None => window.has_before,
-                        Some(k) => {
-                            window
-                                .items
-                                .first()
-                                .is_some_and(|r| window.has_before && (self.cursor)(r) > *k)
-                                || window
-                                    .items
-                                    .last()
-                                    .is_some_and(|r| window.has_after && (self.cursor)(r) < *k)
-                        }
-                    };
-                    if outside && *target != key.anchor {
+                    if misses(window, target, self.cursor) && *target != key.anchor {
                         let mut request = key.clone();
                         request.anchor = target.clone();
-                        displaced.push((id, request, entry.data.clone()));
+                        let shown = entry.data.clone().or_else(|| w.previous.clone());
+                        displaced.push((id, request, shown));
                     }
                 }
             }
         }
+        displaced.sort_by_key(|(id, ..)| id.0);
         let ready_at = job.started;
         let report = self.store.complete_report(job, checked);
         for (id, request, previous) in displaced {

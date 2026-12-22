@@ -299,3 +299,23 @@ fn a_missing_saved_anchor_is_distinguished_from_an_exact_match() {
     assert_eq!(window.items[p.restoration_index(id, &window).unwrap()], 246);
     assert!(!p.anchor_exact(id, &window));
 }
+
+#[test]
+fn a_shift_from_a_window_awaiting_refresh_keeps_the_leading_row() {
+    let t = Instant::now();
+    let mut rows: BTreeSet<_> = (0..1000).map(|i| i * 1000).collect();
+    let mut p = pager();
+    let id = p.observe((), None, t);
+    drain(&mut p, &rows, t);
+    let (rev, items) = view(&p, id, t);
+    let top = items[230];
+    // Many rows arrive between the leading row and the midpoint. The user
+    // scrolls near the end of the window on screen before its refresh.
+    rows.extend(top + 1..top + 300);
+    p.refresh(t);
+    assert_eq!(p.visible(id, rev, 230..240, t), Viewport::Shifted);
+    drain(&mut p, &rows, t);
+    let window = p.snapshot(id, t).unwrap().value.unwrap();
+    let i = p.restoration_index(id, &window).unwrap();
+    assert_eq!(window.items[i], top);
+}
