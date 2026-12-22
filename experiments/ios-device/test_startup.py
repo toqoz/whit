@@ -29,6 +29,11 @@ if [[ $1 == --sdk ]]; then
     elif [[ $2 == iphonesimulator && $3 == clang ]]; then
         echo compile >> "$TEST/calls"
         echo binary > "${!#}"
+    elif [[ $2 == macosx && $3 == clang ]]; then
+        echo host >> "$TEST/calls"
+        echo partial > "${!#}"
+        if [[ ${FAIL:-none} == host ]]; then exit "$CODE"; fi
+        echo binary > "${!#}"
     fi
     exit 0
 fi
@@ -43,7 +48,9 @@ if [[ $2 != list && $2 != create ]]; then [[ $3 == "$UDID" ]]; fi
 case $2 in
     list)
         case $3 in
-            runtimes) printf '{"runtimes":[{"isAvailable":true,"version":"27.2","identifier":"%s"}]}' "$runtime" ;;
+            runtimes)
+                if [[ -n "${HANG:-}" ]]; then exec sleep 30; fi
+                printf '{"runtimes":[{"isAvailable":true,"version":"27.2","identifier":"%s"}]}' "$runtime" ;;
             devices)
                 if [[ -f "$TEST/name" ]]; then
                     printf '{"devices":{"%s":[{"udid":"%s","name":"%s","state":"%s"}]}}' \\
@@ -153,6 +160,49 @@ esac
             self.assertFalse((self.root/'name').exists())
             self.assertEqual((self.root/'calls').read_text().splitlines().count('delete'), 1)
 
+    def test_cached_viewer_compiles_the_host_once_per_toolchain_and_flags(self):
+        pool = self.root/'cache/whit-stories-ios'
+
+        def launch(builds, **options):
+            result, calls, _ = self.launch(cached=True, **options)
+            self.assertEqual(calls.count('host'), builds)
+            return result, [path.name for path in pool.glob('host-*')]
+
+        def check(builds, **options):
+            result, hosts = launch(builds, **options)
+            self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
+            self.assertEqual(len(hosts), 1)
+            return hosts
+
+        first = check(1)
+        self.assertEqual(check(0), first)
+        (self.root/'xcodebuild').write_text('#!/bin/bash\necho Xcode 27.4\n')
+        # A failed build must not be mistaken for a finished one.
+        result, hosts = launch(1, operation='host')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(hosts, ([], ['host-partial']))
+        second = check(1)
+        self.assertNotEqual(second, first)
+        self.env['WHIT_TEST_REDRAW'] = '1'
+        self.assertNotEqual(check(1, smoke=True), second)
+        result = subprocess.run([sys.executable, Path(__file__).parent/'ios_cache.py', 'clean'],
+                                env=self.env, text=True, capture_output=True, timeout=15)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(list(pool.glob('host-*')), [])
+
+    def test_failed_preparation_stops_the_runtime_listing_without_a_device(self):
+        result, calls, _ = self.launch('list')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('create', calls)
+        # The listing holds our output pipe. It must not outlive the launcher.
+        self.env['HANG'] = '1'
+        (self.root/'xcodebuild').write_text('#!/bin/bash\nexit 1\n')
+        started = time.monotonic()
+        result, calls, _ = self.launch()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertLess(time.monotonic()-started, 10)
+        self.assertNotIn('create', calls)
+
     def test_viewer_signal_holds_the_lock_through_shutdown_and_allows_reuse(self):
         here = Path(__file__).parent
         bridge = self.root/'bridge'
@@ -213,6 +263,8 @@ esac
                 result, calls, out = self.launch(trial=trial, keep=keep, booted=booted)
                 self.assertEqual(result.returncode, 0, result.stdout+result.stderr)
                 self.assertEqual(calls.count('create'), int(i == 0))
+                self.assertEqual(calls.count('host'), int(i == 0))
+                self.assertIn('Host ready', result.stdout)
                 self.assertEqual(calls.count('bootstatus'), int(trial != 'hot'))
                 self.assertEqual('Fixture already booted' in result.stdout, trial == 'hot')
                 reuse = trial in ('prepared', 'direct', 'hot')

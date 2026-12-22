@@ -145,7 +145,9 @@ def run(server, work, commands, platforms, env, smoke, timings=None):
                 server.sessions[name] = 'ws' + line[4:] + 'live'
                 print(f'[{name}] Ready', file=sys.stderr)
             elif line:
-                if line == 'Boot starting':
+                if line == 'Host ready':
+                    mark('host')
+                elif line == 'Boot starting':
                     mark('boot_start')
                 elif line == 'Boot complete':
                     mark('boot_end')

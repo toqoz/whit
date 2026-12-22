@@ -44,7 +44,8 @@ boot that phone from shutdown, ask Simulator for the app and data directories
 and start a fresh UIKit process. Look for `Fixture reused`. Changes to the
 fixture sources, build script, flags, architecture, Xcode or SDK invalidate
 the installation. A missing or changed app or data directory also triggers
-a rebuild and install. The host helper still builds on each launch.
+a rebuild and install. The Mac host helper is compiled once and kept beside
+the manifest until its sources, flags, Xcode or macOS change.
 
 Stories checks the process ID and fresh mount, then waits for the centered
 blue marker and four background corners before sending a frame. Shutdown
@@ -201,7 +202,8 @@ python3 experiments/stories.py doctor --smoke --benchmark --only android --emula
 
 Each `[startup]` JSON line reports seconds from the native launch script.
 Doctor checks, Playwright setup, the shared Rust build and apksim APK
-preparation precede this clock. It includes the iOS host build and each Gradle
+preparation precede this clock. It includes the iOS host check, its build in the
+`seed` trial (`host` marks when it is ready) and each Gradle
 invocation in the emulator trials.
 `ready` marks bridge discovery, `frame` the centered blue marker, and
 **`press` the first off-center mint marker after pressing in Chrome**.
@@ -217,6 +219,13 @@ An already booted device reports `hot` instead of boot timestamps.
 Compare `launched - boot_end` across all three restart modes to see
 whether the wait shifted to another command. The final line compares
 mean time to first press for each mode on the same iPhone.
+
+Reinstalling after a restart is slow because iOS rebuilds its app list
+first. In the device's `mobile_installation.log` on iOS 27.2, `lsd` asks
+for an enumeration of installed apps as `installd` starts. It took 16 to
+18 seconds on an Apple silicon Mac, and an install requested meanwhile
+finished only after it. Reusing the installed app avoids that wait. The
+remaining five seconds in `simctl launch` after a restart are unexplained.
 
 The benchmark removes the private devices and snapshot at the end, including
 on a handled interrupt. It never reuses an existing developer device.

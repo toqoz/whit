@@ -67,6 +67,27 @@ def digest(directory, names, *inputs):
     return h.hexdigest()
 
 
+def host(pool, xcode, macos, *flags):
+    """Return the Mac host for these exact inputs, compiling it at most once."""
+    key = digest(HERE, ('Host.m', 'Live.h', 'Metal.h'), xcode, macos, os.uname().machine,
+                 os.environ['DEVELOPER_DIR'], *flags)
+    path = pool/('host-'+key)
+    if not path.is_file():
+        forget_host(pool)
+        # An interrupted build never gets the final name. The caller holds
+        # the cache lock or owns the benchmark pool.
+        partial = pool/'host-partial'
+        subprocess.run(['xcrun', '--sdk', 'macosx', 'clang', *flags, 'Host.m', '-o', partial],
+                       cwd=HERE, stdout=sys.stderr, check=True)
+        partial.replace(path)
+    return path
+
+
+def forget_host(pool):
+    for path in pool.glob('host-*'):
+        path.unlink()
+
+
 def acquire(pool, out, runtime, *flags):
     key = digest(HERE, ('Fixture.m', 'LivePad.h', 'run.sh'), runtime, os.uname().machine,
                  os.environ['DEVELOPER_DIR'], *flags)
@@ -137,9 +158,13 @@ def main(action, *args):
         with locked() as pool:
             if action == 'clean':
                 select(pool)
+                forget_host(pool)
                 print('[ios] OK  Stories iPhone cache cleared')
                 return 0
             return run(pool, *args)
+    if action == 'host':
+        print(host(Path(args[0]), *args[1:]))
+        return 0
     pool = Path(os.environ['WHIT_STORIES_IOS_POOL'])
     out = Path(args[0])
     if action == 'acquire':

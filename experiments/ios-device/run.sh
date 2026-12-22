@@ -7,11 +7,9 @@ mkdir -p "$out"
 out=$(cd "$out" && pwd)
 cd "$here"
 export DEVELOPER_DIR=${DEVELOPER_DIR:-$(xcode-select -p)}
-xcode=$(xcodebuild -version)
-echo "$xcode"
-sw_vers
 tmp=$(mktemp -d)
 udid=
+runtimes_pid=
 backend=${BACKEND:-native}
 session=0
 viewer=0
@@ -87,6 +85,10 @@ cleanup() {
     trap - EXIT
     trap '' INT TERM HUP
     set +e
+    if [[ -n "$runtimes_pid" ]]; then
+        kill "$runtimes_pid" 2>/dev/null
+        wait "$runtimes_pid" 2>/dev/null
+    fi
     if [[ -n "$driver_pid" ]]; then
         kill -TERM "$driver_pid" 2>/dev/null
         wait "$driver_pid"
@@ -143,6 +145,13 @@ elif [[ "$backend" != native && "$backend" != browser ]]; then
     echo "Unknown backend: $backend" >&2
     exit 1
 fi
+# Overlap two slow reads. Neither needs the other's result.
+"${sim[@]}" list runtimes --json > "$tmp/runtimes.json" &
+runtimes_pid=$!
+xcode=$(xcodebuild -version)
+echo "$xcode"
+macos=$(sw_vers)
+echo "$macos"
 metal=0
 web=0
 if [[ "$backend" == browser ]]; then
@@ -178,6 +187,7 @@ if ((web)); then
     fi
 fi
 app="$tmp/Pad.app"
+host="$tmp/host"
 fixture_flags=("-DPROBE_${backend//-/_}")
 if ((session || viewer)); then fixture_flags+=(-DWHIT_SESSION); fi
 if ((viewer)) && [[ "${WHIT_STORIES_SMOKE:-0}" == 1 ]]; then
@@ -232,10 +242,19 @@ if [[ "$backend" != serve-sim ]]; then
             -framework ScreenCaptureKit -framework CoreMedia -framework CoreVideo -framework CoreGraphics \
             Watch.m -o "$tmp/watch"
     fi
-    xcrun --sdk macosx clang "${flags[@]}" \
-        -framework IOSurface -framework CoreGraphics -framework CoreImage -framework CoreFoundation -lz Host.m -o "$tmp/host"
+    flags+=(-framework IOSurface -framework CoreGraphics -framework CoreImage -framework CoreFoundation -lz)
+    store=
+    if ((cached)); then store=$WHIT_STORIES_IOS_POOL; elif [[ -n "$trial" ]]; then store=$WHIT_STORIES_POOL; fi
+    if [[ -n "$store" ]]; then
+        host=$(python3 ios_cache.py host "$store" "$xcode" "$macos" "${flags[@]}")
+    else
+        xcrun --sdk macosx clang "${flags[@]}" Host.m -o "$host"
+    fi
+    if [[ -n "$trial" ]]; then echo "Host ready"; fi
 fi
-selection=$("${sim[@]}" list runtimes --json | python3 ios_tools.py select)
+wait "$runtimes_pid"
+runtimes_pid=
+selection=$(python3 ios_tools.py select < "$tmp/runtimes.json")
 read -r device runtime <<< "$selection"
 echo "Runtime: $runtime"
 if ((session)); then "$tmp/usage" 3 > "$out/before.json"; fi
@@ -314,12 +333,12 @@ check_ui() {
 check_ui
 start_bridge() {
     rm -f "$tmp/url"
-    "$bridge" "$tmp/host" "$udid" "$docs/geometry.txt" > "$tmp/url" 2> "$pass/host.log" &
+    "$bridge" "$host" "$udid" "$docs/geometry.txt" > "$tmp/url" 2> "$pass/host.log" &
     bridge_pid=$!
-    for i in {1..100}; do
+    for i in {1..500}; do
         kill -0 "$bridge_pid" 2>/dev/null || break
         if [[ -s "$tmp/url" ]]; then return 0; fi
-        sleep .1
+        sleep .02
     done
     echo "Bridge failed to start" >&2
     return 1
@@ -350,7 +369,7 @@ elif [[ "$backend" == serve-sim ]]; then
     (cd "$out" && node "$here/compare.mjs" "$tmp" "$udid") || status=$?
 elif [[ "$backend" == browser ]]; then
     wait_geometry() {
-        for i in {1..600}; do
+        for i in {1..3000}; do
             if [[ -s "$docs/geometry.txt" ]]; then
                 if [[ ( -n "$trial" || "$cached" == 1 ) && "$(cat "$docs/session.txt")" != "${launch##*: } 1 0" ]]; then
                     echo "Expected a fresh UIKit view in the launched process" >&2
@@ -359,7 +378,7 @@ elif [[ "$backend" == browser ]]; then
                 fresh_session=1
                 return 0
             fi
-            sleep .1
+            sleep .02
         done
         echo "Missing UIKit geometry" >&2
         return 1
@@ -414,7 +433,7 @@ elif [[ "$backend" == browser ]]; then
         if [[ "$mode" == metal ]]; then
             if wait_geometry; then
                 (cd "$pass" && WHIT_METAL=1 TEST_BROWSER="${TEST_BROWSER:-0}" WHIT_GESTURE="$here/gesture.csv" \
-                    "$tmp/host" "$udid" "$docs/geometry.txt") 2>&1 | tee "$pass/host.log" || status=$?
+                    "$host" "$udid" "$docs/geometry.txt") 2>&1 | tee "$pass/host.log" || status=$?
             else
                 status=1
             fi
@@ -460,7 +479,7 @@ elif [[ "$backend" == browser ]]; then
     done
     exit "$status"
 else
-    (cd "$out" && "$tmp/host" "$udid") || status=$?
+    (cd "$out" && "$host" "$udid") || status=$?
 fi
 check_ui
 if [[ -f "$data/Documents/touches.csv" ]]; then
