@@ -84,6 +84,8 @@ impl Push<i64, Request> for Notes {
 struct State {
     latest: u8,
     settled: u8,
+    // A new row starts at revision one even when its key was used before.
+    row_revision: u8,
     frozen: Option<u8>,
     sending: bool,
 }
@@ -91,6 +93,7 @@ struct State {
 impl State {
     fn edit(&mut self, db: &Database) -> Result<()> {
         self.latest += 1;
+        self.row_revision += 1;
         let (id, body) = request(self.latest);
         NOTES.schedule_with(db, "user", |tx| {
             tx.execute("UPDATE doc SET edit=?1, body=?2", (id, body))?;
@@ -173,6 +176,9 @@ fn replay(path: &[Action]) -> Result<State> {
             result?;
             if reply != Retry {
                 state.settled = sent;
+                if sent == state.latest {
+                    state.row_revision = 0;
+                }
                 state.frozen = None;
             }
         }
@@ -186,12 +192,21 @@ fn replay(path: &[Action]) -> Result<State> {
     assert_eq!((edit, body), request(state.latest), "{path:?}");
     assert_eq!(receipt, state.settled, "{path:?}");
     assert_eq!(FEED.position(&db)?, 7, "{path:?}");
-    let rows: Vec<Option<String>> =
-        db.read(|tx| tx.query("SELECT payload FROM sync_outbox", [], |r| r.get(0)))?;
+    let rows: Vec<(u8, Option<u8>, Option<String>)> = db.read(|tx| {
+        tx.query(
+            "SELECT revision, frozen, payload FROM sync_outbox",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+    })?;
     let expected = (state.latest != state.settled).then(|| {
-        state
+        let frozen = state
             .frozen
-            .map(|edit| serde_json::to_string(&request(edit)).unwrap())
+            .map(|edit| state.row_revision - (state.latest - edit));
+        let payload = state
+            .frozen
+            .map(|edit| serde_json::to_string(&request(edit)).unwrap());
+        (state.row_revision, frozen, payload)
     });
     assert_eq!(rows, expected.into_iter().collect::<Vec<_>>(), "{path:?}");
     Ok(state)
@@ -225,6 +240,12 @@ fn a_reply_only_settles_its_frozen_edit() {
         graph
             .edges()
             .any(|(s, a, _)| a == LoseReplyAndReopen && s.latest == 2 && s.frozen == Some(1))
+    );
+    // A reply after removing and then reinserting this key.
+    assert!(
+        graph
+            .edges()
+            .any(|(s, a, _)| a == Ack && s.latest == 2 && s.row_revision == 1)
     );
     println!(
         "{} states, {} transitions",
