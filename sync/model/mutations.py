@@ -159,6 +159,15 @@ FORWARD = {
 SUITES.update({("whit-query", test): [(*f, "query/rust/whit-query/src/forward.rs") for f in faults]
                for test, faults in FORWARD.items()})
 
+# Shared read slots: a waiter that runs or loses priority wakes the others.
+SUITES[("whit-query", "scheduler::model::admission")] = [
+    (*f, "query/rust/whit-query/src/scheduler.rs") for f in [
+        ("NoMissedWake", "admitted || before < index", "before < index"),
+        ("NoMissedWake", "admitted || before < index", "admitted"),
+        ("Counts", "self.running < limit &&", "self.running <= limit &&"),
+    ]
+]
+
 
 def check(root, suite, expected=None):
     package, test = suite if isinstance(suite, tuple) else ("whit-sync", suite)
