@@ -4,9 +4,10 @@
 //! samples the source when it starts. Each value names its key, the discard
 //! epoch and the source version it saw.
 //!
-//! A Job shares its cancellation flag with the Store, so every branch is
-//! replayed from scratch. The graph key destructures the Store's private
-//! state, with ranks for turns and use order, and deadlines relative to now.
+//! A Job shares its cancellation flag with the Store, so each branch works
+//! on a deep copy that gives every entry and its job a fresh shared flag.
+//! The graph key destructures the Store's private state, with ranks for
+//! turns and use order, and deadlines relative to now.
 use crate::{Job, Observer, Options, Phase, Snapshot, Store};
 use std::{
     collections::{BTreeSet, HashSet},
@@ -449,7 +450,7 @@ impl Sim {
                 match outcome {
                     Read => {
                         let current = store.complete_at(job, Ok(value), now);
-                        check!("CurrentCompletion", current == !overtaken, path);
+                        check!("CurrentCompletion", current != overtaken, path);
                     }
                     Fail => {
                         let current = store.complete_at(job, Err("failed"), now);
@@ -486,6 +487,9 @@ impl Sim {
             };
             let snapshot = store.snapshot(id, now).unwrap();
             let shown = Shown::of(&snapshot);
+            if action == Discard {
+                check!("DiscardFence", !shown.error && !shown.panicked, path);
+            }
             if let Some(v) = shown.value {
                 check!("DiscardFence", v.1 == world.epoch, path);
                 if snapshot.previous {

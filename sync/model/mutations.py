@@ -85,6 +85,10 @@ QUERY = {
         ("OneReadPerKey", PENDING, "            e.stale\n"),
     ],
     "model::pause_and_failures": [
+        ("DiscardFence", "            e.error = None;\n            e.panicked = false;\n        }",
+         "            e.panicked = false;\n        }"),
+        ("DiscardFence", "            e.error = None;\n            e.panicked = false;\n        }",
+         "            e.error = None;\n        }"),
         ("CurrentCompletion", "let current = e.generation == job.generation && !cancelled_error;",
          "let current = e.generation == job.generation;"),
         ("PausedIsQuiet", "    pub fn next_deadline(&self) -> Option<Instant> {\n        if self.paused {",
