@@ -678,6 +678,7 @@ struct Retries(Arc<Mutex<HashMap<(i64, i64), Retry>>>);
 /// Three separate things with separate lifetimes. `failures` lasts until
 /// the delivery succeeds. `not_before` holds attempts back until the
 /// backoff ends. `alarm` asks for one job and is gone once a job takes it.
+#[cfg_attr(test, derive(Clone))]
 struct Retry {
     queue: &'static str,
     failures: Failures,
@@ -900,18 +901,23 @@ impl Runner {
         }
     }
 
+    /// An independent copy for model checks, reading `clock`.
+    #[cfg(test)]
+    pub(crate) fn fork(&self, clock: Arc<dyn Clock>) -> Self {
+        let retries = self.retries.0.lock().unwrap().clone();
+        Self {
+            state: AtomicU8::new(self.state.load(Ordering::Acquire)),
+            backoff: self.backoff,
+            retries: Retries(Arc::new(Mutex::new(retries))),
+            clock,
+        }
+    }
+
     /// Make every failing delivery due now, for example when the app
     /// returns to the foreground or regains connectivity. The failure
     /// counts start again.
     pub fn retry_now(&self) {
         self.retries.0.lock().unwrap().clear();
-    }
-
-    /// A committed edit during pull needs another push, even without a UI wake.
-    pub fn notify(&self) {
-        let _ =
-            self.state
-                .compare_exchange(RUNNING, REQUESTED, Ordering::AcqRel, Ordering::Acquire);
     }
 
     /// A concurrent start only requests another pass. The runner's clock

@@ -4,6 +4,7 @@ use super::*;
 use Action::*;
 use std::collections::BTreeSet;
 
+mod runner;
 mod scenarios;
 
 const SECOND: Duration = Duration::from_secs(1);

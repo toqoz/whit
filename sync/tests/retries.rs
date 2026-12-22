@@ -273,11 +273,11 @@ impl World {
                     }
                     if self.faulty() && self.rng.chance(30) {
                         // A write during the pull asks this run for
-                        // another push through `Runner::notify` alone, so
+                        // another push through a concurrent `Runner::start` alone, so
                         // the driver does not hear of it.
                         let key = format!("k{}", self.rng.below(6));
                         db.write(|tx| NOTES.schedule(tx, key, "user")).unwrap();
-                        runner.notify();
+                        drop(runner.start());
                     }
                 }
             }

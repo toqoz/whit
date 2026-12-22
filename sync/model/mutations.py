@@ -52,6 +52,14 @@ SUITES = {
          "self.push = true;"),
         ("CombinedEvents", "if failure != Some(Failure::Outage) {", "if failure.is_none() {"),
     ],
+    # The real Runner and outbox under the Driver. A fault names its file.
+    f"{MODEL}::runner::deliveries_with_the_real_runner": [
+        ("NotBefore", "            Decision::Retry => batch.back_off(pending.queue.name, id),",
+         "            Decision::Retry => {}", "sync/src/lib.rs"),
+        ("RetryForgotten", "            for id in std::mem::take(&mut self.unseen) {\n"
+         "                self.batch.forget(id);\n            }",
+         "            self.unseen.clear();", "sync/src/lib.rs"),
+    ],
     f"{MODEL}::scenarios::completion_identity": [
         ("CompletionIdentity", "self.running.filter(|r| r.job == job)", "self.running"),
     ],
@@ -87,17 +95,20 @@ def main():
             rel = Path(os.fsdecode(name))
             (work / rel).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / rel, work / rel, follow_symlinks=False)
-        driver = work / "sync/src/driver.rs"
-        original = driver.read_text()
         for test in SUITES:
             check(work, test)
         for test, faults in SUITES.items():
-            for prop, old, new in faults:
+            for prop, old, new, *file in faults:
+                source = work / (file[0] if file else "sync/src/driver.rs")
+                original = source.read_text()
                 if original.count(old) != 1:
                     raise SystemExit(f"Update mutation for {prop}: expected exactly one {old!r}")
                 print(f"{prop}: {old!r} -> {new!r}", flush=True)
-                driver.write_text(original.replace(old, new))
-                check(work, test, prop)
+                source.write_text(original.replace(old, new))
+                try:
+                    check(work, test, prop)
+                finally:
+                    source.write_text(original)
 
 
 if __name__ == "__main__":

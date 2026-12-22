@@ -8,7 +8,6 @@ use Phase::*;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Action {
     Start,
-    Notify,
     Next,
 }
 
@@ -45,10 +44,6 @@ fn replay(path: &[Action]) -> State {
                     assert!(call.next_step().is_none(), "{path:?}");
                     state.owed = true;
                 }
-            }
-            Notify => {
-                runner.notify();
-                state.owed = state.phase != Idle;
             }
             Next => {
                 let run = owner.as_mut().unwrap();
@@ -100,7 +95,7 @@ fn wakes_coalesce_into_one_extra_push_until_it_starts() {
         12,
         |(_, state)| *state,
         |(path, state)| {
-            [Start, Notify, Next]
+            [Start, Next]
                 .into_iter()
                 .filter(|&a| a != Next || state.phase != Idle)
                 .map(|a| {
@@ -126,7 +121,7 @@ fn wakes_coalesce_into_one_extra_push_until_it_starts() {
     assert!(
         graph
             .edges()
-            .any(|(s, a, t)| s.phase == Draining && !s.owed && a == Notify && t.owed)
+            .any(|(s, a, t)| s.phase == Draining && !s.owed && a == Start && t.owed)
     );
     println!(
         "{} states, {} transitions",
@@ -136,12 +131,12 @@ fn wakes_coalesce_into_one_extra_push_until_it_starts() {
 }
 
 // Keep a complete history across joins. Two callers during the push
-// and one notification during the pull require only one extra push.
-// A later wake during that extra push requests one further pass.
+// and one during the pull require only one extra push. A later caller
+// during that extra push requests one further pass.
 #[test]
 fn a_burst_and_a_wake_during_the_follow_up() {
     let end = replay(&[
-        Start, Next, Start, Start, Next, Notify, Next, Notify, Next, Next,
+        Start, Next, Start, Start, Next, Start, Next, Start, Next, Next,
     ]);
     assert_eq!(end, State::default());
 }

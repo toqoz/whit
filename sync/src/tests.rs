@@ -659,7 +659,7 @@ fn a_wake_during_pull_can_use_only_the_remaining_scans() {
         assert!(matches!(run.next_step(), Some(Step::Pull(_))));
         db.write(|tx| STATUS.schedule(tx, "edit".into(), "user"))
             .unwrap();
-        runner.notify();
+        drop(runner.start());
 
         if limit == 2 {
             let Some(Step::Push(batch)) = run.next_step() else {
@@ -698,7 +698,7 @@ fn scan_limit_bounds_an_ever_growing_queue_and_preserves_the_tail() {
             count += 1;
             assert!(count <= 3);
             enqueue(count);
-            runner.notify();
+            drop(runner.start());
             delivery.settle(()).unwrap();
         }
     }

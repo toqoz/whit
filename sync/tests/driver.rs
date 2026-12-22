@@ -683,7 +683,7 @@ fn a_push_after_pull_in_the_same_run_keeps_an_attempted_delivery_due() {
                 host.db
                     .write(|tx| NOTES.schedule(tx, "b".into(), "user"))
                     .unwrap();
-                host.runner.notify();
+                drop(host.runner.start());
             }
         }
     }
