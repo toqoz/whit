@@ -12,6 +12,7 @@ enum Scenario {
     Outage,
     Authorization,
     Identity,
+    Combined,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +63,8 @@ struct Requests {
     pull: Retry,
     hold: Retry,
     blocked: bool,
-    stale: bool,
+    stale_connection: bool,
+    stale_credentials: bool,
 }
 
 impl Requests {
@@ -102,16 +104,21 @@ impl Requests {
         let sync = kind == JobKind::Sync;
         match outcome {
             PushFailed | Exhausted { progressed: false } => self.push.fail(),
+            // A push cut short by an outage, refusal or interruption keeps
+            // the earlier push failure and its deadline.
+            Offline | Refused | Interrupted => {}
             _ => self.push = Retry::default(),
         }
         if sync {
             if matches!(outcome, PushFailed | PullFailed) {
                 self.pull.fail();
+            } else if matches!(outcome, Offline | Refused | Interrupted) {
+                // The sync runs again and keeps its failure count.
             } else {
                 self.pull = Retry::default();
             }
         }
-        if outcome == Offline && !self.stale {
+        if outcome == Offline && !self.stale_connection {
             self.hold.fail();
         } else {
             self.hold = Retry::default();
@@ -120,13 +127,14 @@ impl Requests {
             Offline | Refused | Interrupted => {
                 self.fresh = true;
                 self.repeat_sync |= sync;
-                self.blocked = outcome == Refused && !self.stale;
+                self.blocked = outcome == Refused && !self.stale_credentials;
             }
             Exhausted { progressed: true } => self.fresh = true,
             DeliveryRetry => self.delivery = Some(2 * SECOND),
             _ => {}
         }
-        self.stale = false;
+        self.stale_connection = false;
+        self.stale_credentials = false;
     }
 
     fn expected(&self, running: bool, now: Instant, next: Job) -> Next {
@@ -193,10 +201,8 @@ impl World {
                 due: d.outage.until.map(|t| remaining(t.0)),
             },
             blocked: d.is_unauthorized(),
-            // Only one generation can change in each graph.
-            stale: d
-                .running
-                .is_some_and(|r| r.connection != d.connection || r.credentials != d.credentials),
+            stale_connection: d.running.is_some_and(|r| r.connection != d.connection),
+            stale_credentials: d.running.is_some_and(|r| r.credentials != d.credentials),
         }
     }
 
@@ -272,7 +278,7 @@ impl World {
         let mut next = self.event(Event::Completed(job, report));
         next.requests.finish(kind, outcome);
         next.running = None;
-        if scenario == Scenario::Identity {
+        if matches!(scenario, Scenario::Identity | Scenario::Combined) {
             next.previous = Some((job, report));
         }
         next
@@ -293,18 +299,38 @@ impl World {
             Scenario::Outage => {
                 let mut resume = self.event(Event::Resumed);
                 resume.requests.hold = Retry::default();
-                resume.requests.stale = self.running.is_some();
+                resume.requests.stale_connection = self.running.is_some();
                 resume.requests.fresh = true;
                 steps.push((Resumed, resume));
             }
             Scenario::Authorization => {
                 let mut auth = self.event(Event::Authorized);
                 auth.requests.blocked = false;
-                auth.requests.stale = self.running.is_some();
+                auth.requests.stale_credentials = self.running.is_some();
                 auth.requests.fresh = true;
                 steps.push((Authorized, auth));
             }
             Scenario::Identity => {}
+            Scenario::Combined => {
+                let mut wake = self.event(Event::Wake);
+                wake.requests.fresh = true;
+                steps.push((Wake, wake));
+                let mut resume = self.event(Event::Resumed);
+                let r = &mut resume.requests;
+                r.hold = Retry::default();
+                r.push = Retry::default();
+                // A pending pull retry runs now; its failures no longer count.
+                r.repeat_sync |= r.pull.due.is_some();
+                r.pull = Retry::default();
+                r.stale_connection = self.running.is_some();
+                r.fresh = true;
+                steps.push((Resumed, resume));
+                let mut auth = self.event(Event::Authorized);
+                auth.requests.blocked = false;
+                auth.requests.stale_credentials = self.running.is_some();
+                auth.requests.fresh = true;
+                steps.push((Authorized, auth));
+            }
         }
         let mut tick = self.clone();
         tick.now += SECOND;
@@ -315,8 +341,10 @@ impl World {
             let mut finish =
                 |outcome| steps.push((Finish(outcome), self.finish(scenario, outcome)));
             finish(Done);
-            if matches!(scenario, Scenario::Push | Scenario::Identity)
-                && self.requests.delivery.is_none()
+            if matches!(
+                scenario,
+                Scenario::Push | Scenario::Identity | Scenario::Combined
+            ) && self.requests.delivery.is_none()
             {
                 finish(DeliveryRetry);
             }
@@ -332,6 +360,17 @@ impl World {
                 Scenario::Outage => finish(Offline),
                 Scenario::Authorization => finish(Refused),
                 Scenario::Identity => finish(Interrupted),
+                Scenario::Combined => {
+                    finish(PushFailed);
+                    finish(Exhausted { progressed: false });
+                    finish(Exhausted { progressed: true });
+                    if kind == JobKind::Sync {
+                        finish(PullFailed);
+                    }
+                    finish(Offline);
+                    finish(Refused);
+                    finish(Interrupted);
+                }
             }
         } else {
             let mut next = self.clone();
@@ -386,25 +425,27 @@ fn check(scenario: Scenario, name: &str, limit: usize) -> Graph<Key, Action> {
             .edges()
             .any(|(k, a, _)| { a == Refresh && k.job != JobState::Idle && !k.requests.manual })
     );
-    if scenario == Scenario::Push {
+    if matches!(scenario, Scenario::Push | Scenario::Combined) {
         graph.assert_leads_to(
             "DeliveryAlarmServed",
-            |k| k.requests.delivery.is_some(),
-            |k| k.requests.delivery.is_none(),
+            |k| k.requests.delivery.is_some() && !k.requests.blocked,
+            |k| k.requests.delivery.is_none() || k.requests.blocked,
             fair,
         );
         graph.assert_leads_to(
             "RetryStarts",
             |k| {
                 k.job == JobState::Idle
+                    && !k.requests.blocked
                     && (k.requests.push.due.is_some()
                         || k.requests.delivery.is_some()
                         || k.requests.pull.due.is_some())
             },
-            |k| k.job != JobState::Idle,
+            |k| k.job != JobState::Idle || k.requests.blocked,
             fair,
         );
-    } else {
+    }
+    if scenario != Scenario::Push {
         graph.assert_leads_to(
             "InterruptedSyncRestartsOrBlocks",
             |k| k.requests.repeat_sync && !k.requests.blocked,
@@ -439,11 +480,10 @@ fn push_scheduling() {
 #[test]
 fn outage_recovery() {
     let graph = check(Scenario::Outage, "OutageRecovery", 512);
-    assert!(
-        graph
-            .edges()
-            .any(|(k, a, _)| a == Finish(Offline) && k.requests.stale)
-    );
+    assert!(graph.edges().any(
+        |(k, a, _)| a == Finish(Offline) && k.requests.stale_connection
+            || k.requests.stale_credentials
+    ));
     assert!(graph.edges().any(|(k, a, _)| {
         a == Start && k.requests.manual && k.requests.hold.due == Some(2 * SECOND)
     }));
@@ -452,11 +492,10 @@ fn outage_recovery() {
 #[test]
 fn authorization() {
     let graph = check(Scenario::Authorization, "Authorization", 256);
-    assert!(
-        graph
-            .edges()
-            .any(|(k, a, _)| a == Finish(Refused) && k.requests.stale)
-    );
+    assert!(graph.edges().any(
+        |(k, a, _)| a == Finish(Refused) && k.requests.stale_connection
+            || k.requests.stale_credentials
+    ));
     assert!(
         graph
             .edges()
@@ -477,4 +516,23 @@ fn completion_identity() {
             .edges()
             .any(|(k, a, _)| a == Start && k.requests.repeat_sync && !k.requests.manual)
     );
+}
+
+#[test]
+fn combined_events() {
+    let graph = check(Scenario::Combined, "CombinedEvents", 16384);
+    // Interactions the separate graphs cannot reach.
+    assert!(
+        graph
+            .edges()
+            .any(|(k, a, _)| a == Resumed && k.requests.push.due.is_some())
+    );
+    assert!(
+        graph.edges().any(|(k, a, _)| {
+            matches!(a, Finish(PushFailed | Refused)) && k.requests.hold.failed
+        })
+    );
+    assert!(graph.edges().any(|(k, a, _)| {
+        a == Finish(Offline) && k.requests.stale_credentials && !k.requests.stale_connection
+    }));
 }

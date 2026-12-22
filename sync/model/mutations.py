@@ -43,6 +43,11 @@ SUITES = {
         ("Authorization", "self.unauthorized |= running.credentials == self.credentials;",
          "self.unauthorized = true;"),
     ],
+    f"{MODEL}::scenarios::combined_events": [
+        ("CombinedEvents", "self.push = true;\n                self.push_retry.reset();",
+         "self.push = true;"),
+        ("CombinedEvents", "if failure != Some(Failure::Outage) {", "if failure.is_none() {"),
+    ],
     f"{MODEL}::scenarios::completion_identity": [
         ("CompletionIdentity", "self.running.filter(|r| r.job == job)", "self.running"),
     ],
