@@ -8,6 +8,12 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request replaces its previous run. Every push to main
+# keeps its own run, because each one checks the migrations it changed.
+concurrency:
+  group: check-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   rust:
     strategy:
@@ -106,8 +112,11 @@ jobs:
           grep -q "Kotlin compiled" "$RUNNER_TEMP/build.log"
           ! grep -q "Kotlin skipped" "$RUNNER_TEMP/build.log"
   swift:
-    runs-on: macos-15
-    timeout-minutes: 20
+    # The arm64 Macs are short of capacity and often cancel a job that waited
+    # 15 minutes. Nothing here needs a simulator or Apple silicon, so use the
+    # separate Intel pool. The other workflows still build and run on arm64.
+    runs-on: macos-15-intel
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
