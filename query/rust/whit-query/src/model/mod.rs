@@ -429,6 +429,7 @@ impl Sim {
             ids[o].is_some_and(|id| store.snapshot(id, now).unwrap().phase == Phase::Waiting)
         });
         let mut hidden = None;
+        let mut finished = None;
         match action {
             Observe(o, k) => {
                 ids[o] = Some(store.observe(k, options(o), now));
@@ -491,6 +492,7 @@ impl Sim {
                 let cancelled = job.cancellation.load(Ordering::Acquire);
                 match outcome {
                     Read => {
+                        finished = Some(value);
                         let current = store.complete_at(job, Ok(value), now);
                         check!("CurrentCompletion", current != overtaken, path);
                     }
@@ -569,6 +571,14 @@ impl Sim {
                 check!("DebounceKept", !early, path);
             } else {
                 check!("RefreshImmediate", snapshot.phase != Phase::Waiting, path);
+            }
+            // Writes can overtake every read, so waiting for a current one
+            // could show nothing forever. Only a discard hides a success.
+            if let Some(v) = finished
+                && v.0 == k
+                && v.1 == world.epoch
+            {
+                check!("ReadShown", shown.value == Some(v) && !shown.previous, path);
             }
             if hidden == Some(k) {
                 check!("CancelledErrorHidden", shown.error == errors[o], path);
