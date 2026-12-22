@@ -1236,3 +1236,23 @@ fn simulated_failures_and_races_still_deliver_everything() {
     // The simulation exercises the driver rather than passing vacuously.
     assert!(runs > 5_000, "{runs} runs");
 }
+
+#[test]
+fn a_pull_retry_waits_for_the_push_backoff() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Scheduled, t);
+    let job = push(&mut driver, t);
+    driver.on_event(Event::Refresh, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Transient)), t);
+    // The refresh runs at once. Its push fails again before the pull.
+    let job = sync(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Transient)), t);
+    // The pull's first retry would be due after 1 s, but the sync starts
+    // with a push that has failed twice.
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + 2 * SECOND));
+    assert_eq!(driver.poll(t + SECOND), Next::WaitUntil(t + 2 * SECOND));
+    let job = sync(&mut driver, t + 2 * SECOND);
+    driver.on_event(Event::Completed(job, done().pulled()), t + 2 * SECOND);
+    assert_eq!(driver.poll(t + 2 * SECOND), Next::Idle);
+}

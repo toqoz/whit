@@ -147,10 +147,13 @@ impl Requests {
         {
             return Next::WaitUntil(now + delay);
         }
-        if self.manual || self.repeat_sync || self.pull.due == Some(Duration::ZERO) {
+        // An automatic pull retry pushes first, so it also waits for the
+        // push backoff.
+        let pull = self.pull.due.map(|d| self.push.due.map_or(d, |p| d.max(p)));
+        if self.manual || self.repeat_sync || pull == Some(Duration::ZERO) {
             return Next::Sync(next);
         }
-        let earliest = [self.delivery, self.push.due, self.pull.due]
+        let earliest = [self.delivery, self.push.due, pull]
             .into_iter()
             .flatten()
             .min();
@@ -474,6 +477,15 @@ fn push_scheduling() {
     }));
     assert!(graph.edges().any(|(k, a, _)| {
         a == Start && k.requests.fresh && k.requests.pull.due == Some(SECOND)
+    }));
+    // A pull retry that comes due before the push retry waits for it.
+    assert!(graph.edges().any(|(k, a, _)| {
+        a == Tick
+            && k.job == JobState::Idle
+            && !k.requests.fresh
+            && !k.requests.manual
+            && k.requests.pull.due == Some(Duration::ZERO)
+            && k.requests.push.due == Some(SECOND)
     }));
 }
 

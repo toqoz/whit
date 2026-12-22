@@ -9,7 +9,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = "driver::model"
-CHOOSE = "if self.refresh || self.sync || self.sync_retry.alarm.is_due(now) {"
+CHOOSE = "if self.refresh || self.sync || sync_retry.is_due(now) {"
 TAKE = "self.sync_retry.alarm.take();"
 WAIT = "return due.map_or(Next::Idle, Next::WaitUntil);"
 
@@ -18,7 +18,7 @@ WAIT = "return due.map_or(Next::Idle, Next::WaitUntil);"
 REFRESH = [
     ("NoExtraSync", TAKE, "self.sync_retry.alarm.take_due(now);"),
     ("RetryStarts", CHOOSE, "if self.refresh || self.sync {"),
-    ("RefreshStarts", CHOOSE, "if self.sync || self.sync_retry.alarm.is_due(now) {"),
+    ("RefreshStarts", CHOOSE, "if self.sync || sync_retry.is_due(now) {"),
     ("KeepExplicitRefresh", "if report.pulled || failure.is_none() {",
      "if report.pulled || failure.is_none() { if !report.pulled { self.refresh = false; }"),
     ("RetryDelay", TAKE, TAKE + " self.sync_retry.failures = Failures::default();"),
@@ -35,6 +35,7 @@ SUITES = {
     f"{MODEL}::scenarios::push_scheduling": [
         ("PushScheduling", "Event::Scheduled | Event::Wake => self.push = true,",
          "Event::Scheduled => self.push = true, Event::Wake => {},"),
+        ("PushScheduling", "self.push_retry.alarm.at().map_or(at, |push| at.max(push))", "at"),
     ],
     f"{MODEL}::scenarios::outage_recovery": [
         ("OutageRecovery", "if running.connection == self.connection {", "if true {"),

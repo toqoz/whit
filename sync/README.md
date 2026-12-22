@@ -324,10 +324,15 @@ waits behind a failure and never resends one early.
 | --- | --- | --- |
 | `Decision::Retry` for one delivery | That delivery, after its own backoff in the `Runner`, counted from the reply. | Pushes at once and skips it. |
 | `Decision::Stop` | As the `Failure` the host maps its error to. The delivery gets no backoff of its own. | As that `Failure`. |
-| `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only. | Pushes at once. |
+| `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only, and not before the push backoff ends, since a sync pushes first. | Pushes at once. |
 | `Failure::Outage` | Everything, after the backoff or `Resumed`. A request sent before the last `Resumed` retries once at once instead. | Waits too. |
 | `Failure::Unauthorized` | After `Authorized`. A job that started with older credentials does not stop the driver. | Waits too. |
 | `Failure::Interrupted` | At once, without a penalty. | Pushes at once. |
+
+A job cut short by `Outage`, `Unauthorized` or `Interrupted` says nothing
+about whether its push or pull would succeed. It neither adds to nor clears
+the earlier failure counts and retry deadlines of its push and sync. Only
+a finished phase, or `Resumed`, clears them.
 
 A report keeps the push and pull outcomes apart. The push outcome
 (`PushReport`) decides whether to continue, whatever the pull did, and
