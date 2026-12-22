@@ -60,7 +60,7 @@ mod session {
     const APKSIM: &str = r#"
 echo "$*" > "$TEST/arguments"
 echo $$ > "$TEST/app.pid"
-[[ $ANDROID_CLI_APKSIM == 1 && $1 == --no-metrics && $2 == apksim && -f $4 && $5 == --instance ]]
+[[ $ANDROID_CLI_APKSIM == 1 && $1 == --no-metrics && $2 == apksim && -f $4 && $5 == --instance ]] || exit 1
 files="$HOME/.apksim/run/$6/data/data/dev.whit.stories/files"
 mkdir -p "$files"
 if [[ -f "$TEST/exit" ]]; then echo "renderer failed"; exit 2; fi

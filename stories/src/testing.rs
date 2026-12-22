@@ -47,6 +47,7 @@ impl Tools {
     /// Install an executable that any session finds before the real tool. A
     /// child writes it, because another test could start a process while we
     /// have the file open, which would make the file busy.
+    /// The Bash of macOS does not stop at a false `[[`, so add `|| exit 1`.
     pub fn script(&self, name: &str, body: &str) {
         self.write(name, "");
         let mut shell = Command::new("sh")

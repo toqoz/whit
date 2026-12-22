@@ -10,7 +10,7 @@ use std::{
 };
 
 const AVDMANAGER: &str = r#"
-[[ "$1 $2 $3 $5 $7 $9" == "create avd -n -k -d -p" && "$(cat)" == no ]]
+[[ "$1 $2 $3 $5 $7 $9" == "create avd -n -k -d -p" && "$(cat)" == no ]] || exit 1
 mkdir -p "${10}"
 printf 'hw.lcd.width = 1080\nhw.ramSize=2048\n' > "${10}/config.ini"
 echo "$4" > "$TEST/avd""#;
@@ -31,18 +31,18 @@ if [[ $1 == devices ]]; then
     fi
     exit
 fi
-[[ $1 == -s && $2 == "$(cat "$TEST/serial")" ]]
+[[ $1 == -s && $2 == "$(cat "$TEST/serial")" ]] || exit 1
 shift 2
 echo "$*" >> "$TEST/calls"
 case "$*" in
     "shell getprop sys.boot_completed") echo 1 ;;
     "shell getprop ro.boot.qemu.avd_name") cat "$TEST/avd" ;;
-    "install -t "*) [[ -f $3 ]] ;;
+    "install -t "*) [[ -f $3 ]] || exit 1 ;;
     *files/bounds) echo "24 264 960 576 whit_aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" ;;
     *files/stories.json) echo '[{"id":"button","title":"Button","framework":"Compose"}]' ;;
     *files/contacts.csv) echo contact ;;
     "forward --no-rebind localfilesystem:"*)
-        [[ $4 == localabstract:whit_* ]]
+        [[ $4 == localabstract:whit_* ]] || exit 1
         ln -s "$TEST/app.sock" "${3#localfilesystem:}" ;;
 esac"#;
 

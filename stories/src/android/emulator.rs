@@ -299,16 +299,14 @@ async fn boot(env: &Env, adb: &Adb<'_>, emulator: &mut Group, name: &str) -> Res
         .unwrap_or(300);
     let deadline = Instant::now() + Duration::from_secs(limit);
     loop {
+        // The device is offline at first.
+        let booted = adb.shell("getprop sys.boot_completed").await;
+        // Without our emulator, that reply came from another one.
         ensure!(
             emulator.exited().is_none(),
             "the emulator quit during its boot"
         );
-        // The device is offline at first.
-        if adb
-            .shell("getprop sys.boot_completed")
-            .await
-            .is_ok_and(|value| value == "1")
-        {
+        if booted.is_ok_and(|value| value == "1") {
             break;
         }
         ensure!(

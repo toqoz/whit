@@ -33,7 +33,7 @@ if [[ $1 == --sdk ]]; then
     esac
     exit
 fi
-[[ $1 == simctl ]]
+[[ $1 == simctl ]] || exit 1
 shift
 echo "$*" >> "$TEST/calls"
 if planned "fail $1"; then
@@ -76,12 +76,12 @@ case $1 in
         cp -R "$3" "$TEST/Stories.app"
         mkdir -p "$TEST/data/Documents" ;;
     get_app_container)
-        [[ $3 == dev.whit.stories && -d "$TEST/data" ]]
+        [[ $3 == dev.whit.stories && -d "$TEST/data" ]] || exit 1
         if [[ $4 == data ]]; then echo "$TEST/data"; else echo "$TEST/Stories.app"; fi ;;
     launch)
         docs="$TEST/data/Documents"
         # Nothing from an earlier session may be mistaken for this one.
-        [[ -p "$docs/switch" && "$(ls "$docs" | grep -cv kept)" == 1 ]]
+        [[ -p "$docs/switch" && "$(ls "$docs" | grep -cv kept)" == 1 ]] || exit 1
         rm -f "$TEST/held"
         (exec 3<> "$docs/switch"; touch "$TEST/held"; exec sleep 20) > /dev/null 2>&1 &
         echo $! > "$TEST/app.pid"

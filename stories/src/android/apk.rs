@@ -132,7 +132,7 @@ pub mod tests {
     }
 
     const GRADLE: &str = r#"
-[[ "$*" == ":app:assembleDebug --no-daemon" && "$PWD" == */android ]]
+[[ "$*" == ":app:assembleDebug --no-daemon" && "$PWD" == */android ]] || exit 1
 echo build >> "$TEST/builds"
 mkdir -p app/build/outputs/apk/debug
 eval "$(cat "$TEST/during")"
