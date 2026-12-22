@@ -14,12 +14,12 @@ plugins {
 if (extensions.findByName("kotlin") == null) apply(plugin = "org.jetbrains.kotlin.android")
 
 fun option(name: String) = providers.gradleProperty("whit.$name").orNull
-val modules = option("modules")?.split(",").orEmpty()
+val componentModules = option("modules")?.split(",").orEmpty()
 option("build")?.let { layout.buildDirectory = file(it) }
 
 // Compile against the same SDK as the components.
-modules.forEach(::evaluationDependsOn)
-val libraries = modules.mapNotNull { project(it).extensions.findByType(LibraryExtension::class.java) }
+componentModules.forEach(::evaluationDependsOn)
+val libraries = componentModules.mapNotNull { project(it).extensions.findByType(LibraryExtension::class.java) }
 
 android {
     namespace = "dev.whit.stories"
@@ -46,8 +46,8 @@ dependencies {
     // The oldest versions that the app works with. Newer ones in your build win.
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.compose.foundation:foundation:1.7.0")
-    modules.forEach { implementation(project(it)) }
-    if (modules.isEmpty()) {
+    componentModules.forEach { implementation(project(it)) }
+    if (componentModules.isEmpty()) {
         implementation(platform("androidx.compose:compose-bom:2025.09.00"))
         implementation("androidx.compose.material3:material3")
     }
