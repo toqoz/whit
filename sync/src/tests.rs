@@ -460,6 +460,57 @@ fn an_abandoned_delivery_does_not_spin_or_block_other_keys() {
     );
 }
 
+/// Nobody asks for the next delivery after the unsettled one, so only the
+/// run itself can notice it, also before a pull that may end the job.
+#[test]
+fn a_step_that_returns_past_an_unsettled_delivery_keeps_its_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    let sink = Sink::default();
+    db.write(|tx| STATUS.schedule(tx, "a".into(), "user"))
+        .unwrap();
+    let leave_one = |batch: &mut Batch| {
+        let mut work = STATUS.deliveries(&db, &sink, batch);
+        drop(work.next().unwrap().unwrap());
+    };
+
+    let push = runner();
+    let mut run = push.start();
+    leave_one(run.next_push().unwrap());
+    assert!(run.next_push().is_none());
+    assert!(run.batch.next_retry().is_some());
+
+    let sync = runner();
+    let mut run = sync.start();
+    let Some(Step::Push(batch)) = run.next_step() else {
+        panic!("a sync pushes first");
+    };
+    leave_one(batch);
+    let Some(Step::Pull(batch)) = run.next_step() else {
+        panic!("then it pulls");
+    };
+    assert!(batch.next_retry().is_some());
+}
+
+#[test]
+fn a_failed_settlement_keeps_its_retry_when_the_step_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    let sink = Sink::default();
+    db.write(|tx| STATUS.schedule(tx, "a".into(), "user"))
+        .unwrap();
+    let runner = runner();
+    let mut run = runner.start();
+    {
+        let mut work = STATUS.deliveries(&db, &sink, run.next_push().unwrap());
+        sink.fail_apply.set(true);
+        assert!(work.next().unwrap().unwrap().settle(()).is_err());
+        assert!(work.next().unwrap().is_none());
+    }
+    assert!(run.next_push().is_none());
+    assert!(run.batch.next_retry().is_some());
+}
+
 #[test]
 fn async_reply_settles_the_frozen_request_before_a_new_revision() {
     use std::{
