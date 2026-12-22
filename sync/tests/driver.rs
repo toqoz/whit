@@ -1256,3 +1256,33 @@ fn a_pull_retry_waits_for_the_push_backoff() {
     driver.on_event(Event::Completed(job, done().pulled()), t + 2 * SECOND);
     assert_eq!(driver.poll(t + 2 * SECOND), Next::Idle);
 }
+
+#[test]
+fn stalled_pushes_do_not_postpone_a_pull_retry() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Refresh, t);
+    let job = sync(&mut driver, t);
+    let failure = StepFailure::Pull(Failure::Transient);
+    driver.on_event(Event::Completed(job, Report::default().failed(failure)), t);
+    // Writes keep arriving and each push spends its budget without
+    // progress, so the push backoff keeps moving past the pull's.
+    let stalled = Report {
+        push: PushReport {
+            progressed: false,
+            exhausted: true,
+        },
+        ..Report::default()
+    };
+    for now in [t, t + SECOND / 2] {
+        driver.on_event(Event::Scheduled, now);
+        let job = push(&mut driver, now);
+        driver.on_event(Event::Completed(job, stalled), now);
+        assert_eq!(driver.poll(now), Next::WaitUntil(t + SECOND));
+    }
+    // A sync still reaches its pull after a stalled push.
+    let job = sync(&mut driver, t + SECOND);
+    driver.on_event(Event::Completed(job, stalled.pulled()), t + SECOND);
+    // The stalled push keeps its own backoff, now after three in a row.
+    assert_eq!(driver.poll(t + SECOND), Next::WaitUntil(t + 5 * SECOND));
+}

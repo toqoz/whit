@@ -324,7 +324,7 @@ waits behind a failure and never resends one early.
 | --- | --- | --- |
 | `Decision::Retry` for one delivery | That delivery, after its own backoff in the `Runner`, counted from the reply. | Pushes at once and skips it. |
 | `Decision::Stop` | As the `Failure` the host maps its error to. The delivery gets no backoff of its own. | As that `Failure`. |
-| `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only, and not before the push backoff ends, since a sync pushes first. | Pushes at once. |
+| `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only, and not before the backoff of a failed push ends, since a sync pushes first. | Pushes at once. |
 | `Failure::Outage` | Everything, after the backoff or `Resumed`. A request sent before the last `Resumed` retries once at once instead. | Waits too. |
 | `Failure::Unauthorized` | After `Authorized`. A job that started with older credentials does not stop the driver. | Waits too. |
 | `Failure::Interrupted` | At once, without a penalty. | Pushes at once. |
@@ -362,8 +362,10 @@ it, and drops any earlier pull retry with its failure count: the pull
 waits for the next `Refresh`. New work still pushes.
 
 A budget-limited run that made progress continues at once. Spending the
-budget without progress backs off. `Rejected`, `Park` and quarantine are
-final. `Backoff::new` rejects a zero initial delay and limits above a day.
+budget without progress backs off, but does not hold back a pull retry:
+a sync still reaches its pull after such a push. `Rejected`, `Park` and
+quarantine are final. `Backoff::new` rejects a zero initial delay and
+limits above a day.
 
 ```rust
 use std::sync::mpsc::{Receiver, RecvTimeoutError};

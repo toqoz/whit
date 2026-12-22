@@ -95,6 +95,7 @@ impl World {
             refresh,
             deliveries: Alarm(deliveries),
             push_retry,
+            push_failed,
             sync_retry,
             outage,
             running,
@@ -119,6 +120,7 @@ impl World {
 
         // Successful pushes, no delivery failures, outage or credential events.
         assert_eq!((deliveries, push_failures, push_alarm), (None, 0, None));
+        assert!(!push_failed);
         assert_eq!((outages, until), (0, None));
         assert_eq!((credentials, unauthorized), (0, false));
 

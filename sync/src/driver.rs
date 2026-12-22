@@ -369,6 +369,9 @@ pub struct Driver {
     deliveries: Alarm,
     /// A push that failed as a whole, or spent its budget without progress.
     push_retry: JobRetry,
+    /// The push backoff follows a failure, which would also end a sync
+    /// before its pull. A push that only spent its budget would not.
+    push_failed: bool,
     /// A sync that failed as a whole, usually its pull.
     sync_retry: JobRetry,
     outage: Outage,
@@ -405,6 +408,7 @@ impl Driver {
                 self.connection += 1;
                 self.push = true;
                 self.push_retry.reset();
+                self.push_failed = false;
                 self.outage.reset();
                 // A pending pull retry runs now. One already running has
                 // taken its alarm, but its failures before reconnecting
@@ -440,15 +444,18 @@ impl Driver {
             Some(StepFailure::Push(f)) => {
                 if f == Failure::Transient {
                     self.push_retry.fail(&self.backoff, now);
+                    self.push_failed = true;
                 }
                 self.push |= again;
             }
             _ if report.push.exhausted && !report.push.progressed => {
                 // Spending the budget without progress must not spin.
                 self.push_retry.fail(&self.backoff, now);
+                self.push_failed = false;
             }
             _ => {
                 self.push_retry.reset();
+                self.push_failed = false;
                 self.push |= report.push.exhausted;
             }
         }
@@ -513,12 +520,14 @@ impl Driver {
             return Next::WaitUntil(until);
         }
         // A sync pushes first, so an automatic pull retry also waits for
-        // the push backoff. Refreshes and new work do not.
+        // the backoff of a failed push. Refreshes and new work do not. A
+        // push that spent its budget still lets the sync reach its pull.
+        let push_failed = self.push_retry.alarm.at().filter(|_| self.push_failed);
         let sync_retry = Alarm(
             self.sync_retry
                 .alarm
                 .at()
-                .map(|at| self.push_retry.alarm.at().map_or(at, |push| at.max(push))),
+                .map(|at| push_failed.map_or(at, |push| at.max(push))),
         );
         let kind = if self.refresh || self.sync || sync_retry.is_due(now) {
             JobKind::Sync

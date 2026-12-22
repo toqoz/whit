@@ -78,7 +78,7 @@ fails the test.
 
 | Model | Bounds and obligations |
 | --- | --- |
-| Push | One delivery deadline, a push retry and a pull retry. Fresh work can start early. An automatic pull retry waits for the push retry. A stalled scan must back off unless another request or deadline permits a job. |
+| Push | One delivery deadline, a push retry and a pull retry. Fresh work can start early. An automatic pull retry waits for a failed push, not for a stalled scan. A stalled scan must back off unless another request or deadline permits a job. |
 | Outage | One hold and a current or stale connection. An explicit refresh bypasses the hold once. Reconnecting clears it and an old failure cannot restore it. |
 | Authorization | Current or replaced credentials. A current refusal blocks work until authorization, even when refresh is pending. An old refusal cannot block new credentials. |
 | Completion identity | One previous token and one delivery deadline. Replay the original completion and a late refusal on copies of each state. Both must leave the entire Driver unchanged. Interrupted work must be eligible again. |
