@@ -213,7 +213,8 @@ switch between two filters and leave, while edits with their refresh,
 failed and malformed reads and up to two concurrent reads interleave. It
 checks that an idle window is a gap-free slice of the current rows that
 contains the leading visible row, every window shown as its own data keeps
-that row even while a later write overtakes its read, restoration points at that row or its
+that row even while a later write overtakes its read, a shown window never
+turns empty, a shift seeks a visible row rather than the head, restoration points at that row or its
 successor, a scroll to an edge row moves the window, a position is offered
 only for a settled window, a malformed read never replaces a window, every
 visible change is notified, and every observer eventually settles. The
@@ -224,5 +225,5 @@ The [ForwardPager model](query/rust/whit-query/src/forward/model.rs) does the
 same for continuation tokens with two-row pages and a history of two pages,
 adding discards. It checks that a settled window is a gap-free run of the
 current rows, rows stay ordered, the history stays bounded, a discard clears
-every window, a malformed page never replaces a window, every visible change
+every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.
