@@ -293,6 +293,13 @@ impl Sim {
                         Some(window.items[start])
                     };
                 }
+                // A shift seeks a row in view, never the head, unless the
+                // user is at the head.
+                if viewport == Viewport::Shifted {
+                    let key = &pager.store.watches[&id].key;
+                    let at_head = world.views[o].unwrap().anchor.is_none();
+                    check!("ShiftSeeksRow", key.anchor.is_some() || at_head, path);
+                }
                 world.used.scrolls += 1;
             }
             Edit(r) => {
@@ -402,6 +409,10 @@ impl Sim {
             if !changed.contains(&id) {
                 check!("Notified", world.shown[o].as_ref() == Some(&shown), path);
             }
+            // Nothing in this model discards, so a window once shown stays
+            // until another replaces it.
+            let was_shown = world.shown[o].as_ref().is_some_and(|s| s.value.is_some());
+            check!("KeepsDisplay", !was_shown || shown.value.is_some(), path);
             world.shown[o] = Some(shown);
         }
     }

@@ -50,7 +50,9 @@ SUITES = {
     f"{MODEL}::scenarios::combined_events": [
         ("CombinedEvents", "self.push = true;\n                self.push_retry.reset();",
          "self.push = true;"),
-        ("CombinedEvents", "if failure != Some(Failure::Outage) {", "if failure.is_none() {"),
+        ("CombinedEvents", "if !matches!(failure, Some(Failure::Outage | Failure::Interrupted)) {",
+         "if failure.is_none() {"),
+        ("CombinedEvents", "Some(Failure::Outage | Failure::Interrupted)", "Some(Failure::Outage)"),
     ],
     # The real Runner and outbox under the Driver. A fault names its file.
     f"{MODEL}::runner::deliveries_with_the_real_runner": [
@@ -125,6 +127,8 @@ PAGING = {
         ("AnchorRestored", "        if entry.data.is_none() {\n            if at_edge",
          "        if false {\n            if at_edge"),
         ("PositionOnlyWhenSettled", "            || snapshot.phase != crate::Phase::Idle\n", "\n"),
+        ("KeepsDisplay", "entry.data.clone().or_else(|| w.previous.clone());", "entry.data.clone();"),
+        ("ShiftSeeksRow", "                key.anchor = position.anchor.clone();", "                key.anchor = None;"),
     ],
     "paging::model::filters_and_faults": [
         ("ShownKeepsAnchor", "            if window.anchor_index != expected\n"
@@ -159,6 +163,19 @@ FORWARD = {
 }
 SUITES.update({("whit-query", test): [(*f, "query/rust/whit-query/src/forward.rs") for f in faults]
                for test, faults in FORWARD.items()})
+# A read begun before a discard must stay fenced in the Store under the ForwardPager too.
+SUITES[("whit-query", "forward::model::filters_discards_and_faults")].append(
+    ("DiscardFence", "let sample = job.generation >= e.barrier\n", "let sample = true\n",
+     "query/rust/whit-query/src/lib.rs"))
+
+# Shared read slots: a waiter that runs or loses priority wakes the others.
+SUITES[("whit-query", "scheduler::model::admission")] = [
+    (*f, "query/rust/whit-query/src/scheduler.rs") for f in [
+        ("NoMissedWake", "admitted || before < index", "before < index"),
+        ("NoMissedWake", "admitted || before < index", "admitted"),
+        ("Counts", "self.running < limit &&", "self.running <= limit &&"),
+    ]
+]
 
 
 def check(root, suite, expected=None):

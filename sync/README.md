@@ -327,7 +327,7 @@ waits behind a failure and never resends one early.
 | `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only, and not before the backoff of a failed push ends, since a sync pushes first. | Pushes at once. |
 | `Failure::Outage` | Everything, after the backoff or `Resumed`. A request sent before the last `Resumed` retries once at once instead. | Waits too. |
 | `Failure::Unauthorized` | After `Authorized`. A job that started with older credentials does not stop the driver. | Waits too. |
-| `Failure::Interrupted` | At once, without a penalty. | Pushes at once. |
+| `Failure::Interrupted` | At once, without a penalty. An outage backoff still in force holds it back, and keeps its failure count. | Pushes at once, unless an outage holds it back. |
 
 A job cut short by `Outage`, `Unauthorized` or `Interrupted` says nothing
 about whether its push or pull would succeed. It neither adds to nor clears

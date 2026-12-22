@@ -245,6 +245,7 @@ impl Sim {
         let before = [0, 1].map(|o| ids[o].and_then(|id| pager.snapshot(id, now)));
         let mut malformed = None;
         let mut sampled = None;
+        let mut fenced = false;
         match action {
             Observe(o) => {
                 ids[o] = Some(pager.observe(0, None, now));
@@ -289,7 +290,8 @@ impl Sim {
             Complete(slot, outcome) => {
                 let job = jobs[slot].take().unwrap();
                 let (source, epoch) = world.reads[slot].take().unwrap();
-                if outcome == Read && epoch == world.epoch {
+                fenced = epoch != world.epoch;
+                if outcome == Read && !fenced {
                     sampled = Some((job.key().clone(), read(job.key(), source)));
                 }
                 let result = match outcome {
@@ -336,6 +338,13 @@ impl Sim {
             }
             if action == Discard {
                 check!("DiscardClears", shown.items.is_none(), path);
+            }
+            // A read that began before a discard never shows its rows.
+            if fenced {
+                let old = before[o]
+                    .as_ref()
+                    .and_then(|s| s.value.as_deref().map(|w| w.items.clone()));
+                check!("DiscardFence", shown.items == old, path);
             }
             if shown.idle && !shown.previous && !shown.error {
                 check!("IdleIsCurrent", world.current(filter, &shown), path);
