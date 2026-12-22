@@ -1,0 +1,27 @@
+name: Sync mutations
+
+on:
+  pull_request:
+    paths:
+      - 'sync/src/driver.rs'
+      - 'sync/src/driver/**'
+      - 'sync/model/**'
+      - 'machine/**'
+      - '.github/workflows/sync-mutations.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  mutations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Check the Driver baseline and detect each injected fault
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: python3 sync/model/mutations.py

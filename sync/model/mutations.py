@@ -2,6 +2,7 @@
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -35,11 +36,16 @@ def check(root, expected=None):
         cwd=root, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
         env={**os.environ, "CARGO_TARGET_DIR": str(root / "target"), "CARGO_TERM_COLOR": "never"},
     )
+    lines = result.stdout.splitlines()
     if expected is None:
-        ok = result.returncode == 0 and "1 passed" in result.stdout
+        ok = result.returncode == 0 and f"test {TEST} ... ok" in lines
     else:
-        ok = (result.returncode == 101 and f"{TEST} ... FAILED" in result.stdout
-              and f"{expected} failed" in result.stdout)
+        # Match the actual panic message, not a warning or a log line that
+        # happens to mention the property. Allow Rust's optional thread ID.
+        panic = (rf"^thread '{re.escape(TEST)}'(?: \(\d+\))? panicked at [^\n]+:\n"
+                 rf"{re.escape(expected)} failed(?: after |: trigger after )")
+        ok = (result.returncode == 101 and f"test {TEST} ... FAILED" in lines
+              and re.search(panic, result.stdout, re.MULTILINE))
     if not ok:
         raise SystemExit(result.stdout + f"\nExpected {expected or 'a clean run'}")
     print(expected or "baseline passed", flush=True)
@@ -59,6 +65,7 @@ def main():
         for prop, old, new in FAULTS:
             if original.count(old) != 1:
                 raise SystemExit(f"Update mutation for {prop}: expected exactly one {old!r}")
+            print(f"{prop}: {old!r} -> {new!r}", flush=True)
             driver.write_text(original.replace(old, new))
             check(work, prop)
 

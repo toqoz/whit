@@ -82,7 +82,11 @@ the initial state and all distinct labeled edges with Rust. The comparison
 includes explicit self-loops and excludes implicit stuttering. TLC does
 not observe the return value of a poll that starts no work.
 
-The second command uses a temporary copy of the Git-tracked working files.
+The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
+second command on Linux with stable Rust for PRs touching the Driver, its
+models, Whit Machine or that workflow. TLC remains a local check.
+
+The script uses a temporary copy of the Git-tracked working files.
 It checks the baseline, then changes one part of the Driver at a time.
 Each change must fail the model test for the expected reason. Update the
 source fragments if the corresponding implementation moves. Neither check
