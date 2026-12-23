@@ -15,14 +15,15 @@ if (extensions.findByName("kotlin") == null) apply(plugin = "org.jetbrains.kotli
 
 fun option(name: String) = providers.gradleProperty("whit.$name").orNull
 option("build")?.let { layout.buildDirectory = file(it) }
-val components = option("module")?.let { path ->
+// `components` and `modules` mean something else inside dependencies { }.
+val componentModule = option("module")?.let { path ->
     rootProject.allprojects.find { it.projectDir.canonicalPath == path }
         ?: error("${rootDir.path} has no module in $path. Include it in the settings file")
 }
 
 // Compile against the same SDK as the components.
-components?.let { evaluationDependsOn(it.path) }
-val library = components?.extensions?.findByType(LibraryExtension::class.java)
+componentModule?.let { evaluationDependsOn(it.path) }
+val library = componentModule?.extensions?.findByType(LibraryExtension::class.java)
 
 android {
     namespace = "dev.whit.stories"
@@ -49,8 +50,8 @@ dependencies {
     // The oldest versions that the app works with. Newer ones in your build win.
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.compose.foundation:foundation:1.7.0")
-    if (components != null) {
-        implementation(project(components.path))
+    if (componentModule != null) {
+        implementation(project(componentModule.path))
     } else {
         implementation(platform("androidx.compose:compose-bom:2025.09.00"))
         implementation("androidx.compose.material3:material3")
