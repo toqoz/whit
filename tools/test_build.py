@@ -288,6 +288,35 @@ fn submit(key: NoteId) -> Option<whit_query::command::Invocation<String, LookupE
 pub fn make_submit() -> Arc<SubmitCommand> { SubmitCommand::new() }
 """
 
+# Kotlin spells the state and the command's input. The object is named like a
+# protocol nested in other Swift models, and two fields like keywords.
+LIVE = COMMAND + """
+#[derive(Clone, uniffi::Record)]
+pub struct Shown { pub sequence: u64, pub guard: String, pub is_on: bool, pub object: bool }
+
+#[derive(Default, uniffi::Object)]
+pub struct Source { listeners: whit_query::live::Listeners<Shown> }
+
+#[whit_query_uniffi::live_model(Form)]
+impl Source {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> { Arc::default() }
+    pub fn state(&self) -> Shown { self.edit(String::new(), false, false) }
+    pub fn edit(&self, guard: String, is_on: bool, object: bool) -> Shown { Shown { sequence: 1, guard, is_on, object } }
+    pub fn command(&self) -> Arc<SubmitCommand> { SubmitCommand::new() }
+}
+
+// Only what every model needs.
+#[derive(Default, uniffi::Object)]
+pub struct Clock { listeners: whit_query::live::Listeners<Shown> }
+
+#[whit_query_uniffi::live_model(Time)]
+impl Clock {
+    pub fn state(&self) -> Shown { Shown { sequence: 1, guard: String::new(), is_on: true, object: true } }
+}
+"""
+LIVE_RENAMES = "".join(f'[bindings.{l}.rename]\nShown = "Visible"\nNoteId = "EditedId"\n' for l in ("swift", "kotlin"))
+
 # Exercise the real FFI boundary. An escaping Rust panic used to trap in
 # Swift's try! or escape the coroutine before its completion in Kotlin.
 KOTLIN_COMMAND = """
@@ -330,15 +359,23 @@ SHARED_RENAME = '[bindings.kotlin.rename]\nItem = "OtherItem"\n[bindings.swift.r
 
 
 def case(name, toml=None, query=True, failure=None, warning=None, code="", shared=None,
-         embedded=True):
+         embedded=True, contains=()):
     return dict(name=name, toml=toml, query=query, failure=failure, warning=warning,
-                code=code, shared=shared, embedded=embedded)
+                code=code, shared=shared, embedded=embedded, contains=contains)
 
 
 CONFIG_CASES = [
     case("command with renamed input and omitted labels",
          '[bindings.swift]\nomit_argument_labels = true\n[bindings.swift.rename]\nNoteId = "EditedId"\n'
          '[bindings.kotlin.rename]\nNoteId = "EditedId"\n', code=COMMAND),
+    case("live models", code=LIVE),
+    case("live models with renamed types and omitted labels",
+         "[bindings.swift]\nomit_argument_labels = true\n" + LIVE_RENAMES, code=LIVE,
+         contains=["changed(state: Visible)", "fun submit(input: EditedId"]),
+    case("live model with a renamed field", '[bindings.kotlin.rename]\n"Shown.is_on" = "enabled"\n',
+         code=LIVE, failure="renames Shown.is_on"),
+    case("live model named like a query", code=LIVE.replace("(Time)", "(Search)"),
+         failure="both generate SearchModel"),
     case("excluded invocation", '[bindings.kotlin]\nexclude = ["SubmitInvocation.execute"]\n',
          code=COMMAND, failure="removes SubmitInvocation.execute"),
     case("renamed command input label", '[bindings.swift.rename]\n"SubmitCommand.begin.input" = "edited"\n',
@@ -485,6 +522,8 @@ uniffi = "0.33"
         swift = out / "swift/WhitModels.swift"
         models = out / "kotlin/WhitModels.kt"
         assert (out / "kotlin/WhitCompose.kt").exists() == query
+        for text in c["contains"]:
+            assert text in (out / "kotlin/WhitCompose.kt").read_text(), text
         if c["warning"]:
             # The skipped helpers would call what UniFFI did not emit.
             skipped, kept = (models, swift) if "Kotlin" in c["warning"] else (swift, models)

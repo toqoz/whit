@@ -2,7 +2,7 @@
 //! language. Keep this in step with the templates: a test checks every
 //! entry against metadata from the macros.
 use crate::config::Reserved;
-use crate::{Action, Language, Model};
+use crate::{Action, Language, Live, Model};
 use std::collections::BTreeSet;
 
 struct Builder {
@@ -46,6 +46,7 @@ pub(crate) fn reserved(
     omit_labels: bool,
     models: &[Model<'_>],
     actions: &[Action<'_>],
+    lives: &[Live<'_>],
     trace: bool,
 ) -> Reserved {
     let swift = language == Language::Swift;
@@ -157,6 +158,30 @@ pub(crate) fn reserved(
             let value: &[&str] = if a.output { &["value"] } else { &[] };
             b.variant(&outcome, "Success", value);
             b.variant(&outcome, "Indeterminate", &[]);
+        }
+    }
+    for live in lives {
+        let source = live.source;
+        let listener = format!("{}ModelListener", live.name);
+        b.named(source);
+        b.named(&listener);
+        b.call(&listener, "changed", &["state"]);
+        b.call(source, "state", &[]);
+        b.call(source, "add_model_listener", &["listener"]);
+        b.call(source, "remove_model_listener", &["id"]);
+        b.fields(live.state, &["sequence"]);
+        b.fields(live.state, &live.input_names());
+        if !live.inputs.is_empty() {
+            b.call(source, "edit", &live.input_names());
+        }
+        for (used, method) in [
+            (live.flush, "flush"),
+            (live.closed, "is_closed"),
+            (live.command.is_some(), "command"),
+        ] {
+            if used {
+                b.call(source, method, &[]);
+            }
         }
     }
     if trace || actions.iter().any(|a| a.traced) {

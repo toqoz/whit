@@ -7,6 +7,7 @@ pub mod changes;
 pub mod command;
 pub mod forward;
 pub mod input;
+pub mod live;
 pub mod paging;
 pub mod scheduler;
 pub mod window;
@@ -19,9 +20,9 @@ mod model;
 pub mod events {
     /// A generated command caught an unwind during admission or execution.
     pub const COMMAND_INDETERMINATE: (&str, &str) = ("whit_query", "command.indeterminate");
-    /// A native query wake returned an error.
+    /// A native query wake or model listener returned an error.
     pub const CALLBACK_FAILED: (&str, &str) = ("whit_query", "query.callback_failed");
-    /// The failing wake was still registered and was removed.
+    /// The failing callback was still registered and was removed.
     pub const LISTENER_DETACHED: (&str, &str) = ("whit_query", "query.listener_detached");
 }
 

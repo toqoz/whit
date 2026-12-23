@@ -3,6 +3,7 @@
 
 mod args;
 mod command;
+mod live;
 mod paging;
 use args::Args;
 use proc_macro::TokenStream;
@@ -20,6 +21,23 @@ pub fn query(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as Args);
     let function = parse_macro_input!(item as ItemFn);
     expand(args, function)
+        .unwrap_or_else(Error::into_compile_error)
+        .into()
+}
+
+/// Mark the exported impl of an application's object with `#[live_model(Draft)]`
+/// to generate `DraftModel` in Swift and Compose: one document, form or other
+/// thing the user works on, with its state, unsaved input and command. It
+/// exports the block, so leave out `#[uniffi::export]`.
+///
+/// The object keeps a `whit_query::live::Listeners<State>` in `listeners`. The
+/// block needs `state`, returning a record with `sequence: u64`. The model
+/// also uses `edit`, `flush`, `is_closed` and `command` when they are there.
+#[proc_macro_attribute]
+pub fn live_model(attr: TokenStream, item: TokenStream) -> TokenStream {
+    let name = parse_macro_input!(attr as syn::Ident);
+    let item = parse_macro_input!(item as syn::ItemImpl);
+    live::expand(name, item)
         .unwrap_or_else(Error::into_compile_error)
         .into()
 }

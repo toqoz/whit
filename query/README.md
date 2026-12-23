@@ -7,6 +7,7 @@ while a new search runs.
 [Define a Rust query](rust/README.md#a-rust-query-with-native-bindings) ·
 [Use a generated model](rust/README.md#use-a-generated-model) ·
 [Write through a command](rust/README.md#write-through-a-command) ·
+[Share an editor between screens](#generate-the-model-for-each-platform) ·
 [Paging](rust/README.md#bidirectional-paging) ·
 [Run the Rust example](rust/README.md#try-it)
 
@@ -234,14 +235,92 @@ See the executable [Swift](../examples/catalog/swift/Pool.swift),
 [Kotlin](../examples/catalog/kotlin/Pool.kt) and
 [Compose](kotlin/src/retain/kotlin/RetainCheck.kt) examples.
 
+### Generate the model for each platform
+
+An app usually wraps such an editor in a class of its own on each platform:
+open it once, listen, hold the text being typed, save on leaving, run
+operations. Mark the Rust object and Whit generates that class. The object
+stays the owner of the state. The model is the window the screens share.
+
+```rust
+#[derive(uniffi::Object)]
+pub struct DraftEditor {
+    listeners: whit_query::live::Listeners<DraftState>,
+    // fields, autosave
+}
+
+#[whit_query_uniffi::live_model(Draft)] // generates DraftModel
+impl DraftEditor {
+    pub fn state(&self) -> DraftState { /* a record with sequence: u64 */ }
+    pub fn edit(&self, title: String, pinned: bool) -> DraftState { /* no I/O */ }
+    pub fn flush(&self) -> Result<DraftState, SaveError> { /* save now */ }
+    pub fn is_closed(&self) -> bool { /* deleted, for example */ }
+    pub fn command(self: Arc<Self>) -> Arc<DraftCommand> { DraftCommand::new(self) }
+}
+```
+
+The mark exports the block, so leave out `#[uniffi::export]`. Only `state` is
+required. The model has the parts whose methods exist.
+
+| In Rust | In `DraftModel` |
+| --- | --- |
+| `state` | `state`, null until opened. A state with a lower `sequence` than the one shown is dropped. |
+| `edit` | One settable property per argument, here `title` and `pinned`. Each must be `String` or `bool` and a field of the state with the same name. |
+| `flush` | `flush`, which runs on a worker and finishes after the last screen leaves. |
+| `is_closed` | `reusable` turns false, so the pool gives the next screen a new model. |
+| `command` | `submit`, which captures its input at once and runs to the end after the screen leaves. |
+
+Call `self.listeners.notify(&state)` after each change that a caller did not
+get back as a reply, and after releasing your locks. Number the states under
+the lock that protects them.
+
+A text field binds to the property. Its own edits come back unchanged, so
+selection and IME composition stay. Rust's reply replaces the text only when
+it differs: another screen or a pull changed it, or `edit` refused the input
+and returned the old text. Do not tidy the text in `edit`.
+
+```swift
+let drafts = SharedPool<DraftID, DraftModel> { $0.reusable }
+
+_draft = State(initialValue: account.drafts.using(id) { DraftModel { try core.draftEditor(id: id) } })
+// ...
+TextField("Title", text: $draft.title)
+    .task { await draft.open() }
+    .onDisappear { Task { do { try await draft.flush() } catch { account.report(error) } } }
+```
+
+```kotlin
+val drafts = SharedPool<DraftId, DraftModel>({ it.reusable }) { it.close() }
+fun newDraft(id: DraftId) = DraftModel(scope, drafts::hold) { core.draftEditor(id) }
+
+val draft = rememberUsing(account.drafts, id) { account.newDraft(id) } ?: return
+DisposableEffect(draft) {
+    draft.open()
+    onDispose { draft.flush(account::report) }
+}
+```
+
+The app keeps what differs between apps: the pool and its key, when to flush,
+what to do with a failure or an outcome, and anything derived from the state.
+Add the last as an extension of `DraftModel`. `source` is the Rust object for
+other calls. For stored values of its own, the app wraps the model and puts
+the wrapper in the pool.
+
+The Kotlin model uses Compose state, so it is in WhitCompose.kt. The state
+must be a record of the component's crate. So must any record, enum, object
+or custom type in the command's input. Kotlin needs their names, and follows a
+`rename` of them. See the [Rust editor](../examples/catalog/src/notes.rs) and
+its [Swift](../examples/catalog/swift/Notes.swift) and
+[Compose](../examples/catalog/compose/LiveModelCheck.kt) checks.
+
 ## Recovery events
 
 With the `tracing` feature enabled, `whit_query::events` exposes exact
 `(target, name)` pairs for [Whit Tracing](../tracing/native.md#release-diagnostics).
 `COMMAND_INDETERMINATE` fires once when a generated command catches an
 unwind during admission or execution. `CALLBACK_FAILED` records a failed
-native wake. `LISTENER_DETACHED` follows only if the failed wake was still
-registered and was removed.
+native wake or model listener. `LISTENER_DETACHED` follows only if it was
+still registered and was removed.
 
 ## Generated Compose lists
 
@@ -366,7 +445,8 @@ Use Gradle 8.14.3 and JDK 17 or 21. Run `gradle -p query/kotlin build` from the 
 
 ## UniFFI settings
 
-The generated files never spell your own types. Swift reads them from
+The generated files never spell your own types, except in
+[live models](#generate-the-model-for-each-platform). Swift reads them from
 associated types of protocols that UniFFI's declarations satisfy, such as
 `SearchStore.WhitKey`. Kotlin infers them from UniFFI's declarations when
 you call the factory function, so `SearchQueries(scope, store)` returns
@@ -380,7 +460,8 @@ the languages it generates. The types Whit's macros generate (`…Store`,
 `…Command`, `…Invocation`, their snapshots, payloads and outcomes, and `WhitTrace`) must
 stay in the bindings. Those whose names the files write must also keep the
 names the macros give them; the others, such as Swift's `SearchPhase`, may
-be renamed.
+be renamed. The object marked with `live_model`, its methods the model uses
+and the state's `sequence` and input fields must keep their names too.
 
 | Setting | Effect on the generated files |
 | --- | --- |

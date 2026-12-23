@@ -54,7 +54,7 @@ Whit Build generates models alongside the bindings when you enable Query. To gen
 whit query generate path/to/library.so path/to/generated
 ```
 
-Compile WhitModels.swift alongside the Swift bindings and link the WhitQuery package. Compile WhitModels.kt alongside the Kotlin bindings. Add WhitCompose.kt for Compose. See the [build script](https://github.com/toqoz/whit/blob/main/examples/catalog/generate.sh) for a complete invocation. The generator targets UniFFI 0.33 and never spells your own types, so `uniffi.toml` settings for them work as UniFFI applies them. See [UniFFI settings](https://github.com/toqoz/whit/blob/main/query/README.md#uniffi-settings) for what each setting does to the generated files. Run `whit query generate` from the component's workspace so that it finds the file.
+Compile WhitModels.swift alongside the Swift bindings and link the WhitQuery package. Compile WhitModels.kt alongside the Kotlin bindings. Add WhitCompose.kt for Compose. See the [build script](https://github.com/toqoz/whit/blob/main/examples/catalog/generate.sh) for a complete invocation. The generator targets UniFFI 0.33. Query and command models never spell your own types, so `uniffi.toml` settings for them work as UniFFI applies them. See [UniFFI settings](https://github.com/toqoz/whit/blob/main/query/README.md#uniffi-settings) for what each setting does to the generated files. Run `whit query generate` from the component's workspace so that it finds the file.
 
 Create one SearchQueries per SearchStore and share it across views. On SwiftUI, create each model in view state, bind its key, and let a view task own the subscription.
 

@@ -59,6 +59,7 @@ private fun checkPositionSaver() {
 fun main() {
     checkGranularity()
     checkPositionSaver()
+    checkLiveModel()
     runBlocking(Dispatchers.Main + BroadcastFrameClock()) {
         withTimeout(10_000) {
             val owner = Owner()

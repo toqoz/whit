@@ -6,6 +6,7 @@ pub mod canvas;
 mod diagnostics;
 pub mod directory;
 pub mod feed;
+pub mod notes;
 pub mod writes;
 pub struct Products;
 pub struct Languages;

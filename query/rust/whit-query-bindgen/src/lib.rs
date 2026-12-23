@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 
 mod config;
+mod live;
 mod manifest;
+use live::{Live, lives};
 use uniffi_meta::{Metadata, MetadataGroup, Type};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -103,22 +105,28 @@ fn models(group: &MetadataGroup) -> Result<Vec<Model<'_>>> {
     Ok(result)
 }
 
-// Keep the seekable and ordinary pager factories in the same templates.
-fn position_blocks(mut template: &str, enabled: bool) -> String {
+/// Keep the text between `@IF_name@` and `@END_name@` if enabled, or the
+/// alternative after `@ELSE_name@` if not.
+fn blocks(mut template: &str, name: &str, enabled: bool) -> String {
     let mut result = String::new();
-    while let Some((before, rest)) = template.split_once("@IF_POSITION@\n") {
+    while let Some((before, rest)) = template.split_once(&format!("@IF_{name}@\n")) {
         result.push_str(before);
         let (block, after) = rest
-            .split_once("@END_POSITION@\n")
-            .expect("position template end");
+            .split_once(&format!("@END_{name}@\n"))
+            .expect("template block end");
         let (yes, no) = block
-            .split_once("@ELSE_POSITION@\n")
-            .expect("position template alternative");
+            .split_once(&format!("@ELSE_{name}@\n"))
+            .unwrap_or((block, ""));
         result.push_str(if enabled { yes } else { no });
         template = after;
     }
     result.push_str(template);
     result
+}
+
+// Keep the seekable and ordinary pager factories in the same templates.
+fn position_blocks(template: &str, enabled: bool) -> String {
+    blocks(template, "POSITION", enabled)
 }
 
 impl Model<'_> {
@@ -321,10 +329,19 @@ pub fn render(
         }
         let found = models(group)?;
         let writes = actions(group)?;
-        if !found.is_empty() || !writes.is_empty() {
-            selected.push((group, found, writes));
+        let marked = lives(group, &writes)?;
+        for live in &marked {
+            // Swift names a query's models after the query in the same way.
+            ensure!(
+                found.iter().all(|m| m.name != live.name),
+                "the query and the live model named {0} both generate {0}Model. Rename one",
+                live.name
+            );
+        }
+        if !found.is_empty() || !writes.is_empty() || !marked.is_empty() {
+            selected.push((group, found, writes, marked));
         } else if exports_whit_trace(group) {
-            tracing_only.push((group, found, writes));
+            tracing_only.push((group, found, writes, marked));
         }
     }
     // A component with only whit_tracing::export!() still gets the helpers.
@@ -336,7 +353,7 @@ pub fn render(
         "expected one Whit component, found {}. Check the library or specify a crate name",
         selected.len()
     );
-    let (group, found, writes) = selected.pop().unwrap();
+    let (group, found, writes, marked) = selected.pop().unwrap();
     let ns = &group.namespace.name;
     let trace = exports_whit_trace(group);
     if !trace && groups.values().any(exports_whit_trace) {
@@ -349,7 +366,7 @@ pub fn render(
     let mut files = Vec::new();
     for &language in languages {
         let view = settings.view(language)?;
-        let checked = checked(group, &others, &view, &found, &writes, trace)?;
+        let checked = checked(group, &others, &view, &found, &writes, &marked, trace)?;
         if !checked.settings.is_empty() {
             bail!(
                 "uniffi.toml does not fit the generated Whit files:\n  {}",
@@ -365,9 +382,10 @@ pub fn render(
         files.extend(checked.files);
     }
     println!(
-        "Generated {} query models and {} actions for {ns}",
+        "Generated {} query models, {} actions and {} live models for {ns}",
         found.len(),
-        writes.len()
+        writes.len(),
+        marked.len()
     );
     Ok(files)
 }
@@ -402,7 +420,7 @@ pub fn render_tracing(
     for &language in languages {
         let checked = settings
             .view(language)
-            .and_then(|view| checked(group, &others, &view, &[], &[], true));
+            .and_then(|view| checked(group, &others, &view, &[], &[], &[], true));
         match checked {
             Ok(checked) if !checked.settings.is_empty() => eprintln!(
                 "warning: skipping the {language:?} tracing helpers because uniffi.toml does not fit them:\n  {}",
@@ -464,13 +482,28 @@ fn checked(
     view: &View,
     models: &[Model<'_>],
     actions: &[Action<'_>],
+    lives: &[Live<'_>],
     trace: bool,
 ) -> Result<Checked> {
-    let reserved = manifest::reserved(view.language, view.omit_labels(), models, actions, trace);
+    let reserved = manifest::reserved(
+        view.language,
+        view.omit_labels(),
+        models,
+        actions,
+        lives,
+        trace,
+    );
     ensure_present(group, &reserved)?;
     let settings = view.problems(&reserved, file_name(view.language));
     let ns = &group.namespace.name;
-    let files = sources(ns, std::slice::from_ref(view), models, actions, trace)?;
+    let files = sources(
+        ns,
+        std::slice::from_ref(view),
+        models,
+        actions,
+        lives,
+        trace,
+    )?;
     let mut clashes = Vec::new();
     if settings.is_empty() {
         // Swift puts every crate of the library in one module; Kotlin gives
@@ -485,12 +518,14 @@ fn checked(
             }
         }
         let handles: BTreeSet<_> = models.iter().map(|m| m.name).collect();
+        let types_named = live::spelled(lives, view);
         let spelled: BTreeSet<_> = reserved
             .spelled
             .iter()
             .filter(|n| !handles.contains(n.as_str()))
+            .chain(&types_named)
             .collect();
-        let query = !models.is_empty() || !actions.is_empty();
+        let query = !models.is_empty() || !actions.is_empty() || !lives.is_empty();
         clashes = clashes_in(view.language, &files, &types, &spelled, query);
     }
     Ok(Checked {
@@ -812,12 +847,13 @@ fn sources(
     views: &[View],
     models: &[Model<'_>],
     actions: &[Action<'_>],
+    lives: &[Live<'_>],
     trace: bool,
 ) -> Result<Vec<(Language, &'static str, String)>> {
     let mut files = Vec::new();
     let header = "// Generated by whit-query-bindgen. Regenerate after changing the Rust API.\n";
     // Without models or actions, skip the WhitQuery import and Compose file.
-    let query = !models.is_empty() || !actions.is_empty();
+    let query = !models.is_empty() || !actions.is_empty() || !lives.is_empty();
     // Helpers depend only on WhitTrace, so custom exports can use them too.
     let trace = trace || actions.iter().any(|action| action.traced);
     for view in views {
@@ -840,6 +876,9 @@ fn sources(
                     for template in action_templates(language) {
                         swift += &action.render(view, template)?;
                     }
+                }
+                for live in lives {
+                    swift += &live.render(view, include_str!("live.swift"))?;
                 }
                 let swift = swift_labels(&swift, view.omit_labels());
                 files.push((language, file_name(language), swift));
@@ -869,6 +908,11 @@ fn sources(
                     };
                     kotlin += &action.render(view, flow)?;
                     compose += &action.render(view, state)?;
+                }
+                // The inputs are Compose state: a text field needs its own
+                // edits back in the same frame.
+                for live in lives {
+                    compose += &live.render(view, include_str!("live.kt"))?;
                 }
                 let file = |body: &str| kotlin_file(header, &package, body);
                 files.push((language, file_name(language), file(&kotlin)));
@@ -919,6 +963,7 @@ mod tests {
             &position_blocks(pages, true),
             include_str!("action.swift"),
             include_str!("trace.swift"),
+            include_str!("live.swift"),
         ];
         for (source, template) in SWIFT_RUNTIME
             .iter()
@@ -983,7 +1028,7 @@ mod tests {
             position,
         };
         let swift = Language::Swift;
-        let files = sources("app", &[View::plain(swift)], &[pager], &[], false).unwrap();
+        let files = sources("app", &[View::plain(swift)], &[pager], &[], &[], false).unwrap();
         clashes_in(swift, &files, types, &BTreeSet::new(), true)
     }
 
@@ -996,7 +1041,7 @@ mod tests {
             position: true,
         };
         let render = |language| {
-            sources("demo", &[View::plain(language)], &[model], &[], true)
+            sources("demo", &[View::plain(language)], &[model], &[], &[], true)
                 .unwrap()
                 .into_iter()
                 .map(|(_, name, contents)| (name, contents))
@@ -1040,11 +1085,18 @@ mod tests {
         };
         let render = |languages: &[Language]| {
             let views: Vec<_> = languages.iter().map(|&l| View::plain(l)).collect();
-            sources("demo", &views, std::slice::from_ref(&model), &[], false)
-                .unwrap()
-                .into_iter()
-                .map(|(_, name, contents)| (name, contents))
-                .collect::<Vec<_>>()
+            sources(
+                "demo",
+                &views,
+                std::slice::from_ref(&model),
+                &[],
+                &[],
+                false,
+            )
+            .unwrap()
+            .into_iter()
+            .map(|(_, name, contents)| (name, contents))
+            .collect::<Vec<_>>()
         };
         let mut files = render(&[Language::Swift]);
         assert_eq!(files.len(), 1);
@@ -1252,7 +1304,7 @@ mod tests {
     fn exported_trace_emits_helpers_without_traced_commands() {
         let helpers = |trace| {
             let views = [View::plain(Language::Swift), View::plain(Language::Kotlin)];
-            sources("demo", &views, &[], &[], trace)
+            sources("demo", &views, &[], &[], &[], trace)
                 .unwrap()
                 .into_iter()
                 .map(|(_, _, contents)| {

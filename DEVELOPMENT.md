@@ -319,6 +319,12 @@ key, no failing callback and no other thread. The
 `rememberUsing` in real compositions on Compose 1.10, with a retained store in
 place of a recreated Activity. The Swift pool has examples only.
 
+The same command runs the generated [live model](examples/catalog/compose/LiveModelCheck.kt)
+on Compose 1.8, and `bash examples/catalog/check.sh swift` runs the
+[Swift one](examples/catalog/swift/Notes.swift). They cover sharing, input
+during an operation, a save and an operation that outlive the screen, and
+failed opens. They show no text field, so IME composition is unverified.
+
 ## Check Canvas delivery
 
 ```sh

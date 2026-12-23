@@ -1,7 +1,8 @@
 //! The parts of a component's uniffi.toml that matter to the generated
-//! files. Those files never spell the application's types: they reach them
-//! through the types Whit's macros generate, so only renames and
-//! exclusions of those types can break them. See
+//! files. Those files reach the application's types through the types
+//! Whit's macros generate, so only renames and exclusions of those can break
+//! them. A live model also uses the application's marked object and state,
+//! which count as Whit's here. See
 //! query/README.md#uniffi-settings for the user-facing table. Update
 //! `SWIFT_KEYS` and `KOTLIN_KEYS` with that table when UniFFI is upgraded.
 use crate::Language;
@@ -240,7 +241,7 @@ impl View {
                     .then(|| format!("{key}, which {file} uses"))
             }
         };
-        let fix = "Remove that entry: Whit relies on the names its macros give these items";
+        let fix = "Remove that entry: Whit relies on these names";
         for key in &self.exclude {
             if let Some(what) = used(key, true) {
                 found.push(format!("{place} exclude \"{key}\" removes {what}. {fix}"));
