@@ -214,7 +214,9 @@ async function gallery() {
     // The page has already selected the first one.
     if (i) {
       const {component} = having.map(name => lists[name].find(story => story.id === id))[0];
-      await page.locator('nav button').getByText(component, {exact:true}).click();
+      // The page hides the list of components when there is only one.
+      const tab = page.locator('nav button').getByText(component, {exact:true});
+      if (await tab.isVisible()) await tab.click();
       const state = page.locator('.states [data-story="'+id+'"]');
       if (await state.isVisible()) await state.click();
       assert.equal(new URL(page.url()).hash,'#'+id);

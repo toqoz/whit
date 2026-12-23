@@ -211,3 +211,11 @@ async fn the_page_shows_your_own_components_without_the_pad() {
     let android = ["Chip/chip", "Badge/one", "Badge/many"];
     drive(Check::Project, &ios, &android).await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node.js, npm, Chrome and network access"]
+async fn the_page_shows_every_state_of_a_single_component() {
+    // With one component the page hides the list of components.
+    let stories = ["Rating/empty", "Rating/full"];
+    drive(Check::Project, &stories, &stories).await.unwrap();
+}
