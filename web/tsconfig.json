@@ -1,0 +1,13 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "strict": true,
+    "noImplicitOverride": true,
+    "verbatimModuleSyntax": true,
+    "noEmitOnError": true,
+    "declaration": true,
+    "outDir": "dist"
+  },
+  "include": ["*.ts", "example/*.ts", "test/*.ts"]
+}
