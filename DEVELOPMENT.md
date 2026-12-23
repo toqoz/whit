@@ -24,6 +24,65 @@ and run the checks with both hosts enabled.
 HOST_CHECKS=both CHECK_RUNS=10 bash check.sh
 ```
 
+## Run the Mac checks
+
+GitHub's Apple silicon runners are short of capacity and often cancel a job
+that waited 15 minutes, so no push or pull request starts the checks that
+need one. Run them on a Mac before pushing a change they cover.
+
+```sh
+bash check-mac.sh                 # all three
+bash check-mac.sh restore         # or name the ones to run
+bash check-mac.sh -v catalog      # print everything, as CI does
+```
+
+It prints each step and the result. When a check fails it prints the end of
+that check's log and where the whole log is. A second run on the same Mac
+stops at once, because both would use the same simulator and replace each
+other's app.
+
+| Check | Run it after changing | It covers |
+| --- | --- | --- |
+| `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
+| `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
+| `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup. Also needs the Android SDK and the Android CLI |
+
+[The script](check-mac.sh) is also what the Whit Build, Whit Restore and
+Stories workflows run on a Mac when started by hand. Everything else still
+runs on Linux and the Intel Mac for every pull request.
+
+### What the Mac checks need
+
+The script installs none of these except the Rust targets. It uses the
+selected Xcode and the newest installed simulator runtime, and pins neither.
+It last passed with Xcode 27.3 and iOS 27.2.
+
+| Needed | By | Notes |
+| --- | --- | --- |
+| An Apple silicon Mac, Rust through rustup and Python 3 | All | |
+| Xcode with an iOS simulator runtime | All | `catalog` picks an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `restore` | CI pins 2.49.1 |
+| Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
+| A JDK and an Android SDK with `platforms;android-36` and `build-tools;35.0.0` | `stories` | Set `ANDROID_HOME` |
+| `adb` and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download) as `android` on PATH | `stories` | The Android CLI must offer `apksim`. 1.1.17205650 does and 1.1.16919734 does not |
+
+The checks also write outside this checkout.
+
+| Where | By | What |
+| --- | --- | --- |
+| `~/.rustup` | `catalog` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
+| The newest installed iPhone simulator | `catalog` | The Catalog app, left installed on a simulator left running |
+| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed on simulators left running |
+| `~/Library/Developer/Xcode/DerivedData` | `restore` | The RestoreLab build and test results |
+| `~/.android/cli/packs` | `stories` | The apksim pack, about 280 MB, downloaded by the Android CLI on first use |
+| `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
+| `~/.cargo` and `target/` | All | Cargo's registry and build output |
+
+`catalog` ends the Catalog app on purpose, 20 times in the Release fixture,
+to check that the panic survives. The fixture detaches its crash port first,
+so macOS shows no "Catalog quit unexpectedly" window. Some of the reports
+still reach `/Library/Logs/DiagnosticReports`.
+
 ## Packages
 
 - **Rust** — Use path dependencies on [whit-query](query/rust/whit-query)
@@ -37,20 +96,20 @@ HOST_CHECKS=both CHECK_RUNS=10 bash check.sh
 
 ## Work on Stories
 
-Run the viewer from this checkout with `python3 stories/stories.py`. The
-installed `whit stories` uses the sources embedded when the CLI was built.
-[build.rs](cli/build.rs) embeds everything in `stories` except tests, docs
-and build products. The launcher tests need no SDK or device.
+Run the viewer from this checkout with `cargo run -p whit-build -- stories`.
+[build.rs](stories/build.rs) embeds both apps and the browser script, so a
+change to any of them needs a new build of the CLI. The tests replace Xcode,
+the Simulator and the Android SDK with shell scripts. The second command also
+drives the page in Chrome and needs Node.js, npm and network access.
 
 ```sh
-python3 -m unittest discover -s stories -p 'test_stories*.py'
-python3 -m unittest discover -s stories/ios
-python3 -m unittest discover -s stories/android
+cargo test -p whit-stories
+cargo test -p whit-stories -- --ignored
 ```
 
-[CI](.github/workflows/stories.yml) also checks the page with test frames,
-Compose on apksim and an Android 15 emulator, and both platforms on one Mac
-with the installed CLI. Run the workflow by hand to compare startup times.
+[CI](.github/workflows/stories.yml) also checks Compose on apksim and an
+Android 15 emulator. `bash check-mac.sh stories` checks both platforms on one
+Mac with the installed CLI. Run the workflow by hand to measure startup times.
 
 ## Measure paging
 

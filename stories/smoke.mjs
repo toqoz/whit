@@ -36,7 +36,16 @@ await page.addInitScript(() => {
   }
 });
 
+// On CI, an app on a freshly booted iPhone can block for more than a minute
+// at its first touch or its first SwiftUI view. Wait for it, but say so.
+const patience = 150000;
+const slow = (name, what, since) => {
+  const seconds = (Date.now()-since)/1000;
+  if (seconds > 5) console.log(name,'took',seconds.toFixed(1),'s to',what);
+};
+
 async function marker(name, x, y, rgb, first = false) {
+  const started = Date.now();
   await page.waitForFunction(([name,x,y,rgb,first]) => {
     const c = document.querySelector('section[data-platform="'+name+'"] canvas');
     const near = ([r,g,b]) =>
@@ -57,7 +66,7 @@ async function marker(name, x, y, rgb, first = false) {
       }
       c.addEventListener('whit-frame',check);
     });
-  }, [name,x,y,rgb,first], {timeout:12000}).catch(async cause => {
+  }, [name,x,y,rgb,first], {timeout:patience}).catch(async cause => {
     console.error(name, await canvas(name).evaluate((c,[x,y]) => ({
       state: c.closest('section').dataset.state, box:c.getBoundingClientRect().toJSON(),
       input:c['whit-input'], frame:c['whit-frame'],
@@ -67,6 +76,7 @@ async function marker(name, x, y, rgb, first = false) {
       .catch(error => console.error('Failure screenshot:',error.message));
     throw Error(name+' did not render '+rgb.toString(16)+' at '+x+', '+y,{cause});
   });
+  slow(name,'draw its marker',started);
 }
 
 async function drag(name, width) {
@@ -131,12 +141,12 @@ async function settled(name, reason, save, {from, min = 0, max = Number.MAX_SAFE
     if (done) window.shots[name+slot] = after;
     return {done, moving, changed};
   }, [name, from ?? null, min, max, save]);
-  const deadline = Date.now() + 15000;
+  const started = Date.now();
   let result;
   do {
     result = await sample();
-    if (result.done) return;
-  } while (Date.now() < deadline);
+    if (result.done) return slow(name,'settle',started);
+  } while (Date.now() - started < patience);
   await capture('failed.png');
   throw Error(name+' '+reason+': '+JSON.stringify(result)+', expected '+min+' to '+max+' changed pixels');
 }
@@ -262,7 +272,7 @@ try {
     console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
       cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
     // Keep screenshot encoding off the measured path to the first press.
-    if (!process.env.WHIT_STORIES_TRIAL)
+    if (!process.env.WHIT_STORIES_BENCHMARK)
       await capture('startup.png');
   });
   for (const name of platforms) {
@@ -295,7 +305,7 @@ try {
   }
   if (mode === 'both') await twoFingers();
   for (const name of live) await reset(name);
-  if (!process.env.WHIT_STORIES_TRIAL) await stories();
+  if (!process.env.WHIT_STORIES_BENCHMARK) await stories();
   await page.setViewportSize({width:390,height:844});
   const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
   assert.ok(a.y+a.height <= b.y, 'Expected stacked previews');

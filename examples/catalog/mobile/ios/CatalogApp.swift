@@ -28,6 +28,12 @@ private final class ProbeMeter: @unchecked Sendable {
             guard log >= 0 else { return nil }
             defer { if log != STDERR_FILENO { close(log) } }
             guard dup2(log, STDERR_FILENO) >= 0 else { return nil }
+            // The exit is deliberate. Without a crash port, macOS writes no
+            // report and shows no "quit unexpectedly" window on a developer's
+            // Mac. The trap still ends the process the same way.
+            let crashes = exception_mask_t((1 << EXC_CRASH) | (1 << EXC_CORPSE_NOTIFY))
+            _ = task_set_exception_ports(
+                mach_task_self_, crashes, mach_port_t(MACH_PORT_NULL), EXCEPTION_DEFAULT, THREAD_STATE_NONE)
         }
         let fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0o600)
         guard fd >= 0 else { return nil }
