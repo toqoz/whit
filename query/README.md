@@ -187,8 +187,9 @@ _draft = State(initialValue: account.drafts.using(id) { DraftModel(id) })
 ```
 
 Swift holds instances weakly, because SwiftUI can run a view's `init` and
-discard the result. A running task that captures the model keeps it alive.
-Release resources in `deinit`. There is no `close()`, because references cannot
+discard the result. Keep `DraftModel(id)` cheap and start its work in `.task`.
+A running task that captures the model keeps it alive. Release resources in
+`deinit`, which can run on any thread. There is no `close()`, because references cannot
 be taken back. When the account ends, drop the pool and open later screens
 through the next account's. A model still lives until every screen, save and app
 reference drops it. If its work must stop at sign-out, stop it in the model or
@@ -204,8 +205,21 @@ DisposableEffect(draft) {
 }
 ```
 
-Kotlin counts uses. Wrap a save in `hold(model)`, taken before the screen
-leaves and closed in a finally block. When the account ends, call `close()`.
+Kotlin counts uses, so a save must count too. `flush` takes a hold before the
+screen leaves:
+
+```kotlin
+fun flush() {
+    val hold = drafts.hold(this) ?: return
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        hold.use { withContext(Dispatchers.IO) { save() } }
+    }
+}
+```
+
+Use a main-thread scope that outlives the screen. `UNDISPATCHED` matters: a
+coroutine cancelled before it starts would never return the hold. When the
+account ends, call `close()`.
 It refuses new uses with null and ends every `Lease`, the app's included, so
 each instance is released at once or, while a `hold` is open, when that closes.
 
@@ -215,6 +229,10 @@ Compose 1.10 and `androidx.compose.runtime:runtime-retain`. It is not in the
 JVM artifact. Add `kotlin/src/main/retain` to the Android source directories.
 If Compose discards the first render after a recreation, the instance is
 released once and the next render creates a new one.
+
+See the executable [Swift](../examples/catalog/swift/Pool.swift),
+[Kotlin](../examples/catalog/kotlin/Pool.kt) and
+[Compose](kotlin/src/retain/kotlin/RetainCheck.kt) examples.
 
 ## Recovery events
 

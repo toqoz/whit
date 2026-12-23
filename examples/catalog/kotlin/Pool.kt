@@ -77,7 +77,7 @@ fun checkPool() = runBlocking {
         check(made[0].released == 1 && made[1].released == 0)
     }
 
-    // A cancelled save still returns its hold, even before it starts to run.
+    // A cancelled save still returns its hold.
     Editors().run {
         val screen = open()!!
         val save = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -90,6 +90,17 @@ fun checkPool() = runBlocking {
         again.close()
         save.cancelAndJoin()
         check(made[0].released == 1 && shared.hold(made[0]) == null)
+    }
+
+    // So does a save that starts in a scope already cancelled.
+    Editors().run {
+        val screen = open()!!
+        val hold = shared.hold(screen.value)!!
+        screen.close()
+        CoroutineScope(Job().apply { cancel() }).launch(Dispatchers.Default, CoroutineStart.UNDISPATCHED) {
+            hold.use { yield() }
+        }
+        check(made[0].released == 1)
     }
 
     // The app keeps an instance longer with a use of its own. It survives with

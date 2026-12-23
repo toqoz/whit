@@ -49,8 +49,11 @@ class SharedPool<K : Any, V : Any>(
 
     /**
      * Keep [value] until the result is closed, even after its last screen
-     * leaves or the owner closes. Close it in a finally block, so that
-     * cancellation returns it too. Null if [value] is already released.
+     * leaves or the owner closes. Null if [value] is already released.
+     *
+     * Close it on the UI thread in a finally block. Start the coroutine with
+     * CoroutineStart.UNDISPATCHED: one cancelled before it starts never
+     * reaches its finally block, and the instance would never be released.
      */
     fun hold(value: V): AutoCloseable? {
         val entry = live[value] ?: return null

@@ -61,10 +61,10 @@ fun main() = runBlocking {
     withContext(clock) {
         val recomposer = Recomposer(coroutineContext)
         val job = launch { recomposer.runRecomposeAndApplyChanges() }
-        fun check(steps: Host.() -> Unit) = Host(recomposer).steps()
+        suspend fun case(steps: suspend Host.() -> Unit) = Host(recomposer).steps()
 
         // Two screens leave a composition that goes on. The effects end first.
-        Host(recomposer).run {
+        case {
             val composition = compose(screens = 2)
             visible.value = false
             Snapshot.sendApplyNotifications()
@@ -77,7 +77,7 @@ fun main() = runBlocking {
         }
 
         // Rotation returns the same instance.
-        check {
+        case {
             compose().dispose()
             val rotated = compose()
             check(shown === made.single() && made[0].released == 0)
@@ -87,7 +87,7 @@ fun main() = runBlocking {
         }
 
         // Rotated away for good.
-        check {
+        case {
             compose().dispose()
             check(made[0].released == 0)
             end()
@@ -95,7 +95,7 @@ fun main() = runBlocking {
         }
 
         // An instance that became unusable is replaced on return.
-        check {
+        case {
             compose().dispose()
             made[0].usable = false
             val rotated = compose()
@@ -106,7 +106,7 @@ fun main() = runBlocking {
         }
 
         // A save started while leaving keeps the instance until it finishes.
-        check {
+        case {
             saveOnLeave = true
             compose().dispose()
             end()
@@ -116,7 +116,7 @@ fun main() = runBlocking {
         }
 
         // The app's own use keeps it after the last screen is gone for good.
-        check {
+        case {
             val app = shared.acquire("note") { Editor(made.size).also(made::add) }!!
             compose().dispose()
             end()
@@ -126,7 +126,7 @@ fun main() = runBlocking {
         }
 
         // The account ended during the rotation.
-        check {
+        case {
             compose().dispose()
             shared.close()
             check(made[0].released == 1)
@@ -137,7 +137,7 @@ fun main() = runBlocking {
         }
 
         // A discarded first render returns its use without running effects.
-        check {
+        case {
             check(runCatching { compose(discard = true) }.isFailure)
             check(made.single().log == listOf("released"))
             end()
@@ -145,7 +145,7 @@ fun main() = runBlocking {
 
         // retain drops a value whose returning render is discarded. The next
         // render makes a new instance, and the old one is released once.
-        check {
+        case {
             compose().dispose()
             check(runCatching { compose(discard = true) }.isFailure)
             check(made.single().released == 1)
