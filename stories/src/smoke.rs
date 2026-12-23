@@ -14,6 +14,17 @@ use std::{
 use tempfile::TempDir;
 use tokio::time::timeout;
 
+/// What the browser does with the page.
+#[derive(Clone, Copy)]
+pub enum Check<'a> {
+    /// Use every component of the sample.
+    Sample,
+    /// Only press the sample's pad once, and note when.
+    Startup(&'a Timings),
+    /// Show each of your own components.
+    Project,
+}
+
 /// A temporary copy of Playwright. Nothing is added to the user's projects.
 pub struct Driver {
     dir: TempDir,
@@ -41,7 +52,7 @@ impl Driver {
         Ok(Self { dir, script })
     }
 
-    /// Run every check against the page. Fails on the first wrong pixel.
+    /// Check the page. The sample has known pixels, so every one counts. Fails on the first wrong pixel.
     pub async fn drive(
         &self,
         env: &Env,
@@ -49,7 +60,7 @@ impl Driver {
         url: &str,
         platforms: &[Platform],
         screens: Option<&Path>,
-        timings: Option<&Timings>,
+        check: Check<'_>,
     ) -> Result<()> {
         // The URL is a capability. Keep it out of the arguments.
         let mut address = tempfile::tempfile()?;
@@ -70,9 +81,15 @@ impl Driver {
             .stdin(address)
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit());
-        if timings.is_some() {
-            command.env("WHIT_STORIES_BENCHMARK", "1");
-        }
+        let timings = match check {
+            Check::Startup(timings) => Some(timings),
+            _ => None,
+        };
+        match check {
+            Check::Sample => &mut command,
+            Check::Startup(_) => command.env("WHIT_STORIES_BENCHMARK", "1"),
+            Check::Project => command.env("WHIT_STORIES_PROJECT", "1"),
+        };
         let mut browser = Group::spawn(&mut command).context("starting Node.js")?;
         let stdout = browser.child.stdout.take().unwrap();
         let limit = Duration::from_secs(1080);

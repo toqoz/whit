@@ -72,7 +72,7 @@ exec sleep 30"#;
     fn setup() -> Tools {
         let tools = Tools::new();
         tools.script("android", APKSIM);
-        crate::android::apk::tests::fake_build(&tools.path("sources/android"));
+        crate::android::apk::tests::fake_build(&tools);
         // Someone else's instance.
         tools.write("home/.apksim/run/another/file", "");
         tools
@@ -84,8 +84,10 @@ exec sleep 30"#;
     }
 
     async fn launch(tools: &Tools) -> (Ending, bool) {
-        let run = async |session: &Session<'_>| crate::android::run(session, Android::Apksim).await;
-        let sources = tools.path("sources");
+        let run = async |session: &Session<'_>| {
+            crate::android::run(session, Android::Apksim, false).await
+        };
+        let sources = tools.sources();
         until_live(
             Platform::Android,
             &tools.env,

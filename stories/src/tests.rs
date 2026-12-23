@@ -59,12 +59,12 @@ fn tools() -> Tools {
     }
     tools.script("android", "touch \"$TEST/started\"; exec sleep 30");
     tools.script("lsof", "");
-    android::apk::tests::fake_build(&tools.path("sources/android"));
+    android::apk::tests::fake_build(&tools);
     tools
 }
 
 async fn ready(tools: &Tools, smoke: bool) -> Vec<Platform> {
-    let sources = tools.path("sources");
+    let sources = tools.sources();
     let mut env = tools.env.clone();
     doctor::diagnose(
         &mut env,
@@ -97,7 +97,7 @@ async fn a_stopped_viewer_cleans_up_while_a_device_still_starts() {
     let (canceller, cancel) = cancellation();
     let app = App {
         env: tools.env.clone(),
-        sources: tools.path("sources"),
+        sources: tools.sources(),
         screens: None,
         cancel,
         android: Android::Apksim,
@@ -122,7 +122,7 @@ async fn a_viewer_without_any_preview_left_ends_by_itself() {
     let (_canceller, cancel) = cancellation();
     let app = App {
         env: tools.env.clone(),
-        sources: tools.path("sources"),
+        sources: tools.sources(),
         screens: None,
         cancel,
         android: Android::Apksim,

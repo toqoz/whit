@@ -1,0 +1,4 @@
+# `whit stories` finds this file from any directory of the app.
+stories = "ui/stories"
+ios = "ui"
+android = "ui"

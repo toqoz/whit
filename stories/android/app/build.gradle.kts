@@ -1,15 +1,36 @@
+import com.android.build.api.dsl.LibraryExtension
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+import org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptions
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+
+// This app runs on its own with the sample stories, or as a module that
+// project.gradle adds to the build of your app. There it uses the plugins and
+// the Compose version of that build.
 plugins {
-    id("com.android.application") version "8.13.2"
-    kotlin("android") version "2.3.21"
-    id("org.jetbrains.kotlin.plugin.compose") version "2.3.21"
+    id("com.android.application")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
+// AGP 9 compiles Kotlin itself.
+if (extensions.findByName("kotlin") == null) apply(plugin = "org.jetbrains.kotlin.android")
+
+fun option(name: String) = providers.gradleProperty("whit.$name").orNull
+option("build")?.let { layout.buildDirectory = file(it) }
+// `components` and `modules` mean something else inside dependencies { }.
+val componentModule = option("module")?.let { path ->
+    rootProject.allprojects.find { it.projectDir.canonicalPath == path }
+        ?: error("${rootDir.path} has no module in $path. Include it in the settings file")
+}
+
+// Compile against the same SDK as the components.
+componentModule?.let { evaluationDependsOn(it.path) }
+val library = componentModule?.extensions?.findByType(LibraryExtension::class.java)
 
 android {
     namespace = "dev.whit.stories"
-    compileSdk = 36
+    compileSdk = library?.compileSdk ?: 36
     defaultConfig {
         applicationId = "dev.whit.stories"
-        minSdk = 29
+        minSdk = maxOf(29, library?.defaultConfig?.minSdk ?: 0)
         targetSdk = 35
         versionCode = 1
         versionName = "1"
@@ -19,11 +40,20 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+    sourceSets.getByName("main").java.srcDirs(option("stories")?.split(File.pathSeparator) ?: listOf("../sample"))
 }
-kotlin { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
+tasks.withType<KotlinCompilationTask<*>>().configureEach {
+    (compilerOptions as? KotlinJvmCompilerOptions)?.jvmTarget = JvmTarget.JVM_17
+}
+
 dependencies {
-    implementation(platform("androidx.compose:compose-bom:2025.09.00"))
-    implementation("androidx.activity:activity-compose:1.10.1")
-    implementation("androidx.compose.foundation:foundation")
-    implementation("androidx.compose.material3:material3")
+    // The oldest versions that the app works with. Newer ones in your build win.
+    implementation("androidx.activity:activity-compose:1.9.0")
+    implementation("androidx.compose.foundation:foundation:1.7.0")
+    if (componentModule != null) {
+        implementation(project(componentModule.path))
+    } else {
+        implementation(platform("androidx.compose:compose-bom:2025.09.00"))
+        implementation("androidx.compose.material3:material3")
+    }
 }

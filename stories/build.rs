@@ -50,7 +50,7 @@ fn main() {
     }
     table.push(']');
     // Notice new files, except beside Gradle's build products.
-    for dir in ["ios", "android/app/src", "android/gradle"] {
+    for dir in ["ios", "android/app/src", "android/gradle", "android/sample"] {
         println!("cargo::rerun-if-changed={}", root.join(dir).display());
     }
     let out = Path::new(&env::var("OUT_DIR").unwrap()).join("sources.rs");

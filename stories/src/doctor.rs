@@ -1,5 +1,5 @@
 //! Check every tool that a session needs, without starting anything.
-use crate::{Android, android, ios, process::Env, report::Platform};
+use crate::{Android, android, ios, process::Env, project::Sources, report::Platform};
 use std::collections::BTreeMap;
 
 /// Collects all problems instead of stopping at the first.
@@ -115,15 +115,24 @@ async fn browser(env: &mut Env, report: &mut Report) {
 /// Report all failures and return only the platforms that can start.
 pub async fn diagnose(
     env: &mut Env,
-    sources: &std::path::Path,
+    sources: &Sources,
     platforms: &[Platform],
     runtime: Android,
     verbose: bool,
     smoke: bool,
 ) -> Vec<Platform> {
-    if smoke {
+    if smoke || sources.project.is_some() {
         let mut report = Report::new("shared", verbose);
-        browser(env, &mut report).await;
+        if sources.project.is_some() {
+            report.check(
+                env.which("cargo").is_some(),
+                "Cargo",
+                "Install Rust from https://rustup.rs to build your stories",
+            );
+        }
+        if smoke {
+            browser(env, &mut report).await;
+        }
         if !report.ok() {
             // Still list every other problem before giving up.
             for &platform in platforms {
@@ -143,7 +152,7 @@ pub async fn diagnose(
 
 async fn check(
     env: &mut Env,
-    sources: &std::path::Path,
+    sources: &Sources,
     platform: Platform,
     runtime: Android,
     verbose: bool,

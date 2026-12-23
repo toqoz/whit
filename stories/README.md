@@ -6,8 +6,8 @@ Simulator and a real Compose runtime. Your clicks and drags go to them as
 touches.
 
 Stories is a development tool for Apple silicon Macs. The Compose side also
-runs on x86_64 Linux. It currently shows the components in this directory.
-Loading components from your own app is not supported yet.
+runs on x86_64 Linux. It shows the components of your own app, or a few
+samples to try it out.
 
 ## Start
 
@@ -34,38 +34,151 @@ leave them running.
 
 If one platform fails to start, the page says so and the other stays usable.
 
-## Add a story
+## Show your own components
 
-Register the component under the same ID in [Stories.swift](ios/Stories.swift)
-and [Stories.kt](android/app/src/main/java/dev/whit/stories/Stories.kt).
+Write a component twice and its stories once. The SwiftUI and the Compose
+version are native code, next to each other. The stories are in Rust, and
+Stories writes the Swift and Kotlin that shows them.
 
-```swift
-Story("button", "Button") { ButtonStory() }
+```text
+stories.toml
+ui/
+  Package.swift          the Swift package of your iOS app
+  build.gradle.kts       a Gradle module of your Android app
+  components/
+    Rating.swift
+    Rating.kt
+  stories/
+    Cargo.toml
+    main.rs
+    rating.rs
 ```
 
-```kotlin
-Story("button", "Button") { ButtonStory() }
+A story is a component with its arguments. The type has the name of the
+native component.
+
+```rust
+// ui/stories/rating.rs
+use whit_story::{Component, Story, story};
+
+#[derive(Component)]
+struct Rating {
+    #[bind]
+    value: i32,
+}
+
+pub fn stories() -> Vec<Story> {
+    vec![
+        story("Unrated", Rating { value: 0 }),
+        story("Three stars", Rating { value: 3 }),
+    ]
+}
 ```
 
-An ID is lowercase words joined by hyphens. A story that only one platform
-registers works there, and the other side says it is missing. Run
-`cargo run -p whit-build -- stories` to use the sources in this checkout. The
-next launch rebuilds what changed. There is no live reload.
+`main.rs` lists the components.
 
-The row under the title switches stories in the running apps. **Reset**
-starts the current one again with fresh state. The address keeps your
-choice across a reload. Each story gets a 320 × 192 stage. Other sizes and
-editable properties are not supported yet.
+```rust
+mod rating;
+
+fn main() {
+    whit_story::export([rating::stories()]);
+}
+```
+
+The package needs only one dependency, here from a checkout of Whit.
+
+```toml
+[package]
+name = "ui-stories"
+edition = "2024"
+
+[[bin]]
+name = "stories"
+path = "main.rs"
+
+[dependencies]
+whit-story = { path = "../../vendor/whit/stories/story" }
+```
+
+`stories.toml` in the root of your app says where everything is. Leave out a
+platform that you do not have.
+
+```toml
+stories = "ui/stories"
+ios = "ui"
+android = "ui"
+```
+
+Run `whit stories` anywhere in your app. The row under the title switches
+components, and the one below it their states. **Reset** starts a story again.
+The address keeps your choice across a reload. Start again to see a change.
+There is no live reload yet.
+
+The [example](../examples/stories) has all of this. None of it ships with
+your app, and your components do not depend on Whit.
+
+### Arguments
+
+Both versions of a component take the same arguments under the same names. A
+change in only one of them stops the build.
+
+| Rust | Swift | Kotlin |
+| --- | --- | --- |
+| `count: i32` | `count: 12` | `count = 12` |
+| `#[bind] value: i32` | `value: $value` | `value = value, onValueChange = { value = it }` |
+| `on_close: Action` | `onClose: {}` | `onClose = {}` |
+| `tone: Tone`, an enum | `tone: .danger` | `tone = Tone.Danger` or `Tone.DANGER` |
+| `item: Item`, a struct | `item: .init(id: 1)` | `item = Item(id = 1)` |
+| `note: Option<String>` | `note: nil` | `note = null` |
+
+- The fields follow the order of the Swift initializer. Leave out an argument
+  that has a default.
+- Kotlin gets the type that you name in Rust, such as `Long` for `i64` or
+  `Float` for `f32`. Swift gets a literal, so your component can take an `Int`,
+  a `Double` or a `CGFloat`.
+- Your enums and structs derive `Arg`. A `Vec` is a list.
+
+### When the two differ
+
+- **Different arguments** — Put a small `RatingStory` view in
+  `ui/stories/RatingStory.swift` and `RatingStory.kt` that calls each version
+  in its own way. It is a component like any other, so its story names it. If
+  that feels forced, you have two components. Give each its own.
+- **On one platform only** — Add `#[component(ios)]` or
+  `#[component(android)]` to the Rust type. The other side says that it has no
+  such story.
+- **A theme** — A view with the name `Stage` in `ui/stories/Stage.swift` and
+  `Stage.kt` goes around every story.
+
+### Your build
+
+The components can also stay in separate directories. Then `ios` and `android`
+name two of them, such as `ios/DesignSystem` and `android/design-system`.
+
+- **iOS** — Xcode builds your package with its resources, macros and
+  dependencies. A component and its initializer must be `public`. If the
+  package uses a macro from another one, enable it in Xcode once, as for any
+  build from the command line. Xcode resolves the dependencies for this build
+  alone, so they can be newer than the versions that your app has pinned.
+  Dynamic libraries are not supported yet.
+- **Android** — Your own Gradle build gets one more module for the time of the
+  build. The components use your plugins and your Compose version, which must
+  be 1.7 or newer. The root build script must know the Android application
+  plugin. Stories finds `settings.gradle` above the module or in a directory
+  beside `stories.toml`. Add `gradle = "path"` if it is somewhere else. Product
+  flavors are not supported yet.
+- Each story gets a 320 × 192 stage. Other sizes and editable arguments are
+  not supported yet.
 
 ## Setup
 
 `whit stories doctor` checks all of this and suggests fixes. It installs
-nothing and starts no device.
+nothing and starts no device. Your own stories also need Cargo.
 
 - **iOS** — Xcode with an iOS 26 or 27 simulator runtime for iPhone 17.
   Select Xcode with `DEVELOPER_DIR` if needed.
-- **Android** — JDK 17–25, an Android SDK with `platforms;android-36` and
-  `build-tools;35.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
+- **Android** — JDK 17–25, an Android SDK, for the samples with
+  `platforms;android-36` and `build-tools;35.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
   as `android` on PATH. Set `ANDROID_HOME` unless the SDK is in Android
   Studio's default location on macOS.
 
@@ -94,7 +207,8 @@ update can break this until Stories catches up.
   `WHIT_STORIES_IOS_CACHE` to an absolute directory to use another one.
 - **Sources and builds** — The CLI unpacks the viewer in
   `~/Library/Caches/whit/stories` (`~/.cache/whit/stories` on Linux) and
-  keeps build products there. You can delete it at any time.
+  keeps build products there. You can delete it at any time. Your Gradle
+  modules build in their own directories, as they do for your app.
 
 If a forced exit leaves the saved iPhone running, shut it down in Xcode or
 with `xcrun simctl shutdown` before the next start.
@@ -109,12 +223,15 @@ processes, so use Stories on a machine you trust.
 whit stories doctor --smoke
 ```
 
-This starts both apps, drives Chrome and compares the pixels it receives.
-It selects every story, uses it, resets it and checks that the other side
-did not change. It also overlaps two touches and verifies that the devices
-are gone at the end. It needs Node.js 22+, npm and Chrome, and uses a
-temporary iPhone. Set `WHIT_STORIES_SCREENS` to a directory to keep
-screenshots.
+This starts both apps, opens the page in Chrome and shows every story of your
+app. It fails if a component does not build or draws nothing, and verifies
+that the devices are gone at the end. Set `WHIT_STORIES_SCREENS` to a
+directory to keep a picture of each story. The check needs Node.js 22+, npm
+and Chrome, and uses a temporary iPhone.
+
+Outside your app the same command checks Stories itself with the samples. It
+uses and resets each one, compares the pixels, overlaps two touches and
+checks that one side never changes the other.
 
 If an iOS check fails, look at the UIKit events it prints. They show each
 contact (`B`, `M`, `E`), a requested redraw (`R`) and each draw (`D`) of the

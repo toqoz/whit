@@ -10,6 +10,7 @@
 # kept and shown from its end when a check fails. -v, or CI, prints everything.
 set -euo pipefail
 cd "$(dirname "$0")"
+root=$PWD
 
 [[ "$(uname -sm)" == "Darwin arm64" ]] || { echo "check-mac.sh needs an Apple silicon Mac" >&2; exit 1; }
 verbose=${CI:+1}
@@ -159,6 +160,12 @@ stories() {
         WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
             caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
         grep -Fx '[ios] Reused the installed app' reuse.log
+        # An app with its own package and Gradle build, on the same iPhone.
+        cd "$root/examples/stories"
+        WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/example" \
+            caffeinate -du whit stories doctor --smoke
+        caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee "$work/example.log"
+        grep -Fx '[ios] Reused the installed app' "$work/example.log"
     )
     smoke=$?
     set -e

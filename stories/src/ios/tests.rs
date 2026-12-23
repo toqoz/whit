@@ -1,5 +1,6 @@
 use super::*;
 use crate::{
+    project::Sources,
     report::Platform,
     testing::{Tools, count, frame, until_live},
 };
@@ -34,8 +35,22 @@ async fn launch_with(
     smoke: bool,
     live: impl AsyncFnOnce(),
 ) -> Launch {
+    let sources = Sources {
+        dir: env!("CARGO_MANIFEST_DIR").into(),
+        project: None,
+        stories: Arc::new([]),
+    };
+    launch_from(tools, &sources, temporary, smoke, live).await
+}
+
+async fn launch_from(
+    tools: &Tools,
+    sources: &Sources,
+    temporary: bool,
+    smoke: bool,
+    live: impl AsyncFnOnce(),
+) -> Launch {
     tools.calls();
-    let sources = Path::new(env!("CARGO_MANIFEST_DIR"));
     let run = async |session: &Session<'_>| run(session, temporary).await;
     let (ending, shown) = until_live(Platform::Ios, &tools.env, smoke, sources, run, live).await;
     if shown {
@@ -149,6 +164,7 @@ async fn compiles_the_host_once_for_each_toolchain_and_set_of_flags() {
     let calls = passes_with(&tools, 1, true).await;
     assert_eq!(count(&calls, "compile host"), 1);
     Saved::open(&tools.env)
+        .await
         .unwrap()
         .clean(&tools.env)
         .await
@@ -177,6 +193,7 @@ async fn the_saved_iphone_is_locked_until_it_has_stopped() {
     let launch = launch_with(&tools, false, false, async || {
         assert!(
             Saved::open(env)
+                .await
                 .err()
                 .unwrap()
                 .to_string()
@@ -184,7 +201,7 @@ async fn the_saved_iphone_is_locked_until_it_has_stopped() {
         );
     });
     assert!(launch.await.ending.cancelled());
-    Saved::open(env).unwrap();
+    Saved::open(env).await.unwrap();
 }
 
 #[tokio::test]
@@ -290,4 +307,77 @@ async fn a_lost_host_ends_the_session_and_still_cleans_up() {
         "{error}"
     );
     assert!(lost.ending.cleanup.unwrap().ok && tools.read("devices").is_empty());
+}
+
+/// A project whose app has the contents of `$TEST/version`.
+fn project(tools: &Tools) -> Sources {
+    tools.script(
+        "xcodebuild",
+        r#"
+if [[ $1 == -version ]]; then echo Xcode 27.3; exit; fi
+[[ $1 == -quiet && -f $3/project.pbxproj && "${!#}" == build ]] || exit 1
+grep -q 'Badge()' "$3/../Stories.swift" || exit 1
+echo build >> "$TEST/calls"
+if [[ -f "$TEST/broken" ]]; then echo "error: no such module"; exit 65; fi
+while [[ $1 != -derivedDataPath ]]; do shift; done
+app="$2/Build/Products/Debug-iphonesimulator/Stories.app"
+mkdir -p "$app/Kit.bundle"
+cp "$TEST/version" "$app/Pad"
+cp "$TEST/version" "$app/Kit.bundle/strings""#,
+    );
+    tools.write("version", "1");
+    tools.write("app/Kit/Package.swift", "");
+    tools.write("app/Stories/Cargo.toml", "");
+    tools.write("app/stories.toml", "stories = \"Stories\"\nios = \"Kit\"\n");
+    let mut sources = tools.sources();
+    sources.stories = tools.stories("Badge");
+    fs::create_dir(&sources.dir).unwrap();
+    let ios = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios");
+    std::os::unix::fs::symlink(ios, sources.dir.join("ios")).unwrap();
+    sources.project = crate::project::Project::find(&tools.path("app"))
+        .unwrap()
+        .map(Arc::new);
+    sources
+}
+
+#[tokio::test]
+async fn your_app_is_always_built_but_installed_only_if_it_changed() {
+    let tools = setup();
+    let sources = project(&tools);
+    for (version, installs) in [("1", 1), ("1", 0), ("2", 1), ("2", 0)] {
+        tools.write("version", version);
+        let launch = launch_from(&tools, &sources, false, false, async || {}).await;
+        assert!(launch.live, "{:?}", launch.ending.result);
+        assert_eq!(count(&launch.calls, "build"), 1, "{:?}", launch.calls);
+        assert_eq!(count(&launch.calls, "install"), installs, "{version}");
+        assert_eq!(count(&launch.calls, "compile app"), 0);
+        assert_eq!(tools.read("Stories.app/Kit.bundle/strings"), version);
+    }
+    // The sample shares the iPhone and its bundle ID.
+    let sample = Sources {
+        project: None,
+        ..sources.clone()
+    };
+    for (sources, builds, installs) in [(&sample, 0, 1), (&sources, 1, 1)] {
+        let launch = launch_from(&tools, sources, false, false, async || {}).await;
+        assert!(launch.live);
+        assert_eq!(count(&launch.calls, "build"), builds);
+        assert_eq!(count(&launch.calls, "install"), installs);
+        assert_eq!(count(&launch.calls, "create"), 0);
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_does_not_build_leaves_the_iphone_stopped() {
+    let tools = setup();
+    let sources = project(&tools);
+    tools.write("broken", "");
+    let failed = launch_from(&tools, &sources, false, false, async || {}).await;
+    let error = format!("{:#}", failed.ending.result.unwrap_err());
+    assert!(
+        !failed.live && error.contains("Xcode could not build"),
+        "{error}"
+    );
+    assert!(failed.ending.cleanup.unwrap().ok);
+    assert!(tools.read("devices").contains("|Shutdown|"));
 }

@@ -3,6 +3,7 @@ use crate::{
     bridge::{Reply, Source, empty},
     report::Platform,
 };
+use anyhow::{Context, Result, bail};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Request, Response, body::Incoming, server::conn::http1, service::service_fn};
@@ -19,21 +20,28 @@ use tokio::{net::TcpListener, task::JoinHandle};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Story {
-    id: String,
+    pub id: String,
     title: String,
     framework: String,
+    /// Stories of one component share a place in the list.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
 }
 
 /// Read the stories an app offers, keeping only the fields the page shows.
-pub fn manifest(text: &str) -> Result<Vec<Story>, String> {
-    let stories: Vec<Story> = serde_json::from_str(text).map_err(|error| error.to_string())?;
+pub fn manifest(text: &str) -> Result<Vec<Story>> {
+    let stories: Vec<Story> = serde_json::from_str(text).context("the story list")?;
     for (i, story) in stories.iter().enumerate() {
         let short = [&story.id, &story.title, &story.framework]
             .iter()
             .all(|field| (1..=48).contains(&field.chars().count()));
         let taken = stories[..i].iter().any(|other| other.id == story.id);
         if !short || taken || !crate::bridge::is_id(&story.id) {
-            return Err(format!("invalid story {:?}", story.id));
+            bail!(
+                "invalid story {:?}. An ID is up to 48 lowercase letters, digits and hyphens, \
+                 and a title is as short",
+                story.id
+            );
         }
     }
     Ok(stories)

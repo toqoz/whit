@@ -136,6 +136,8 @@ mod tests {
             "ios/Stories.swift",
             "ios/SimDeck-LICENSE",
             "android/gradlew",
+            "android/project.gradle",
+            "android/sample/Stories.kt",
             "android/gradle/wrapper/gradle-wrapper.jar",
         ] {
             assert!(names.contains(name), "{name}");

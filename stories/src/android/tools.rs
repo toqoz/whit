@@ -3,6 +3,7 @@ use crate::{
     Android,
     doctor::Report,
     process::{Env, executable},
+    project::Sources,
 };
 use anyhow::{Result, ensure};
 use std::path::{Path, PathBuf};
@@ -94,7 +95,7 @@ fn quote(text: &str) -> String {
     }
 }
 
-pub async fn check(env: &mut Env, sources: &Path, runtime: Android, report: &mut Report) {
+pub async fn check(env: &mut Env, sources: &Sources, runtime: Android, report: &mut Report) {
     if runtime == Android::Apksim {
         let supported = cfg!(any(
             all(target_os = "linux", target_arch = "x86_64"),
@@ -117,7 +118,7 @@ pub async fn check(env: &mut Env, sources: &Path, runtime: Android, report: &mut
                 "Include /usr/sbin on PATH",
             );
         }
-        if super::apk::current(&sources.join("android")) {
+        if super::apk::current(sources) {
             report.check(true, "Android Stories APK up to date", "");
             return;
         }
@@ -198,18 +199,21 @@ pub async fn check(env: &mut Env, sources: &Path, runtime: Android, report: &mut
         };
         report.check(present, label, fix);
     };
-    let platform = "platforms;android-36";
-    package(
-        platform,
-        sdk.join("platforms/android-36/android.jar").is_file(),
-        platform,
-    );
-    let build_tools = "build-tools;35.0.0";
-    package(
-        build_tools,
-        executable(&sdk.join("build-tools/35.0.0/aapt2")),
-        build_tools,
-    );
+    // Your own build chooses these, and names what is missing.
+    if sources.project.is_none() {
+        let platform = "platforms;android-36";
+        package(
+            platform,
+            sdk.join("platforms/android-36/android.jar").is_file(),
+            platform,
+        );
+        let build_tools = "build-tools;35.0.0";
+        package(
+            build_tools,
+            executable(&sdk.join("build-tools/35.0.0/aapt2")),
+            build_tools,
+        );
+    }
     if runtime == Android::Apksim {
         return;
     }
@@ -298,7 +302,7 @@ mod tests {
         let mut report = Report::new("test", false);
         check(
             &mut tools.env.clone(),
-            &tools.path("sources"),
+            &tools.sources(),
             runtime,
             &mut report,
         )
@@ -376,13 +380,7 @@ mod tests {
             }
             let mut env = tools.env.clone();
             let mut report = Report::new("test", false);
-            check(
-                &mut env,
-                &tools.path("sources"),
-                Android::Emulator,
-                &mut report,
-            )
-            .await;
+            check(&mut env, &tools.sources(), Android::Emulator, &mut report).await;
             assert!(report.ok(), "{:?}", report.failures());
             assert_eq!(
                 env.path("ANDROID_HOME").unwrap(),
@@ -406,7 +404,7 @@ mod tests {
         report.fix("platforms;android-36");
         assert!(!report.has("emulator") && !report.has("Hardware acceleration"));
 
-        crate::android::apk::tests::fake_build(&tools.path("sources/android"));
+        crate::android::apk::tests::fake_build(&tools);
         tools.env.set("ANDROID_HOME", "/missing");
         tools.env.set("JAVA_HOME", "/missing");
         let report = results(&tools, Android::Apksim).await;

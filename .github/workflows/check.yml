@@ -102,10 +102,10 @@ jobs:
       # Compiles the Kotlin generated for each uniffi.toml case in the fixture.
       - name: Compile generated Kotlin
         run: |
-          curl -fsSLo "$RUNNER_TEMP/kotlinc.zip" https://github.com/JetBrains/kotlin/releases/download/v2.2.21/kotlin-compiler-2.2.21.zip
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/kotlinc.zip" https://github.com/JetBrains/kotlin/releases/download/v2.2.21/kotlin-compiler-2.2.21.zip
           unzip -q "$RUNNER_TEMP/kotlinc.zip" -d "$RUNNER_TEMP"
-          curl -fsSLo "$RUNNER_TEMP/jna.jar" https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.18.1/jna-5.18.1.jar
-          curl -fsSLo "$RUNNER_TEMP/coroutines.jar" https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/jna.jar" https://repo1.maven.org/maven2/net/java/dev/jna/jna/5.18.1/jna-5.18.1.jar
+          curl -fsSL --retry 5 -o "$RUNNER_TEMP/coroutines.jar" https://repo1.maven.org/maven2/org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.10.2/kotlinx-coroutines-core-jvm-1.10.2.jar
           set -o pipefail
           export PATH="$RUNNER_TEMP/kotlinc/bin:$PATH" JNA_JAR="$RUNNER_TEMP/jna.jar" COROUTINES_JAR="$RUNNER_TEMP/coroutines.jar"
           python3 tools/test_build.py | tee "$RUNNER_TEMP/build.log"
@@ -116,7 +116,7 @@ jobs:
     # 15 minutes. Nothing here needs a simulator or Apple silicon, so use the
     # separate Intel pool. The other workflows still build and run on arm64.
     runs-on: macos-15-intel
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -125,3 +125,10 @@ jobs:
       # Type-checks the Swift generated for a tracing-only component.
       - run: python3 tools/test_build.py
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh swift
+      # The Stories workflow also runs this app, but waits for a scarcer Mac.
+      - name: Build the Stories example and its Swift package with Xcode
+        run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          xcodebuild -version
+          cargo test --locked -p whit-stories -- --ignored --nocapture xcode_

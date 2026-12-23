@@ -20,7 +20,7 @@ pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<b
         app.temporary = false;
     } else {
         // Build outside the timed part.
-        android::apk::prepare(&app.env, &app.cancel, &app.sources.join("android")).await?;
+        android::apk::prepare(&app.env, &app.cancel, &app.sources).await?;
     }
     let result = trials(&app, driver, platform).await;
     if platform == Platform::Ios {
@@ -39,7 +39,7 @@ pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<b
 }
 
 async fn remove(env: &Env) -> Result<()> {
-    ios::phone::Saved::open(env)?.clean(env).await
+    ios::phone::Saved::open(env).await?.clean(env).await
 }
 
 async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> {

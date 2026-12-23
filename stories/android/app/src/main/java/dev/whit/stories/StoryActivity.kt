@@ -17,9 +17,13 @@ import android.view.Gravity
 import android.view.InputDevice
 import android.view.MotionEvent
 import android.view.PixelCopy
+import android.view.View
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -35,9 +39,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.channels.ReceiveChannel
-import kotlinx.coroutines.channels.trySendBlocking
 import kotlinx.coroutines.launch
+import stories.stories
 import java.io.File
 import java.io.FileOutputStream
 import java.io.PrintWriter
@@ -45,6 +48,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import kotlin.concurrent.thread
 
@@ -54,12 +59,15 @@ private fun ms() = SystemClock.elapsedRealtimeNanos() / 1e6
 
 // A boot-time configuration change can replace the Activity even after the
 // bridge has received a frame. Keep the authenticated socket with the task.
-// A bounded inbox pauses the reader while the new view mounts.
 internal class StorySession : ViewModel() {
     val endpoint = "whit_" + UUID.randomUUID()
     private val server = LocalServerSocket(endpoint)
-    private val inbox = Channel<String>(16)
-    val commands: ReceiveChannel<String> get() = inbox
+    // A channel can hand a line to a view and lose it, if that view is
+    // cancelled before it runs again. So the channel only says that lines have
+    // arrived, and they wait here for whichever view comes next. The bound
+    // pauses the reader until then.
+    private val lines = ArrayBlockingQueue<String>(16)
+    private val arrived = Channel<Unit>(Channel.CONFLATED)
     private val connected = CompletableDeferred<LocalSocket?>()
     @Volatile private var connection: LocalSocket? = null
     @Volatile private var closed = false
@@ -90,13 +98,14 @@ internal class StorySession : ViewModel() {
                 connected.complete(socket)
                 while (!closed) {
                     val line = input.readLine() ?: break
-                    if (inbox.trySendBlocking(line).isFailure) break
+                    while (!closed && !lines.offer(line, 100, TimeUnit.MILLISECONDS)) Unit
+                    arrived.trySend(Unit)
                 }
             } catch (e: Exception) {
                 if (!closed) Log.e("WhitStory", "Input stream failed", e)
             } finally {
                 connected.complete(null)
-                inbox.close()
+                arrived.close()
                 connection?.close()
             }
         }
@@ -104,9 +113,16 @@ internal class StorySession : ViewModel() {
 
     suspend fun socket() = connected.await()
 
+    /** Handle every line in order, until the stream ends. */
+    suspend fun receive(handle: (String) -> Unit) {
+        do {
+            while (true) handle(lines.poll() ?: break)
+        } while (arrived.receiveCatching().isSuccess)
+    }
+
     override fun onCleared() {
         closed = true
-        inbox.cancel()
+        arrived.cancel()
         connection?.close()
         // Closing a file descriptor alone can leave accept() blocked on Linux.
         runCatching { Os.shutdown(server.fileDescriptor, OsConstants.SHUT_RDWR) }
@@ -211,6 +227,8 @@ class StoryActivity : ComponentActivity() {
             }
         }
         File(filesDir, "stories.json").writeText(manifest())
+        val warmup = ComposeView(this).apply { setContent { Box(Modifier.fillMaxSize().clickable {}) } }
+        surround.addView(warmup, FrameLayout.LayoutParams(1, 1))
         surround.addView(pad, FrameLayout.LayoutParams(W, H, Gravity.CENTER))
         setContentView(surround)
         pad.viewTreeObserver.addOnPreDrawListener(draw)
@@ -221,12 +239,31 @@ class StoryActivity : ComponentActivity() {
                 if (!pad.hasWindowFocus() || pad.width != W || pad.height != H) return true
                 pad.viewTreeObserver.removeOnPreDrawListener(this)
                 pad.viewTreeObserver.registerFrameCommitCallback {
-                    main.postDelayed({ if (!closed) publishBounds(session.endpoint) }, 500)
+                    main.postDelayed({
+                        if (!closed) {
+                            touch(warmup)
+                            surround.removeView(warmup)
+                            publishBounds(session.endpoint)
+                        }
+                    }, 500)
                 }
                 return true
             }
         }
         pad.viewTreeObserver.addOnPreDrawListener(ready)
+    }
+
+    // The first touch of a process makes ART verify much of Compose. On a busy
+    // Mac that has taken so long that apksim ended the app as unresponsive. Do
+    // it before anyone waits, on a view that nobody sees.
+    private fun touch(view: View) {
+        val time = SystemClock.uptimeMillis()
+        for (action in intArrayOf(MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP)) {
+            val event = MotionEvent.obtain(time, time, action, 0f, 0f, 0)
+            event.source = InputDevice.SOURCE_TOUCHSCREEN
+            view.dispatchTouchEvent(event)
+            event.recycle()
+        }
     }
 
     private fun command(line: String) {
@@ -298,15 +335,15 @@ class StoryActivity : ComponentActivity() {
                 }
                 if (useLayer) requestCrop() else pad.invalidate()
                 scheduleRecovery()
-                for (line in session.commands) {
+                session.receive { line ->
                     command(line)
                     // After the first remount, exercise a view replacement
-                    // with the browser pointer still down.
+                    // with the browser pointer still down. As in a real one,
+                    // this view can still be waiting for the next line.
                     if (generation.intValue == 1 && down != null && session.testRecreated &&
                         !session.testRecreatedDuringDrag) {
                         session.testRecreatedDuringDrag = true
                         recreate()
-                        return@launch
                     }
                 }
                 if (!closed) finish()

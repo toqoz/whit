@@ -328,6 +328,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "design-system-stories"
+version = "0.1.0"
+dependencies = [
+ "whit-story",
+]
+
+[[package]]
 name = "digest"
 version = "0.10.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1781,6 +1788,7 @@ dependencies = [
  "bytes",
  "clap",
  "futures-util",
+ "heck",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -1791,6 +1799,26 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "toml",
+ "whit-story",
+]
+
+[[package]]
+name = "whit-story"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "whit-story-derive",
+]
+
+[[package]]
+name = "whit-story-derive"
+version = "0.1.0"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]

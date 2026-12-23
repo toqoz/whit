@@ -58,12 +58,18 @@ async function marker(name, x, y, rgb, first = false) {
       return near(c.getContext('2d').getImageData(x*960,y*576,1,1).data);
     }
     if (matches()) return true;
-    return new Promise(resolve => {
-      function check() {
-        if (!matches()) return;
+    return new Promise((resolve, reject) => {
+      const section = c.closest('section');
+      // No frame will follow from an app that has gone.
+      const poll = setInterval(() => {
+        if (section.dataset.state === 'Disconnected') done(() => reject(Error('The preview was lost')));
+      }, 250);
+      function done(finish) {
         c.removeEventListener('whit-frame',check);
-        resolve(true);
+        clearInterval(poll);
+        finish();
       }
+      function check() { if (matches()) done(() => resolve(true)); }
       c.addEventListener('whit-frame',check);
     });
   }, [name,x,y,rgb,first], {timeout:patience}).catch(async cause => {
@@ -196,6 +202,51 @@ async function stories() {
   }
 }
 
+// Your own components have no known pixels, and may not react to a tap. Check
+// that each one arrives and draws something, and keep a picture of it.
+async function gallery() {
+  const lists = await page.evaluate(() => fetch('stories').then(r => r.json()));
+  const ids = [...new Set(live.flatMap(name => lists[name].map(story => story.id)))];
+  const frames = name => card(name).locator('[data-field=frames]').innerText().then(Number);
+  for (const [i, id] of ids.entries()) {
+    const having = live.filter(name => lists[name].some(story => story.id === id));
+    const before = await Promise.all(having.map(frames));
+    // The page has already selected the first one.
+    if (i) {
+      const {component} = having.map(name => lists[name].find(story => story.id === id))[0];
+      // The page hides the list of components when there is only one.
+      const tab = page.locator('nav button').getByText(component, {exact:true});
+      if (await tab.isVisible()) await tab.click();
+      const state = page.locator('.states [data-story="'+id+'"]');
+      if (await state.isVisible()) await state.click();
+      assert.equal(new URL(page.url()).hash,'#'+id);
+    }
+    for (const [k, name] of having.entries()) {
+      const started = Date.now();
+      let drawn = 0;
+      while (!drawn || i && await frames(name) === before[k]) {
+        if (Date.now() - started > patience) {
+          if (drawn) {
+            console.log(name,id,'looks exactly like the story before it');
+            break;
+          }
+          await capture('failed.png');
+          throw Error(name+' drew nothing for '+id);
+        }
+        await page.waitForTimeout(100);
+        drawn = await canvas(name).evaluate(c => {
+          const pixels = new Uint32Array(c.getContext('2d').getImageData(0,0,c.width,c.height).data.buffer);
+          return pixels.filter(pixel => pixel !== pixels[0]).length;
+        });
+      }
+      slow(name,'show '+id,started);
+      console.log('['+name+'] OK  '+id);
+    }
+    await page.waitForTimeout(400);
+    await capture('story-'+id+'.png');
+  }
+}
+
 async function isolatedStory(name, having, action) {
   const other = having.find(platform => platform !== name);
   if (other) await settled(other,'was still moving','peer');
@@ -262,37 +313,16 @@ async function changingPeer() {
   console.log('Verified stable drag while the other stream connects and disconnects');
 }
 
-try {
-  await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
-  await page.waitForFunction(() => {
-    const cards = [...document.querySelectorAll('section[data-platform]')];
-    // Finish checking the healthy side even if its peer failed during boot.
-    return cards.length === 2 && cards.every(c => c.dataset.state !== 'Starting');
-  }, null, {timeout:mode === 'both' ? 840000 : 600000}).finally(async () => {
-    console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
-      cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
-    // Keep screenshot encoding off the measured path to the first press.
-    if (!process.env.WHIT_STORIES_BENCHMARK)
-      await capture('startup.png');
-  });
-  for (const name of platforms) {
-    const status = await card(name).locator('[data-field=status]').innerText();
-    if (!requested.includes(name)) {
-      assert.equal(status.trim(),'Unavailable',name+' is '+status);
-    } else if (status.trim() === 'Live') {
-      await marker(name,.5,.5,blue,name === 'ios');
-      live.push(name);
-      console.log('['+name+'] OK  First frame');
-    }
-  }
-  const missing = requested.filter(name => !live.includes(name));
-  if (missing.length) {
+// Use the sample in every way that a person can.
+async function sample() {
+  if (live.length < requested.length) {
+    // Finish what the healthy side can show on its own.
     for (const name of live) {
       await drag(name,320);
       await reset(name);
       console.log(name, 'verified drag, release and reset');
     }
-    throw Error('No live preview for '+missing.join(', '));
+    return;
   }
   for (const width of [320,480]) {
     if (width === 480) await page.click('#size');
@@ -316,6 +346,36 @@ try {
   await capture('narrow.png');
   console.log(mode, 'verified narrow layout and input');
   if (mode === 'both') await changingPeer();
+}
+
+try {
+  await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
+  await page.waitForFunction(() => {
+    const cards = [...document.querySelectorAll('section[data-platform]')];
+    // Finish checking the healthy side even if its peer failed during boot.
+    return cards.length === 2 && cards.every(c => c.dataset.state !== 'Starting');
+  }, null, {timeout:mode === 'both' ? 840000 : 600000}).finally(async () => {
+    console.log('Startup',await page.locator('section[data-platform]').evaluateAll(
+      cards => cards.map(c => [c.dataset.platform,c.dataset.state])));
+    // Keep screenshot encoding off the measured path to the first press.
+    if (!process.env.WHIT_STORIES_BENCHMARK)
+      await capture('startup.png');
+  });
+  for (const name of platforms) {
+    const status = await card(name).locator('[data-field=status]').innerText();
+    if (!requested.includes(name)) {
+      assert.equal(status.trim(),'Unavailable',name+' is '+status);
+    } else if (status.trim() === 'Live' && process.env.WHIT_STORIES_PROJECT) {
+      live.push(name);
+    } else if (status.trim() === 'Live') {
+      await marker(name,.5,.5,blue,name === 'ios');
+      live.push(name);
+      console.log('['+name+'] OK  First frame');
+    }
+  }
+  const missing = requested.filter(name => !live.includes(name));
+  await (process.env.WHIT_STORIES_PROJECT ? gallery : sample)();
+  assert.ok(!missing.length,'No live preview for '+missing.join(', '));
 } finally {
   await browser.close();
 }

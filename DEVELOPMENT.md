@@ -110,7 +110,9 @@ cargo test -p whit-stories -- --ignored
 
 [CI](.github/workflows/stories.yml) also checks Compose on apksim and an
 Android 15 emulator. `bash check-mac.sh stories` checks both platforms on one
-Mac with the installed CLI. Run the workflow by hand to measure startup times.
+Mac with the installed CLI, and does the same with the
+[example app](examples/stories). Run the workflow by hand to measure startup
+times.
 
 ## Measure paging
 

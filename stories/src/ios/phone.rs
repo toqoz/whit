@@ -369,7 +369,7 @@ pub struct Saved {
 }
 
 impl Saved {
-    pub fn open(env: &Env) -> Result<Self> {
+    pub async fn open(env: &Env) -> Result<Self> {
         let root = match env.path("WHIT_STORIES_IOS_CACHE") {
             Some(base) => {
                 ensure!(
@@ -400,8 +400,17 @@ impl Saved {
             .create(true)
             .append(true)
             .open(root.join("lock"))?;
-        if lock.try_lock().is_err() {
-            bail!("the Stories iPhone is in use. Stop the other viewer or use --fresh");
+        // A process that is just starting shares our open files for a moment,
+        // so a lock can outlive its owner by a few milliseconds.
+        for attempt in 0.. {
+            if lock.try_lock().is_ok() {
+                break;
+            }
+            ensure!(
+                attempt < 10,
+                "the Stories iPhone is in use. Stop the other viewer or use --fresh"
+            );
+            sleep(Duration::from_millis(50)).await;
         }
         Ok(Self { root, _lock: lock })
     }

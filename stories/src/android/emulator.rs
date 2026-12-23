@@ -208,7 +208,7 @@ async fn start(
     );
     log.note(format!("Booted {} {name}", adb.serial.as_deref().unwrap()));
 
-    let apk = session.sources.join("android").join(super::apk::APK);
+    let apk = super::apk::path(session.sources);
     let apk = apk.to_str().context("unexpected APK path")?;
     cancel
         .guard(async {
@@ -388,7 +388,7 @@ async fn show(
         owned.forward = Some(forward);
         let (source, ended) = connect(UnixStream::connect(socket)?, token).await?;
         owned.source = Some(Arc::clone(&source));
-        session.publish(source, Ok(stories));
+        session.publish(source, Ok(stories))?;
         Ok(ended)
     };
     let result = result.await;

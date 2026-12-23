@@ -1,0 +1,9 @@
+// Add the Stories app to the build of your app, without changing its files.
+settingsEvaluated { settings ->
+    // Builds that yours includes are evaluated too.
+    if (settings.gradle.parent == null) {
+        settings.include(':whit-stories')
+        settings.project(':whit-stories').projectDir =
+            new File(settings.startParameter.projectProperties['whit.app'])
+    }
+}

@@ -13,6 +13,7 @@ anyhow = "1"
 bytes = "1"
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 futures-util = { version = "0.3", default-features = false, features = ["sink", "std"] }
+heck = "0.5"
 http-body-util = "0.1"
 hyper = { version = "1", features = ["http1", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
@@ -23,6 +24,8 @@ sha2 = "0.10"
 tempfile = "3"
 tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+toml = "1"
+whit-story = { version = "0.1.0", path = "story" }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["test-util"] }

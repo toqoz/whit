@@ -13,6 +13,9 @@ members = [
     "query/rust/whit-query-bindgen",
     "sqlite",
     "stories",
+    "stories/story",
+    "stories/story/derive",
+    "examples/stories/ui/stories",
     "sync",
     "query/rust/whit-query-sqlite",
 ]

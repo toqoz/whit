@@ -154,22 +154,32 @@ fn connect(platform: Platform) -> std::sync::Arc<bridge::Source> {
 
 /// The real page, server and connections, without a device. Both components
 /// deliberately use the same frame numbers, input IDs and colors.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "needs Node.js, npm, Chrome and network access"]
-async fn the_page_works_with_test_components() {
+/// A story such as `Rating/empty` belongs to a component.
+async fn drive(check: Check<'_>, ios: &[&str], android: &[&str]) -> Result<()> {
     let mut env = Env::current();
     env.set("WHIT_REQUIRE_STORIES", "1");
-    let serving = Viewer::serve(&Platform::ALL).await.unwrap();
-    // The lists overlap. The script expects one story on each side alone.
-    for (platform, own) in [(Platform::Ios, "toggle"), (Platform::Android, "slider")] {
-        let stories = ["position-pad", "button", own]
-            .map(|id| serde_json::json!({ "id": id, "title": id, "framework": "Test" }));
-        let stories = manifest(&serde_json::Value::from(stories.to_vec()).to_string()).unwrap();
+    let serving = Viewer::serve(&Platform::ALL).await?;
+    for (platform, ids) in [(Platform::Ios, ios), (Platform::Android, android)] {
+        let ids: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                id.rsplit_once('/')
+                    .map_or((None, *id), |(name, id)| (Some(name), id))
+            })
+            .collect();
+        let stories: Vec<_> = ids
+            .iter()
+            .map(|(_, id)| serde_json::json!({ "id": id, "title": id, "framework": "Test" }))
+            .collect();
+        let mut stories = manifest(&serde_json::Value::from(stories).to_string())?;
+        for (story, (component, _)) in stories.iter_mut().zip(ids) {
+            story.component = component.map(String::from);
+        }
         serving.viewer.live(platform, connect(platform), stories);
     }
     let (_canceller, cancel) = cancellation();
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("smoke.mjs");
-    let driver = Driver::install(&env, &cancel, script).await.unwrap();
+    let driver = Driver::install(&env, &cancel, script).await?;
     let screens = env.path("WHIT_STORIES_SCREENS");
     let url = serving.viewer.url();
     driver
@@ -179,8 +189,33 @@ async fn the_page_works_with_test_components() {
             &url,
             &Platform::ALL,
             screens.as_deref(),
-            None,
+            check,
         )
         .await
-        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node.js, npm, Chrome and network access"]
+async fn the_page_works_with_the_sample() {
+    // The lists overlap. The script expects one story on each side alone.
+    let ios = ["position-pad", "button", "toggle"];
+    let android = ["position-pad", "button", "slider"];
+    drive(Check::Sample, &ios, &android).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node.js, npm, Chrome and network access"]
+async fn the_page_shows_your_own_components_without_the_pad() {
+    // Android has nothing for the story that the page starts with.
+    let ios = ["Rating/empty", "Rating/full", "Chip/chip"];
+    let android = ["Chip/chip", "Badge/one", "Badge/many"];
+    drive(Check::Project, &ios, &android).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs Node.js, npm, Chrome and network access"]
+async fn the_page_shows_every_state_of_a_single_component() {
+    // With one component the page hides the list of components.
+    let stories = ["Rating/empty", "Rating/full"];
+    drive(Check::Project, &stories, &stories).await.unwrap();
 }

@@ -33,6 +33,10 @@ if [[ $1 == --sdk ]]; then
     esac
     exit
 fi
+if [[ $1 == swift ]]; then
+    echo '{"products": [{"name": "Kit", "targets": ["Kit"], "type": {"library": ["automatic"]}}]}'
+    exit
+fi
 [[ $1 == simctl ]] || exit 1
 shift
 echo "$*" >> "$TEST/calls"
