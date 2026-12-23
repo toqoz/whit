@@ -17,9 +17,9 @@ func checkPool() async {
     var made = 0
     let log = Released()
     var released: Int { log.count }
-    let shared = SharedPool<String, Editor> { $0.usable }
-    func open(_ key: String = "note") -> Editor? {
-        shared.using(key) {
+    var shared: SharedPool? = SharedPool<String, Editor> { $0.usable }
+    func open(_ key: String = "note") -> Editor {
+        shared!.using(key) {
             made += 1
             return Editor(log)
         }
@@ -78,10 +78,10 @@ func checkPool() async {
     app = nil
     precondition(released == 7)
 
-    // Closing refuses new uses. The screen that has the instance keeps it.
+    // Dropping the pool does not end the instance a screen still has.
     a = open()
-    shared.close()
-    precondition(open() == nil && open("other") == nil && made == 8 && released == 7)
+    shared = nil
+    precondition(made == 8 && released == 7)
     a = nil
     precondition(released == 8)
     print("Swift shared pool passed")

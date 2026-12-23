@@ -179,8 +179,6 @@ the UI thread.
 - To keep an instance longer, for example with its undo history, the app takes
   a use of its own: a `Lease` from `acquire` in Kotlin, a strong reference in
   Swift.
-- A closed pool refuses new uses with null or nil. Close it when the account
-  ends.
 
 ```swift
 let drafts = SharedPool<DraftID, DraftModel> { $0.reusable }
@@ -190,9 +188,11 @@ _draft = State(initialValue: account.drafts.using(id) { DraftModel(id) })
 
 Swift holds instances weakly, because SwiftUI can run a view's `init` and
 discard the result. A running task that captures the model keeps it alive.
-Release resources in `deinit`. `close()` only stops new uses. It cannot take
-back a reference, so a model lives until every screen, task and app reference
-drops it. If its work must stop at sign-out, stop it separately.
+Release resources in `deinit`. There is no `close()`, because references cannot
+be taken back. When the account ends, drop the pool and open later screens
+through the next account's. A model still lives until every screen, save and app
+reference drops it. If its work must stop at sign-out, stop it in the model or
+the source below it.
 
 ```kotlin
 val drafts = SharedPool<DraftId, DraftModel>({ it.reusable }) { it.close() }
@@ -205,9 +205,9 @@ DisposableEffect(draft) {
 ```
 
 Kotlin counts uses. Wrap a save in `hold(model)`, taken before the screen
-leaves and closed in a finally block. `close()` also ends every `Lease`, the
-app's included, so each instance is released at once or, while a `hold` is
-open, when that closes.
+leaves and closed in a finally block. When the account ends, call `close()`.
+It refuses new uses with null and ends every `Lease`, the app's included, so
+each instance is released at once or, while a `hold` is open, when that closes.
 
 [rememberUsing](kotlin/src/main/retain/whit/query/RememberUsing.kt) keeps the
 instance while the Activity is recreated. It uses `retain`, so it needs
