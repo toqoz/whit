@@ -4,6 +4,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -20,8 +21,11 @@ class Story(val id: String, val title: String, val content: @Composable () -> Un
 /** [capture] observes everything drawn here, including the background. */
 @Composable
 internal fun StoryStage(capture: Modifier, story: Story) {
-    // The stories choose the theme. This is only the window behind them.
-    Box(capture.size(320.dp, 192.dp).background(Color.White)) { story.content() }
+    // The stories choose the theme. This is only the window behind them. A
+    // component that does not fill it is in the middle, as in SwiftUI.
+    Box(capture.size(320.dp, 192.dp).background(Color.White), contentAlignment = Alignment.Center) {
+        story.content()
+    }
 }
 
 internal const val PAD = "position-pad"

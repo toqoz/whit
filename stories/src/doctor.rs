@@ -121,9 +121,18 @@ pub async fn diagnose(
     verbose: bool,
     smoke: bool,
 ) -> Vec<Platform> {
-    if smoke {
+    if smoke || sources.project.is_some() {
         let mut report = Report::new("shared", verbose);
-        browser(env, &mut report).await;
+        if sources.project.is_some() {
+            report.check(
+                env.which("cargo").is_some(),
+                "Cargo",
+                "Install Rust from https://rustup.rs to build your stories",
+            );
+        }
+        if smoke {
+            browser(env, &mut report).await;
+        }
         if !report.ok() {
             // Still list every other problem before giving up.
             for &platform in platforms {

@@ -16,6 +16,21 @@ struct Story {
     }
 }
 
+/// State for a component that changes a value. The value takes its type from
+/// the component.
+struct StoryState<Value, Content: View>: View {
+    @State private var value: Value
+    private let content: (Binding<Value>) -> Content
+
+    // A view builder would hide the component from the inference.
+    init(_ value: Value, content: @escaping (Binding<Value>) -> Content) {
+        _value = State(initialValue: value)
+        self.content = content
+    }
+
+    var body: some View { content($value) }
+}
+
 /// The UIKit fixture finds this class by name, so it needs no generated header.
 @objc(WhitStories) @MainActor
 final class StoryRegistry: NSObject {

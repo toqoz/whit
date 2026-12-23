@@ -2,40 +2,57 @@
 //! handles its resources, macros and dependencies as in your own app.
 use super::INFO;
 use crate::{
-    process::Env,
-    project::{self, Ios},
+    definitions::Entry,
+    generate,
+    process::{Env, capture},
+    project::{self, write},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
     fs,
     path::{Component, Path, PathBuf},
+    time::Duration,
 };
 use tokio::process::Command;
 
 const HOST: [&str; 3] = ["Fixture.m", "LivePad.h", "Story.swift"];
 
+/// What the Stories app shows.
+pub struct App<'a> {
+    pub package: &'a Path,
+    pub stories: &'a Path,
+    pub entries: &'a [Entry],
+}
+
 /// Prepare the project in `dir`. Returns the build command and its product.
-pub fn build(
+pub async fn build(
     env: &Env,
     sources: &Path,
-    app: &Ios,
+    app: &App<'_>,
     dir: &Path,
     arch: &str,
     flags: &[&str],
 ) -> Result<(Command, PathBuf)> {
     let project = dir.join("Stories.xcodeproj");
     fs::create_dir_all(&project)?;
+    let libraries = Libraries::find(env, app.package).await?;
+    let list = dir.join("Stories.swift");
+    write(
+        &list,
+        &generate::swift(app.entries, &libraries.modules, app.stories),
+    )?;
     let mut files: Vec<_> = HOST.iter().map(|name| sources.join(name)).collect();
-    files.extend(project::files(&app.stories, "swift"));
+    files.push(list);
+    files.extend(project::files(app.stories, "swift"));
     let defines: Vec<_> = flags
         .iter()
         .filter_map(|flag| flag.strip_prefix("-D"))
         .collect();
     let text = describe(
         &files,
-        &relative(dir, &app.package),
-        &app.products,
+        &relative(dir, app.package),
+        &libraries.products,
         &defines,
     )?;
     write(&project.join("project.pbxproj"), &text)?;
@@ -61,12 +78,58 @@ pub fn build(
     ))
 }
 
-/// Keep the time of an unchanged file, so that Xcode builds only what changed.
-fn write(path: &Path, text: &str) -> Result<()> {
-    if fs::read_to_string(path).is_ok_and(|current| current == text) {
-        return Ok(());
+/// Everything that an app can import from a package.
+#[derive(Debug, Default, PartialEq)]
+struct Libraries {
+    products: Vec<String>,
+    modules: Vec<String>,
+}
+
+impl Libraries {
+    async fn find(env: &Env, package: &Path) -> Result<Self> {
+        let mut command = env.command("xcrun");
+        command
+            .args(["swift", "package", "dump-package"])
+            .current_dir(package);
+        let output = capture(command, Duration::from_secs(120)).await;
+        let output = output.with_context(|| format!("reading {}", package.display()))?;
+        let found = Self::read(&output.stdout)?;
+        ensure!(
+            !found.products.is_empty(),
+            "{} has no static library product",
+            package.display()
+        );
+        Ok(found)
     }
-    fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+
+    fn read(text: &str) -> Result<Self> {
+        let package: Value = serde_json::from_str(text).context("the package description")?;
+        let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
+        let mut found = Self::default();
+        for product in list(&package["products"]) {
+            let kind = list(&product["type"]["library"]);
+            // A dynamic library would have to be embedded in the app.
+            if kind.is_empty() || kind.contains(&json!("dynamic")) {
+                continue;
+            }
+            found
+                .products
+                .extend(product["name"].as_str().map(String::from));
+            for target in list(&product["targets"]) {
+                // The compiler imports a module, whose name is an identifier.
+                let module: String = target
+                    .as_str()
+                    .unwrap_or_default()
+                    .chars()
+                    .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                    .collect();
+                if !found.modules.contains(&module) {
+                    found.modules.push(module);
+                }
+            }
+        }
+        Ok(found)
+    }
 }
 
 /// Xcode finds a local package only relative to the project.
@@ -296,13 +359,28 @@ mod tests {
         assert!(text.contains("\"$(inherited)\", \"SMOKE\", "));
     }
 
+    #[test]
+    fn finds_what_an_app_can_import() {
+        let text = r#"{"products": [
+            {"name": "Kit", "targets": ["Kit", "Kit-Icons"], "type": {"library": ["automatic"]}},
+            {"name": "All", "targets": ["Kit"], "type": {"library": ["static"]}},
+            {"name": "Live", "targets": ["Live"], "type": {"library": ["dynamic"]}},
+            {"name": "tool", "targets": ["Tool"], "type": {"executable": null}}
+        ]}"#;
+        let found = Libraries::read(text).unwrap();
+        assert_eq!(found.products, ["Kit", "All"]);
+        assert_eq!(found.modules, ["Kit", "Kit_Icons"]);
+    }
+
     /// Without a Simulator. The CI job for both platforms also runs the app.
     #[cfg(target_os = "macos")]
     #[tokio::test]
     #[ignore = "needs Xcode 26 or newer"]
     async fn xcode_builds_the_example_app() {
         use crate::{
+            definitions,
             ios::{bundle, follow},
+            process::cancellation,
             project::Project,
             report::{Platform, Reporter},
         };
@@ -310,14 +388,22 @@ mod tests {
         let project = Project::find(&root.join("../examples/stories"))
             .unwrap()
             .unwrap();
-        let app = project.ios.unwrap();
+        let env = Env::current();
+        let (_canceller, cancel) = cancellation();
+        let entries = definitions::load(&env, &cancel, &project).await.unwrap();
+        let app = App {
+            package: project.ios.as_ref().unwrap(),
+            stories: &project.stories,
+            entries: &entries,
+        };
         let tmp = tempfile::tempdir().unwrap();
         let dir = tmp.path().canonicalize().unwrap();
         let log = Reporter::new(Platform::Ios, false, None);
         let mut builds = vec![];
         for _ in 0..2 {
-            let (command, product) =
-                build(&Env::current(), &root.join("ios"), &app, &dir, "arm64", &[]).unwrap();
+            let (command, product) = build(&env, &root.join("ios"), &app, &dir, "arm64", &[])
+                .await
+                .unwrap();
             follow(command, &log, 900).await.unwrap();
             for name in [
                 "Pad",

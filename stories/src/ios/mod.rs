@@ -183,14 +183,19 @@ async fn start(
     };
     // Only Xcode knows whether your app has changed, so always ask it.
     let build = async {
-        let Some((project, app)) =
+        let Some((project, package)) =
             project.and_then(|project| Some((project, project.ios.as_ref()?)))
         else {
             return Ok(None);
         };
-        log.note(format!("Building {}", app.package.display()));
+        log.note(format!("Building {}", package.display()));
         let dir = project.build_dir(session.sources).join("ios");
-        let (command, product) = xcode::build(env, sources, app, &dir, arch, &flags)?;
+        let app = xcode::App {
+            package,
+            stories: &project.stories,
+            entries: &session.sources.stories,
+        };
+        let (command, product) = xcode::build(env, sources, &app, &dir, arch, &flags).await?;
         follow(command, log, 1800)
             .await
             .context("Xcode could not build the app")?;

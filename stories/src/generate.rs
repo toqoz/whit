@@ -1,0 +1,359 @@
+//! Write the Swift and Kotlin code that shows each story.
+use crate::{definitions::Entry, project, report::Platform};
+use anyhow::{Result, bail, ensure};
+use heck::{ToLowerCamelCase, ToShoutySnakeCase, ToUpperCamelCase};
+use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+use whit_story::wire::{Field, Type, Value};
+
+/// Wraps every story, if the stories have a native file for it.
+const STAGE: &str = "Stage";
+const NOTE: &str = "// Written by `whit stories` from the stories in Rust.\n";
+
+/// `modules` have the components. This does not import SwiftUI, so that a
+/// component can have the name of one of its views.
+pub fn swift(entries: &[Entry], modules: &[String], stories: &Path) -> String {
+    let staged = stories.join("Stage.swift").is_file();
+    let mut out = NOTE.to_owned();
+    for module in modules {
+        writeln!(out, "import {module}").unwrap();
+    }
+    out += "\n@MainActor let stories: [Story] = [\n";
+    for Entry { id, story } in entries.iter().filter(|entry| entry.is_on(Platform::Ios)) {
+        let args = story.args.iter().map(|field| {
+            let name = field.name.to_lower_camel_case();
+            let value = if field.bind {
+                quoted(&name, SWIFT)
+            } else {
+                swift_value(&field.value)
+            };
+            format!("{name}: {value}")
+        });
+        let args: Vec<_> = args.collect();
+        let mut view = format!("{}({})", story.component, args.join(", "));
+        // The value takes its type from the component. Swift infers that only
+        // through closures with a single expression.
+        for field in story.args.iter().rev().filter(|field| field.bind) {
+            let name = quoted(&field.name.to_lower_camel_case(), SWIFT);
+            let value = swift_value(&field.value);
+            view = format!("StoryState({value}) {{ {name} in {view} }}");
+        }
+        if staged {
+            view = format!("{STAGE} {{ {view} }}");
+        }
+        let title = text(&story.title, swift_escape);
+        writeln!(out, "    Story(\"{id}\", {title}) {{ {view} }},").unwrap();
+    }
+    out + "]\n"
+}
+
+fn swift_value(value: &Value) -> String {
+    match value {
+        Value::Bool(value) => value.to_string(),
+        Value::Number(literal) => literal.clone(),
+        Value::String(value) => text(value, swift_escape),
+        Value::None => "nil".into(),
+        Value::List(items) => {
+            let items: Vec<_> = items.iter().map(swift_value).collect();
+            format!("[{}]", items.join(", "))
+        }
+        Value::Case(name) => format!(".{}", quoted(&name.to_lower_camel_case(), SWIFT)),
+        // Swift can leave out the type wherever it knows it.
+        Value::Record(fields) => {
+            let fields: Vec<_> = fields
+                .iter()
+                .map(|field| {
+                    let name = field.name.to_lower_camel_case();
+                    format!("{name}: {}", swift_value(&field.value))
+                })
+                .collect();
+            format!(".init({})", fields.join(", "))
+        }
+        Value::Action => "{}".into(),
+    }
+}
+
+/// `module` has the components.
+pub fn kotlin(entries: &[Entry], module: &Path, stories: &Path) -> Result<String> {
+    let mut code = Kotlin::read(&[module, stories]);
+    let own = Kotlin::read(&[stories]);
+    let staged = own.package(&["fun"], STAGE)?.is_some();
+    if staged {
+        code.import(&["fun"], STAGE)?;
+    }
+    let mut body = String::new();
+    for Entry { id, story } in entries
+        .iter()
+        .filter(|entry| entry.is_on(Platform::Android))
+    {
+        code.import(&["fun"], &story.component)?;
+        let (mut states, mut args) = (vec![], vec![]);
+        for field in &story.args {
+            let name = field.name.to_lower_camel_case();
+            let safe = quoted(&name, KOTLIN);
+            let value = code.value(&field.value, &field.kind)?;
+            if field.bind {
+                let kind = code.kind(&field.kind)?;
+                states.push(format!(
+                    "var {safe} by remember {{ mutableStateOf<{kind}>({value}) }}\n"
+                ));
+                args.push(format!("{safe} = {safe}"));
+                let change = format!("on_{}_change", field.name).to_lower_camel_case();
+                args.push(format!("{change} = {{ {safe} = it }}"));
+            } else {
+                args.push(format!("{safe} = {value}"));
+            }
+        }
+        let title = text(&story.title, kotlin_escape);
+        writeln!(body, "    Story(\"{id}\", {title}) {{").unwrap();
+        for state in states {
+            write!(body, "        {state}").unwrap();
+        }
+        let view = format!("{}({})", story.component, args.join(", "));
+        if staged {
+            writeln!(body, "        {STAGE} {{ {view} }}\n    }},").unwrap();
+        } else {
+            writeln!(body, "        {view}\n    }},").unwrap();
+        }
+    }
+    let mut out = format!("{NOTE}package stories\n\n");
+    code.imports.extend(
+        [
+            "androidx.compose.runtime.getValue",
+            "androidx.compose.runtime.mutableStateOf",
+            "androidx.compose.runtime.remember",
+            "androidx.compose.runtime.setValue",
+            "dev.whit.stories.Story",
+        ]
+        .map(String::from),
+    );
+    for name in &code.imports {
+        writeln!(out, "import {name}").unwrap();
+    }
+    write!(out, "\nval stories = listOf<Story>(\n{body})\n").unwrap();
+    Ok(out)
+}
+
+/// The Kotlin sources that can declare what a story names. Kotlin imports
+/// need the package, and only the sources know it.
+struct Kotlin {
+    dirs: String,
+    files: Vec<String>,
+    imports: BTreeSet<String>,
+}
+
+impl Kotlin {
+    fn read(dirs: &[&Path]) -> Self {
+        let paths: BTreeSet<_> = dirs
+            .iter()
+            .flat_map(|dir| project::files(dir, "kt"))
+            .collect();
+        let names: Vec<_> = dirs.iter().map(|dir| dir.display().to_string()).collect();
+        Self {
+            dirs: names.join(" or "),
+            files: paths
+                .iter()
+                .filter_map(|path| fs::read_to_string(path).ok())
+                .collect(),
+            imports: BTreeSet::new(),
+        }
+    }
+
+    /// The files that declare this name, with their packages.
+    fn declaring(&self, keywords: &[&str], name: &str) -> impl Iterator<Item = (&str, &str)> {
+        self.files
+            .iter()
+            .filter(move |text| declares(text, keywords, name))
+            .map(|text| {
+                let package = text
+                    .lines()
+                    .find_map(|line| line.trim().strip_prefix("package "));
+                (
+                    package.unwrap_or_default().trim_end_matches(';').trim(),
+                    &**text,
+                )
+            })
+    }
+
+    fn package(&self, keywords: &[&str], name: &str) -> Result<Option<&str>> {
+        let packages: BTreeSet<_> = self
+            .declaring(keywords, name)
+            .map(|(package, _)| package)
+            .collect();
+        ensure!(
+            packages.len() < 2,
+            "{name} is in several Kotlin packages: {}",
+            Vec::from_iter(packages).join(", ")
+        );
+        Ok(packages.first().copied())
+    }
+
+    fn import(&mut self, keywords: &[&str], name: &str) -> Result<()> {
+        let Some(package) = self.package(keywords, name)? else {
+            bail!("found no Kotlin `{} {name}` in {}", keywords[0], self.dirs);
+        };
+        if !package.is_empty() && package != "stories" {
+            self.imports.insert(format!("{package}.{name}"));
+        }
+        Ok(())
+    }
+
+    fn kind(&mut self, kind: &Type) -> Result<String> {
+        Ok(match kind {
+            Type::Bool => "Boolean".into(),
+            Type::I32 => "Int".into(),
+            Type::U32 => "UInt".into(),
+            Type::I64 => "Long".into(),
+            Type::U64 => "ULong".into(),
+            Type::F32 => "Float".into(),
+            Type::F64 => "Double".into(),
+            Type::String => "String".into(),
+            Type::Option(kind) => format!("{}?", self.kind(kind)?),
+            Type::List(kind) => format!("List<{}>", self.kind(kind)?),
+            Type::Named(name) => {
+                self.import(&["class"], name)?;
+                name.clone()
+            }
+            Type::Action => "() -> Unit".into(),
+        })
+    }
+
+    fn value(&mut self, value: &Value, kind: &Type) -> Result<String> {
+        Ok(match (value, kind) {
+            (Value::None, _) => "null".into(),
+            (value, Type::Option(kind)) => self.value(value, kind)?,
+            (Value::Bool(value), _) => value.to_string(),
+            (Value::Number(literal), kind) => {
+                let suffix = match kind {
+                    Type::U32 => "u",
+                    Type::I64 => "L",
+                    Type::U64 => "uL",
+                    Type::F32 => "f",
+                    _ => "",
+                };
+                format!("{literal}{suffix}")
+            }
+            (Value::String(value), _) => text(value, kotlin_escape),
+            (Value::List(items), Type::List(kind)) => {
+                let items: Result<Vec<_>> =
+                    items.iter().map(|item| self.value(item, kind)).collect();
+                format!("listOf<{}>({})", self.kind(kind)?, items?.join(", "))
+            }
+            (Value::Case(case), Type::Named(name)) => {
+                self.import(&["class"], name)?;
+                // Kotlin has two styles for the names of enum constants.
+                let shouted = case.to_shouty_snake_case();
+                let is_shouted = self
+                    .declaring(&["class"], name)
+                    .any(|(_, text)| words(text).any(|(_, word)| word == shouted));
+                let case = case.to_upper_camel_case();
+                format!("{name}.{}", if is_shouted { shouted } else { case })
+            }
+            (Value::Record(fields), Type::Named(name)) => {
+                self.import(&["class"], name)?;
+                let mut args = vec![];
+                for Field {
+                    name, kind, value, ..
+                } in fields
+                {
+                    let name = quoted(&name.to_lower_camel_case(), KOTLIN);
+                    args.push(format!("{name} = {}", self.value(value, kind)?));
+                }
+                format!("{name}({})", args.join(", "))
+            }
+            (Value::Action, _) => "{}".into(),
+            (value, kind) => bail!("{value:?} is no {kind:?}"),
+        })
+    }
+}
+
+fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
+    let is_word = |c: char| c.is_alphanumeric() || c == '_';
+    text.split(move |c| !is_word(c))
+        .filter(|word| !word.is_empty())
+        .map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+}
+
+/// Whether the text has `fun Name` or `fun <T> Name`, or `class Name`. An
+/// extension such as `fun Row.Name` needs a receiver, so it does not count.
+fn declares(text: &str, keywords: &[&str], name: &str) -> bool {
+    words(text)
+        .filter(|(_, word)| *word == name)
+        .any(|(at, _)| {
+            let mut before = text[..at].trim_end();
+            if before.ends_with('>') {
+                before = before[..before.rfind("fun").map_or(0, |at| at + 3)].trim_end();
+            }
+            keywords.iter().any(|keyword| {
+                before.strip_suffix(keyword).is_some_and(|rest| {
+                    !rest.ends_with(|c: char| c.is_alphanumeric() || c == '_' || c == '.')
+                })
+            })
+        })
+}
+
+// Only words that Rust would let you use for a field or a variant.
+const SWIFT: &[&str] = &[
+    "case", "class", "default", "defer", "do", "func", "guard", "import", "init", "internal", "is",
+    "nil", "operator", "private", "protocol", "public", "repeat", "switch", "throws", "var",
+];
+const KOTLIN: &[&str] = &[
+    "class",
+    "fun",
+    "interface",
+    "is",
+    "null",
+    "object",
+    "package",
+    "throw",
+    "typealias",
+    "val",
+    "var",
+    "when",
+];
+
+fn quoted(name: &str, keywords: &[&str]) -> String {
+    // Raw identifiers in Rust can also have the words that both languages
+    // reserve.
+    let shared = [
+        "as", "break", "continue", "do", "else", "false", "for", "if", "in", "return", "super",
+        "this", "true", "try", "typeof", "while",
+    ];
+    if keywords.contains(&name) || shared.contains(&name) {
+        format!("`{name}`")
+    } else {
+        name.to_owned()
+    }
+}
+
+/// A string literal.
+fn text(value: &str, escape: fn(char) -> Option<String>) -> String {
+    let mut out = String::from("\"");
+    for c in value.chars() {
+        match c {
+            '\\' => out += "\\\\",
+            '"' => out += "\\\"",
+            '\n' => out += "\\n",
+            '\t' => out += "\\t",
+            '\r' => out += "\\r",
+            _ => match escape(c) {
+                Some(text) => out += &text,
+                None => out.push(c),
+            },
+        }
+    }
+    out + "\""
+}
+
+fn swift_escape(c: char) -> Option<String> {
+    c.is_control().then(|| format!("\\u{{{:x}}}", c as u32))
+}
+
+fn kotlin_escape(c: char) -> Option<String> {
+    if c == '$' {
+        return Some("\\$".into());
+    }
+    c.is_control().then(|| format!("\\u{:04x}", c as u32))
+}
+
+#[cfg(test)]
+mod tests;

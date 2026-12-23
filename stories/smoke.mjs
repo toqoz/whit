@@ -212,7 +212,13 @@ async function gallery() {
     const having = live.filter(name => lists[name].some(story => story.id === id));
     const before = await Promise.all(having.map(frames));
     // The page has already selected the first one.
-    if (i) await page.click('nav [data-story="'+id+'"]');
+    if (i) {
+      const {component} = having.map(name => lists[name].find(story => story.id === id))[0];
+      await page.locator('nav button').getByText(component, {exact:true}).click();
+      const state = page.locator('.states [data-story="'+id+'"]');
+      if (await state.isVisible()) await state.click();
+      assert.equal(new URL(page.url()).hash,'#'+id);
+    }
     for (const [k, name] of having.entries()) {
       const started = Date.now();
       let drawn = 0;

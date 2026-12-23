@@ -28,7 +28,12 @@ impl Session<'_> {
         // of no interest beside your own components.
         if self.sources.project.is_some() {
             stories.retain(|story| story.id != "position-pad");
-            ensure!(!stories.is_empty(), "the app registers no stories");
+            ensure!(!stories.is_empty(), "no story is for this platform");
+            for story in &mut stories {
+                let mut entries = self.sources.stories.iter();
+                let entry = entries.find(|entry| entry.id == story.id);
+                story.component = entry.map(|entry| entry.story.component.clone());
+            }
         }
         self.log.mark("ready");
         self.viewer.live(self.log.platform, source, stories);

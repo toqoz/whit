@@ -5,5 +5,7 @@ let package = Package(
     name: "DesignSystem",
     platforms: [.iOS(.v17)],
     products: [.library(name: "DesignSystem", targets: ["DesignSystem"])],
-    targets: [.target(name: "DesignSystem", resources: [.process("Resources")])]
+    targets: [
+        .target(name: "DesignSystem", path: "components", resources: [.process("Colors.xcassets")])
+    ]
 )

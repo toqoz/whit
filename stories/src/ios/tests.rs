@@ -38,6 +38,7 @@ async fn launch_with(
     let sources = Sources {
         dir: env!("CARGO_MANIFEST_DIR").into(),
         project: None,
+        stories: Arc::new([]),
     };
     launch_from(tools, &sources, temporary, smoke, live).await
 }
@@ -315,6 +316,7 @@ fn project(tools: &Tools) -> Sources {
         r#"
 if [[ $1 == -version ]]; then echo Xcode 27.3; exit; fi
 [[ $1 == -quiet && -f $3/project.pbxproj && "${!#}" == build ]] || exit 1
+grep -q 'Badge()' "$3/../Stories.swift" || exit 1
 echo build >> "$TEST/calls"
 if [[ -f "$TEST/broken" ]]; then echo "error: no such module"; exit 65; fi
 while [[ $1 != -derivedDataPath ]]; do shift; done
@@ -325,12 +327,10 @@ cp "$TEST/version" "$app/Kit.bundle/strings""#,
     );
     tools.write("version", "1");
     tools.write("app/Kit/Package.swift", "");
-    tools.write("app/Stories/Stories.swift", "");
-    tools.write(
-        "app/stories.toml",
-        "[ios]\nstories = \"Stories\"\npackage = \"Kit\"\nproducts = [\"Kit\"]\n",
-    );
+    tools.write("app/Stories/Cargo.toml", "");
+    tools.write("app/stories.toml", "stories = \"Stories\"\nios = \"Kit\"\n");
     let mut sources = tools.sources();
+    sources.stories = tools.stories("Badge");
     fs::create_dir(&sources.dir).unwrap();
     let ios = Path::new(env!("CARGO_MANIFEST_DIR")).join("ios");
     std::os::unix::fs::symlink(ios, sources.dir.join("ios")).unwrap();

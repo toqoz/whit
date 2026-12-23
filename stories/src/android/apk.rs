@@ -1,11 +1,13 @@
 //! Build the debug APK. Reuse the sample while its sources match.
 use crate::{
+    generate,
     process::{Cancel, Env, Group},
     project::{self, Sources},
 };
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
 use std::{
+    env,
     ffi::{OsStr, OsString},
     fs, io,
     io::Write,
@@ -96,8 +98,17 @@ pub async fn prepare(env: &Env, cancel: &Cancel, sources: &Sources) -> Result<()
     if let Some((project, app)) =
         project.and_then(|project| Some((project, project.android.as_ref()?)))
     {
-        say!("[android] Building {}", app.project.display());
-        gradle(cancel, join(env, dir, app, &project.build_dir(sources))).await?;
+        say!("[android] Building {}", app.module.display());
+        let build = project.build_dir(sources);
+        let list = build.join("stories/Stories.kt");
+        let text = generate::kotlin(&sources.stories, &app.module, &project.stories)?;
+        project::write(&list, &text)?;
+        let stories = env::join_paths([&*project.stories, list.parent().unwrap()])?;
+        gradle(
+            cancel,
+            join(env, dir, app, &stories, &build.join("android")),
+        )
+        .await?;
         let apk = path(sources);
         ensure!(apk.is_file(), "Gradle did not write {}", apk.display());
         return Ok(());
@@ -126,8 +137,8 @@ pub async fn prepare(env: &Env, cancel: &Cancel, sources: &Sources) -> Result<()
 }
 
 /// Build the Stories app as one more module of your own build.
-fn join(env: &Env, dir: &Path, app: &project::Android, build: &Path) -> Command {
-    let wrapper = Some(app.project.join("gradlew")).filter(|path| path.is_file());
+fn join(env: &Env, dir: &Path, app: &project::Android, stories: &OsStr, build: &Path) -> Command {
+    let wrapper = Some(app.root.join("gradlew")).filter(|path| path.is_file());
     let mut command = env.command(wrapper.unwrap_or_else(|| dir.join("gradlew")));
     let option = |name: &str, value: &OsStr| {
         let mut option = OsString::from(format!("-Pwhit.{name}="));
@@ -136,15 +147,15 @@ fn join(env: &Env, dir: &Path, app: &project::Android, build: &Path) -> Command 
     };
     command
         .arg("-p")
-        .arg(&app.project)
+        .arg(&app.root)
         .arg("--init-script")
         .arg(dir.join("project.gradle"))
         .arg(option("app", dir.join("app").as_ref()))
-        .arg(option("build", build.join("android").as_ref()))
-        .arg(option("stories", app.stories.as_ref()))
-        .arg(option("modules", app.modules.join(",").as_ref()))
+        .arg(option("build", build.as_ref()))
+        .arg(option("stories", stories))
+        .arg(option("module", app.module.as_ref()))
         .args([":whit-stories:assembleDebug", "--no-daemon"])
-        .current_dir(&app.project);
+        .current_dir(&app.root);
     command
 }
 
@@ -257,14 +268,23 @@ echo apk > app/build/outputs/apk/debug/app-debug.apk"#;
     async fn your_own_build_gets_the_app_as_one_more_module() {
         let tools = Tools::new();
         let (mut sources, dir) = unpack(&tools);
-        for name in ["app/settings.gradle.kts", "app/my stories/Stories.kt"] {
+        for name in [
+            "app/settings.gradle.kts",
+            "app/kit/build.gradle.kts",
+            "app/my stories/Cargo.toml",
+        ] {
             tools.write(name, "");
         }
         tools.write(
             "app/stories.toml",
-            "[android]\nstories = \"my stories\"\nproject = \".\"\nmodules = [\":a\", \":b:c\"]\n",
+            "stories = \"my stories\"\nandroid = \"kit\"\n",
+        );
+        tools.write(
+            "app/kit/Badge.kt",
+            "package kit\n@Composable fun Badge() {}",
         );
         sources.project = Project::find(&tools.path("app")).unwrap().map(Arc::new);
+        sources.stories = tools.stories("Badge");
         let (_canceller, cancel) = cancellation();
         // Without a wrapper of its own, the build uses ours. It always runs,
         // because only Gradle knows what your modules depend on.
@@ -287,12 +307,17 @@ touch "$apk""#,
         }
         let arguments = tools.read("arguments");
         let has = |line: String| assert!(arguments.lines().any(|other| other == line), "{line}");
-        has(format!(
-            "-Pwhit.stories={}",
-            tools.path("app/my stories").display()
-        ));
         has(format!("-Pwhit.app={}", dir.join("app").display()));
-        has("-Pwhit.modules=:a,:b:c".into());
+        has(format!("-Pwhit.module={}", tools.path("app/kit").display()));
+        // Your own Kotlin files and the list of stories.
+        let stories = arguments
+            .lines()
+            .find_map(|line| line.strip_prefix("-Pwhit.stories="))
+            .unwrap();
+        let (own, list) = stories.split_once(':').unwrap();
+        assert_eq!(Path::new(own), tools.path("app/my stories"));
+        let list = fs::read_to_string(Path::new(list).join("Stories.kt")).unwrap();
+        assert!(list.contains("import kit.Badge\n"), "{list}");
         // The APK is where the build was told to put it, not in your project.
         let build = arguments
             .lines()
@@ -303,5 +328,10 @@ touch "$apk""#,
 
         tools.script("app/gradlew", "exit 1");
         assert!(prepare(&tools.env, &cancel, &sources).await.is_err());
+        // Without the component there is nothing to build.
+        sources.stories = tools.stories("Rating");
+        let error = prepare(&tools.env, &cancel, &sources).await.unwrap_err();
+        assert!(error.to_string().contains("Rating"), "{error}");
+        assert_eq!(tools.read("used"), "");
     }
 }

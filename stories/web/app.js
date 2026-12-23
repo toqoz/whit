@@ -225,36 +225,53 @@
   }
 
   // One list for both sides, in the order the apps declare their stories.
+  // Stories of one component share a place in it and open its latest state.
   const nav = document.querySelector('nav');
+  const states = document.querySelector('.states');
+  const latest = new Map();
+  let all = new Map();
   let current = PAD;
+  const component = story => story.component ?? story.title;
+  function button(text, id, pressed, open = () => id) {
+    const element = document.createElement('button');
+    element.type = 'button';
+    element.dataset.story = id;
+    element.textContent = text;
+    element.setAttribute('aria-current', String(pressed));
+    element.addEventListener('click', () => {
+      history.replaceState(null, '', '#' + open());
+      select(open());
+    });
+    return element;
+  }
+
   function select(id) {
-    const story = [...previews.values()].map(pad => pad.stories.get(id)).find(Boolean);
+    const story = all.get(id);
     if (!story) return;
+    const name = component(story);
+    const title = story.component ? name + ' · ' + story.title : name;
     current = id;
-    document.querySelector('h1').textContent = story.title;
-    document.title = story.title + ' · Whit Stories';
+    latest.set(name, id);
+    document.querySelector('h1').textContent = name;
+    document.title = title + ' · Whit Stories';
     document.getElementById('guide').textContent = id === PAD
       ? 'Drag on either pad to move its marker. Each platform keeps its own state.'
       : 'Use either component as you would on the device. Each platform keeps its own state.';
-    for (const button of nav.children)
-      button.setAttribute('aria-current', String(button.dataset.story === id));
-    for (const pad of previews.values()) pad.show(story);
+    for (const element of nav.children)
+      element.setAttribute('aria-current', String(element.textContent === name));
+    const same = [...all.values()].filter(other => component(other) === name);
+    states.hidden = same.length < 2;
+    states.replaceChildren(...same.map(other => button(other.title, other.id, other === story)));
+    for (const pad of previews.values()) pad.show({id, title});
   }
 
   function list() {
-    const all = new Map([...previews.values()].flatMap(pad => [...pad.stories]));
-    nav.replaceChildren(...[...all.values()].map(({id, title}) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.dataset.story = id;
-      button.textContent = title;
-      button.addEventListener('click', () => {
-        history.replaceState(null, '', '#' + id);
-        select(id);
-      });
-      return button;
-    }));
-    nav.hidden = all.size < 2;
+    all = new Map([...previews.values()].flatMap(pad => [...pad.stories]));
+    const first = new Map([...all.values()].reverse().map(story => [component(story), story.id]));
+    const names = new Set([...all.values()].map(component));
+    nav.replaceChildren(...[...names].map(name =>
+      button(name, first.get(name), false, () => latest.get(name) ?? first.get(name))));
+    nav.hidden = names.size < 2;
     // A bookmarked story can appear only once the second app has reported.
     select([location.hash.slice(1), current, ...all.keys()].find(id => all.has(id)));
   }

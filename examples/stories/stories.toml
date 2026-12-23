@@ -1,10 +1,4 @@
 # `whit stories` finds this file from any directory of the app.
-[ios]
-stories = "ios/Stories"
-package = "ios/DesignSystem"
-products = ["DesignSystem"]
-
-[android]
-stories = "android/stories"
-project = "android"
-modules = [":design-system"]
+stories = "ui/stories"
+ios = "ui"
+android = "ui"

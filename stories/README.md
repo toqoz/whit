@@ -36,75 +36,144 @@ If one platform fails to start, the page says so and the other stays usable.
 
 ## Show your own components
 
-Your components stay where they are, in a Swift package and in Gradle
-library modules. Add three files next to them. None of them ships with your
-app, and your app does not depend on Whit.
+Write a component twice and its stories once. The SwiftUI and the Compose
+version are native code, next to each other. The stories are in Rust, and
+Stories writes the Swift and Kotlin that shows them.
+
+```text
+stories.toml
+ui/
+  Package.swift          the Swift package of your iOS app
+  build.gradle.kts       a Gradle module of your Android app
+  components/
+    Rating.swift
+    Rating.kt
+  stories/
+    Cargo.toml
+    main.rs
+    rating.rs
+```
+
+A story is a component with its arguments. The type has the name of the
+native component.
+
+```rust
+// ui/stories/rating.rs
+use whit_story::{Component, Story, story};
+
+#[derive(Component)]
+struct Rating {
+    #[bind]
+    value: i32,
+}
+
+pub fn stories() -> Vec<Story> {
+    vec![
+        story("Unrated", Rating { value: 0 }),
+        story("Three stars", Rating { value: 3 }),
+    ]
+}
+```
+
+`main.rs` lists the components.
+
+```rust
+mod rating;
+
+fn main() {
+    whit_story::export([rating::stories()]);
+}
+```
+
+The package needs only one dependency, here from a checkout of Whit.
+
+```toml
+[package]
+name = "ui-stories"
+edition = "2024"
+
+[[bin]]
+name = "stories"
+path = "main.rs"
+
+[dependencies]
+whit-story = { path = "../../vendor/whit/stories/story" }
+```
 
 `stories.toml` in the root of your app says where everything is. Leave out a
 platform that you do not have.
 
 ```toml
-[ios]
-stories = "ios/Stories"
-package = "ios/DesignSystem"
-products = ["DesignSystem"]
-
-[android]
-stories = "android/stories"
-project = "android"
-modules = [":design-system"]
+stories = "ui/stories"
+ios = "ui"
+android = "ui"
 ```
 
-The Swift files in `ios/Stories` register the components.
+Run `whit stories` anywhere in your app. The row under the title switches
+components, and the one below it their states. **Reset** starts a story again.
+The address keeps your choice across a reload. Start again to see a change.
+There is no live reload yet.
 
-```swift
-import DesignSystem
-import SwiftUI
+The [example](../examples/stories) has all of this. None of it ships with
+your app, and your components do not depend on Whit.
 
-@MainActor let stories = [
-    Story("rating", "Rating") { RatingStory() },
-]
-```
+### Arguments
 
-So do the Kotlin files in `android/stories`. Wrap a component in your theme
-if it needs one.
+Both versions of a component take the same arguments under the same names. A
+change in only one of them stops the build.
 
-```kotlin
-package stories
+| Rust | Swift | Kotlin |
+| --- | --- | --- |
+| `count: i32` | `count: 12` | `count = 12` |
+| `#[bind] value: i32` | `value: $value` | `value = value, onValueChange = { value = it }` |
+| `on_close: Action` | `onClose: {}` | `onClose = {}` |
+| `tone: Tone`, an enum | `tone: .danger` | `tone = Tone.Danger` or `Tone.DANGER` |
+| `item: Item`, a struct | `item: .init(id: 1)` | `item = Item(id = 1)` |
+| `note: Option<String>` | `note: nil` | `note = null` |
 
-import dev.whit.stories.Story
+- The fields follow the order of the Swift initializer. Leave out an argument
+  that has a default.
+- Kotlin gets the type that you name in Rust, such as `Long` for `i64` or
+  `Float` for `f32`. Swift gets a literal, so your component can take an `Int`,
+  a `Double` or a `CGFloat`.
+- Your enums and structs derive `Arg`. A `Vec` is a list.
 
-val stories = listOf(
-    Story("rating", "Rating") { AppTheme { RatingStory() } },
-)
-```
+### When the two differ
 
-Run `whit stories` anywhere in your app. The same ID puts two components side
-by side. If only one platform has it, the other side says so. An ID is
-lowercase words joined by hyphens. The [example](../examples/stories) has all
-of this.
+- **Different arguments** — Put a small `RatingStory` view in
+  `ui/stories/RatingStory.swift` and `RatingStory.kt` that calls each version
+  in its own way. It is a component like any other, so its story names it. If
+  that feels forced, you have two components. Give each its own.
+- **On one platform only** — Add `#[component(ios)]` or
+  `#[component(android)]` to the Rust type. The other side says that it has no
+  such story.
+- **A theme** — A view with the name `Stage` in `ui/stories/Stage.swift` and
+  `Stage.kt` goes around every story.
 
-The row under the title switches stories in the running apps. **Reset**
-starts the current one again with fresh state. The address keeps your
-choice across a reload. Start again to see a change. There is no live reload.
+### Your build
+
+The components can also stay in separate directories. Then `ios` and `android`
+name two of them, such as `ios/DesignSystem` and `android/design-system`.
 
 - **iOS** — Xcode builds your package with its resources, macros and
-  dependencies. A component must be `public`. If the package uses a macro
-  from another one, enable it in Xcode once, as for any build from the
-  command line. Xcode resolves the dependencies for this build alone, so
-  they can be newer than the versions that your app has pinned. Dynamic
-  libraries are not supported yet.
+  dependencies. A component and its initializer must be `public`. If the
+  package uses a macro from another one, enable it in Xcode once, as for any
+  build from the command line. Xcode resolves the dependencies for this build
+  alone, so they can be newer than the versions that your app has pinned.
+  Dynamic libraries are not supported yet.
 - **Android** — Your own Gradle build gets one more module for the time of the
   build. The components use your plugins and your Compose version, which must
   be 1.7 or newer. The root build script must know the Android application
-  plugin. Product flavors are not supported yet.
-- Each story gets a 320 × 192 stage. Other sizes and editable properties are
+  plugin. Stories finds `settings.gradle` above the module or in a directory
+  beside `stories.toml`. Add `gradle = "path"` if it is somewhere else. Product
+  flavors are not supported yet.
+- Each story gets a 320 × 192 stage. Other sizes and editable arguments are
   not supported yet.
 
 ## Setup
 
 `whit stories doctor` checks all of this and suggests fixes. It installs
-nothing and starts no device.
+nothing and starts no device. Your own stories also need Cargo.
 
 - **iOS** — Xcode with an iOS 26 or 27 simulator runtime for iPhone 17.
   Select Xcode with `DEVELOPER_DIR` if needed.

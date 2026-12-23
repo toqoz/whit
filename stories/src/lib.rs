@@ -6,7 +6,9 @@ mod android;
 mod assets;
 mod benchmark;
 mod bridge;
+mod definitions;
 mod doctor;
+mod generate;
 mod ios;
 mod process;
 mod project;
@@ -176,12 +178,13 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
         requested = project.platforms();
     }
     if let Some(only) = options.only {
-        ensure!(requested.contains(&only), "stories.toml has no [{only}]");
+        ensure!(requested.contains(&only), "stories.toml has no `{only}`");
         requested = vec![only];
     }
-    let sources = Sources {
+    let mut sources = Sources {
         dir: assets::unpack(&env)?,
         project,
+        stories: Arc::new([]),
     };
     let android = if options.emulator {
         Android::Emulator
@@ -205,6 +208,9 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
     let complete = ready == requested;
     if ready.is_empty() || checks && !options.smoke {
         return Ok(complete);
+    }
+    if let Some(project) = &sources.project {
+        sources.stories = definitions::load(&env, &cancel, project).await?.into();
     }
     let app = App {
         screens: env.path("WHIT_STORIES_SCREENS"),

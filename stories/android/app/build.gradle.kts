@@ -14,19 +14,22 @@ plugins {
 if (extensions.findByName("kotlin") == null) apply(plugin = "org.jetbrains.kotlin.android")
 
 fun option(name: String) = providers.gradleProperty("whit.$name").orNull
-val componentModules = option("modules")?.split(",").orEmpty()
 option("build")?.let { layout.buildDirectory = file(it) }
+val components = option("module")?.let { path ->
+    rootProject.allprojects.find { it.projectDir.canonicalPath == path }
+        ?: error("${rootDir.path} has no module in $path. Include it in the settings file")
+}
 
 // Compile against the same SDK as the components.
-componentModules.forEach(::evaluationDependsOn)
-val libraries = componentModules.mapNotNull { project(it).extensions.findByType(LibraryExtension::class.java) }
+components?.let { evaluationDependsOn(it.path) }
+val library = components?.extensions?.findByType(LibraryExtension::class.java)
 
 android {
     namespace = "dev.whit.stories"
-    compileSdk = libraries.mapNotNull { it.compileSdk }.maxOrNull() ?: 36
+    compileSdk = library?.compileSdk ?: 36
     defaultConfig {
         applicationId = "dev.whit.stories"
-        minSdk = maxOf(29, libraries.mapNotNull { it.defaultConfig.minSdk }.maxOrNull() ?: 0)
+        minSdk = maxOf(29, library?.defaultConfig?.minSdk ?: 0)
         targetSdk = 35
         versionCode = 1
         versionName = "1"
@@ -36,7 +39,7 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").java.srcDir(option("stories") ?: "../sample")
+    sourceSets.getByName("main").java.srcDirs(option("stories")?.split(File.pathSeparator) ?: listOf("../sample"))
 }
 tasks.withType<KotlinCompilationTask<*>>().configureEach {
     (compilerOptions as? KotlinJvmCompilerOptions)?.jvmTarget = JvmTarget.JVM_17
@@ -46,8 +49,9 @@ dependencies {
     // The oldest versions that the app works with. Newer ones in your build win.
     implementation("androidx.activity:activity-compose:1.9.0")
     implementation("androidx.compose.foundation:foundation:1.7.0")
-    componentModules.forEach { implementation(project(it)) }
-    if (componentModules.isEmpty()) {
+    if (components != null) {
+        implementation(project(components.path))
+    } else {
         implementation(platform("androidx.compose:compose-bom:2025.09.00"))
         implementation("androidx.compose.material3:material3")
     }

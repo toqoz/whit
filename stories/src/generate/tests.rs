@@ -1,0 +1,232 @@
+use super::*;
+use crate::testing::Tools;
+use whit_story::{
+    Action, Arg, Component, story,
+    wire::{Platform as Only, Story},
+};
+
+#[derive(Arg)]
+enum Tone {
+    VeryLoud,
+}
+
+#[derive(Arg)]
+enum Size {
+    ExtraLarge,
+}
+
+#[derive(Arg)]
+struct Item {
+    id: i64,
+    label: String,
+}
+
+#[derive(Component)]
+struct Notice {
+    #[bind]
+    text: &'static str,
+    #[bind]
+    tone: Tone,
+    size: Size,
+    items: Vec<Item>,
+    ratio: f32,
+    r#in: Option<bool>,
+    #[bind]
+    chosen: Option<u32>,
+    on_close: Action,
+}
+
+#[derive(Component)]
+struct Plain;
+
+fn entries(stories: Vec<Story>) -> Vec<Entry> {
+    stories
+        .into_iter()
+        .enumerate()
+        .map(|(i, story)| Entry {
+            id: format!("story-{i}"),
+            story,
+        })
+        .collect()
+}
+
+fn notice() -> Story {
+    story(
+        "Costs $5",
+        Notice {
+            text: "“$a” \"b\"\n\\",
+            tone: Tone::VeryLoud,
+            size: Size::ExtraLarge,
+            items: vec![Item {
+                id: 1,
+                label: "One".into(),
+            }],
+            ratio: 0.5,
+            r#in: Some(true),
+            chosen: None,
+            on_close: Action,
+        },
+    )
+}
+
+fn app() -> Tools {
+    let tools = Tools::new();
+    tools.write(
+        "ui/Notice.kt",
+        "package kit.notice\n\nenum class Tone { VeryLoud }\n\n@Composable\nfun Notice() {}\n",
+    );
+    tools.write(
+        "ui/Models.kt",
+        "package kit\ndata class Item(val id: Long)\nenum class Size { SMALL, EXTRA_LARGE }\n",
+    );
+    // An extension and a test for another component have the name in them.
+    tools.write(
+        "ui/Other.kt",
+        "package kit.other\nfun Row.Notice() {}\nfun NoticeTest() = Notice()\nfun <T> Plain() {}\n",
+    );
+    tools.write("stories/Cargo.toml", "");
+    tools
+}
+
+#[test]
+fn swift_takes_the_types_from_the_component() {
+    let tools = app();
+    let modules = ["Kit".to_owned()];
+    let write = |stories| swift(&entries(stories), &modules, &tools.path("stories"));
+    assert_eq!(
+        write(vec![notice()]),
+        r#"// Written by `whit stories` from the stories in Rust.
+import Kit
+
+@MainActor let stories: [Story] = [
+    Story("story-0", "Costs $5") { StoryState("“$a” \"b\"\n\\") { text in StoryState(.veryLoud) { tone in StoryState(nil) { chosen in Notice(text: text, tone: tone, size: .extraLarge, items: [.init(id: 1, label: "One")], ratio: 0.5, in: true, chosen: chosen, onClose: {}) } } } },
+]
+"#
+    );
+    tools.write("stories/Stage.swift", "");
+    let staged = write(vec![story("Plain", Plain)]);
+    assert!(staged.contains("{ Stage { Plain() } }"), "{staged}");
+}
+
+#[test]
+fn kotlin_imports_what_the_stories_name() {
+    let tools = app();
+    let write = |stories| kotlin(&entries(stories), &tools.path("ui"), &tools.path("stories"));
+    assert_eq!(
+        write(vec![notice()]).unwrap(),
+        r#"// Written by `whit stories` from the stories in Rust.
+package stories
+
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import dev.whit.stories.Story
+import kit.Item
+import kit.Size
+import kit.notice.Notice
+import kit.notice.Tone
+
+val stories = listOf<Story>(
+    Story("story-0", "Costs \$5") {
+        var text by remember { mutableStateOf<String>("“\$a” \"b\"\n\\") }
+        var tone by remember { mutableStateOf<Tone>(Tone.VeryLoud) }
+        var chosen by remember { mutableStateOf<UInt?>(null) }
+        Notice(text = text, onTextChange = { text = it }, tone = tone, onToneChange = { tone = it }, size = Size.EXTRA_LARGE, items = listOf<Item>(Item(id = 1L, label = "One")), ratio = 0.5f, `in` = true, chosen = chosen, onChosenChange = { chosen = it }, onClose = {})
+    },
+)
+"#
+    );
+    // The stories can have components and a stage of their own.
+    tools.write(
+        "stories/Stage.kt",
+        "package mine\n@Composable fun Stage() {}",
+    );
+    let staged = write(vec![story("Plain", Plain)]).unwrap();
+    assert!(staged.contains("Stage { Plain() }"), "{staged}");
+    assert!(staged.contains("import mine.Stage\n"), "{staged}");
+    assert!(staged.contains("import kit.other.Plain\n"), "{staged}");
+}
+
+#[test]
+fn a_stage_in_the_components_is_an_ordinary_component() {
+    let tools = app();
+    tools.write("ui/Stage.kt", "package kit\nfun Stage() {}");
+    let plain = kotlin(
+        &entries(vec![story("Plain", Plain)]),
+        &tools.path("ui"),
+        &tools.path("stories"),
+    );
+    assert!(!plain.unwrap().contains("Stage"));
+}
+
+#[test]
+fn a_missing_or_ambiguous_component_is_reported_before_the_build() {
+    let tools = app();
+    let write = |stories| kotlin(&entries(stories), &tools.path("ui"), &tools.path("stories"));
+    let mut missing = story("Plain", Plain);
+    missing.component = "Rating".into();
+    let error = write(vec![missing.clone()]).unwrap_err().to_string();
+    assert!(error.contains("no Kotlin `fun Rating`"), "{error}");
+    // It needs no counterpart if the story is for iOS.
+    missing.only = Some(Only::Ios);
+    assert!(!write(vec![missing.clone()]).unwrap().contains("Rating"));
+    let modules = ["Kit".to_owned()];
+    let own = |stories| swift(&entries(stories), &modules, &tools.path("stories"));
+    assert!(own(vec![missing.clone()]).contains("Rating()"));
+    missing.only = Some(Only::Android);
+    assert!(!own(vec![missing]).contains("Rating"));
+
+    tools.write("ui/Copy.kt", "package copy\nfun Plain() {}");
+    let error = write(vec![story("Plain", Plain)]).unwrap_err().to_string();
+    assert!(error.contains("copy, kit.other"), "{error}");
+}
+
+/// Each number, enum and record takes the type that the component wants.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs Xcode 26 or newer"]
+fn xcode_accepts_every_kind_of_argument() {
+    let tools = app();
+    tools.write(
+        "Kit.swift",
+        r"import SwiftUI
+enum Tone { case veryLoud }
+enum Size { case extraLarge }
+struct Item { let id: Int32; let label: String }
+struct Notice: View {
+    init(text: Binding<String>, tone: Binding<Tone>, size: Size, items: [Item], ratio: CGFloat,
+         in: Bool?, chosen: Binding<UInt8?>, onClose: @escaping () -> Void) {}
+    var body: some View { EmptyView() }
+}
+struct Fader: View {
+    init(level: Binding<Double>) {}
+    var body: some View { EmptyView() }
+}
+",
+    );
+    tools.write(
+        "stories/Stage.swift",
+        "import SwiftUI\nstruct Stage<Content: View>: View {\n    \
+         @ViewBuilder let content: Content\n    var body: some View { content }\n}\n",
+    );
+    #[derive(Component)]
+    struct Fader {
+        #[bind]
+        level: i32,
+    }
+    let entries = entries(vec![notice(), story("Low", Fader { level: 1 })]);
+    tools.write(
+        "Stories.swift",
+        swift(&entries, &[], &tools.path("stories")),
+    );
+    let output = std::process::Command::new("xcrun")
+        .args(["--sdk", "iphonesimulator", "swiftc", "-typecheck"])
+        .args(["-target", "arm64-apple-ios26.0-simulator"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("ios/Story.swift"))
+        .args(["Kit.swift", "stories/Stage.swift", "Stories.swift"].map(|name| tools.path(name)))
+        .output()
+        .unwrap();
+    let errors = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{errors}");
+}

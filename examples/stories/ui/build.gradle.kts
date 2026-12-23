@@ -9,6 +9,10 @@ android {
     compileSdk = 36
     defaultConfig { minSdk = 26 }
     buildFeatures { compose = true }
+    sourceSets.getByName("main") {
+        java.srcDir("components")
+        res.srcDir("res")
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

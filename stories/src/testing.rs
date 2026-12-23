@@ -1,5 +1,6 @@
 //! Fake tools for tests. Real processes, but no SDK, device or network.
 use crate::{
+    definitions::Entry,
     process::{Env, cancellation},
     project::Sources,
     report::{Platform, Reporter},
@@ -11,6 +12,7 @@ use std::{
     io::Write,
     path::PathBuf,
     process::{Command, Stdio},
+    sync::Arc,
     time::Duration,
 };
 use tokio::time::sleep;
@@ -40,7 +42,20 @@ impl Tools {
         Sources {
             dir: self.path("sources"),
             project: None,
+            stories: Arc::new([]),
         }
+    }
+
+    /// One story of a component without arguments.
+    pub fn stories(&self, component: &str) -> Arc<[Entry]> {
+        let story = whit_story::wire::Story {
+            component: component.into(),
+            title: "Default".into(),
+            only: None,
+            args: vec![],
+        };
+        let id = "default".into();
+        Arc::new([Entry { id, story }])
     }
 
     pub fn write(&self, name: &str, text: impl AsRef<[u8]>) {

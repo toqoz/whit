@@ -1,6 +1,6 @@
-//! The components of your own app, as `stories.toml` describes them.
-use crate::report::Platform;
-use anyhow::{Context, Result, ensure};
+//! Your own app, as `stories.toml` describes it.
+use crate::{definitions::Entry, report::Platform};
+use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,35 +14,29 @@ const FILE: &str = "stories.toml";
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Manifest {
-    ios: Option<Ios>,
-    android: Option<Android>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Ios {
-    /// A directory of Swift files that register the stories.
-    pub stories: PathBuf,
-    /// The Swift package that has the components.
-    pub package: PathBuf,
-    pub products: Vec<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Android {
-    /// A directory of Kotlin files that register the stories.
-    pub stories: PathBuf,
-    /// The Gradle build that has the components.
-    pub project: PathBuf,
-    pub modules: Vec<String>,
+    stories: PathBuf,
+    ios: Option<PathBuf>,
+    android: Option<PathBuf>,
+    gradle: Option<PathBuf>,
 }
 
 #[derive(Debug)]
 pub struct Project {
     pub file: PathBuf,
-    pub ios: Option<Ios>,
+    /// The Rust package that describes the stories. Swift and Kotlin files
+    /// beside it become part of the Stories app.
+    pub stories: PathBuf,
+    /// The Swift package that has the components.
+    pub ios: Option<PathBuf>,
     pub android: Option<Android>,
+}
+
+#[derive(Debug)]
+pub struct Android {
+    /// The Gradle module that has the components.
+    pub module: PathBuf,
+    /// The build that includes it.
+    pub root: PathBuf,
 }
 
 /// What the session builds.
@@ -52,6 +46,36 @@ pub struct Sources {
     pub dir: PathBuf,
     /// Your app. Without it, the Stories app shows its sample components.
     pub project: Option<Arc<Project>>,
+    /// The stories of your app.
+    pub stories: Arc<[Entry]>,
+}
+
+fn has_any(dir: &Path, names: &[&str]) -> bool {
+    names.iter().any(|name| dir.join(name).is_file())
+}
+
+fn is_gradle_root(dir: &Path) -> bool {
+    has_any(dir, &["settings.gradle.kts", "settings.gradle"])
+}
+
+/// The build that includes a module is above it. A module that both apps
+/// share can also be beside the build, as in `ui` and `android`.
+fn gradle_root(module: &Path, app: &Path) -> Result<PathBuf> {
+    if let Some(root) = module.ancestors().find(|dir| is_gradle_root(dir)) {
+        return Ok(root.to_owned());
+    }
+    let mut beside: Vec<_> = fs::read_dir(app)?
+        .filter_map(|entry| Some(entry.ok()?.path()))
+        .filter(|dir| is_gradle_root(dir))
+        .collect();
+    match beside.len() {
+        1 => Ok(beside.remove(0)),
+        0 => bail!(
+            "found no settings.gradle above {}. Name its directory with `gradle`",
+            module.display()
+        ),
+        _ => bail!("several directories have a settings.gradle. Name one with `gradle`"),
+    }
 }
 
 impl Project {
@@ -75,63 +99,42 @@ impl Project {
 
     fn read(file: &Path) -> Result<Self> {
         let file = file.canonicalize()?;
-        let mut manifest: Manifest = toml::from_str(&fs::read_to_string(&file)?)?;
-        let root = file.parent().unwrap();
-        let locate =
-            |path: &mut PathBuf, needs: &str, found: &dyn Fn(&Path) -> bool| -> Result<()> {
-                let full = root.join(&*path);
-                ensure!(found(&full), "expected {needs} in {}", full.display());
-                *path = full.canonicalize()?;
-                Ok(())
-            };
-        if let Some(ios) = &mut manifest.ios {
-            locate(&mut ios.stories, "Swift files", &|dir| {
-                !files(dir, "swift").is_empty()
-            })?;
-            locate(&mut ios.package, "Package.swift", &|dir| {
-                dir.join("Package.swift").is_file()
-            })?;
+        let manifest: Manifest = toml::from_str(&fs::read_to_string(&file)?)?;
+        let app = file.parent().unwrap();
+        let locate = |path: PathBuf, names: &[&str]| -> Result<PathBuf> {
+            let full = app.join(path);
             ensure!(
-                !ios.products.is_empty(),
-                "name the products of the Swift package"
+                has_any(&full, names),
+                "expected {} in {}",
+                names[0],
+                full.display()
             );
-        }
-        if let Some(android) = &mut manifest.android {
-            locate(&mut android.stories, "Kotlin files", &|dir| {
-                !files(dir, "kt").is_empty()
-            })?;
-            locate(&mut android.project, "a Gradle settings file", &|dir| {
-                ["settings.gradle.kts", "settings.gradle"]
-                    .iter()
-                    .any(|name| dir.join(name).is_file())
-            })?;
-            ensure!(
-                !android.modules.is_empty(),
-                "name the Gradle modules that have the components"
-            );
-            for module in &android.modules {
-                let valid = module.strip_prefix(':').is_some_and(|path| {
-                    path.split(':').all(|name| {
-                        !name.is_empty()
-                            && name
-                                .chars()
-                                .all(|c| c.is_alphanumeric() || "-_.".contains(c))
-                    })
-                });
-                ensure!(
-                    valid,
-                    "expected a Gradle module like \":components\", not {module:?}"
-                );
-            }
-        }
+            Ok(full.canonicalize()?)
+        };
         ensure!(
             manifest.ios.is_some() || manifest.android.is_some(),
-            "add [ios], [android] or both"
+            "add `ios`, `android` or both"
         );
+        ensure!(
+            manifest.gradle.is_none() || manifest.android.is_some(),
+            "`gradle` is only for `android`"
+        );
+        let stories = locate(manifest.stories, &["Cargo.toml"])?;
+        let ios = manifest.ios.map(|path| locate(path, &["Package.swift"]));
+        let gradle = manifest
+            .gradle
+            .map(|path| locate(path, &["settings.gradle.kts", "settings.gradle"]))
+            .transpose()?;
+        let android = manifest.android.map(|path| {
+            let module = locate(path, &["build.gradle.kts", "build.gradle"])?;
+            let root = gradle.map_or_else(|| gradle_root(&module, app), Ok)?;
+            Ok::<_, anyhow::Error>(Android { module, root })
+        });
         Ok(Self {
+            stories,
+            ios: ios.transpose()?,
+            android: android.transpose()?,
             file,
-            ios: manifest.ios,
-            android: manifest.android,
         })
     }
 
@@ -146,13 +149,17 @@ impl Project {
     }
 }
 
-/// Every file of this type, in a stable order.
+/// Every source file of this type, in a stable order.
 pub fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     let mut found = vec![];
     for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
         let path = entry.path();
+        let name = entry.file_name();
+        let built = ["build", "target"].iter().any(|dir| name == *dir);
         if path.is_dir() {
-            found.extend(files(&path, extension));
+            if !built && !name.as_encoded_bytes().starts_with(b".") {
+                found.extend(files(&path, extension));
+            }
         } else if path.extension().is_some_and(|end| end == extension) {
             found.push(path);
         }
@@ -161,31 +168,35 @@ pub fn files(dir: &Path, extension: &str) -> Vec<PathBuf> {
     found
 }
 
+/// Keep the time of an unchanged file, so that a build repeats only what
+/// changed.
+pub fn write(path: &Path, text: &str) -> Result<()> {
+    if fs::read_to_string(path).is_ok_and(|current| current == text) {
+        return Ok(());
+    }
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(path, text).with_context(|| format!("writing {}", path.display()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::Tools;
 
     const COMPLETE: &str = r#"
-[ios]
-stories = "ios/Stories"
-package = "ios/Kit"
-products = ["Kit"]
-
-[android]
-stories = "android/stories"
-project = "android"
-modules = [":kit", ":ui:cards"]
+stories = "ui/stories"
+ios = "ui"
+android = "ui"
 "#;
 
     fn setup(text: &str) -> Tools {
         let tools = Tools::new();
         for name in [
-            "app/ios/Stories/More/B.swift",
-            "app/ios/Stories/A.swift",
-            "app/ios/Kit/Package.swift",
-            "app/android/stories/Stories.kt",
+            "app/ui/stories/Cargo.toml",
+            "app/ui/Package.swift",
+            "app/ui/build.gradle.kts",
             "app/android/settings.gradle.kts",
+            "app/android/kit/build.gradle",
             "app/src/deep/file",
         ] {
             tools.write(name, "");
@@ -194,60 +205,74 @@ modules = [":kit", ":ui:cards"]
         tools
     }
 
-    fn read(text: &str) -> Result<Option<Project>> {
-        Project::find(&setup(text).path("app"))
-    }
-
     #[test]
     fn is_found_from_any_directory_of_the_app() {
         let tools = setup(COMPLETE);
         for start in ["app", "app/src/deep"] {
             let project = Project::find(&tools.path(start)).unwrap().unwrap();
-            assert_eq!(project.ios.unwrap().package, tools.path("app/ios/Kit"));
-            assert_eq!(project.android.unwrap().modules, [":kit", ":ui:cards"]);
+            assert_eq!(project.stories, tools.path("app/ui/stories"));
+            assert_eq!(project.ios.unwrap(), tools.path("app/ui"));
+            assert_eq!(project.android.unwrap().module, tools.path("app/ui"));
         }
         assert!(Project::find(&tools.path("")).unwrap().is_none());
-        let swift = files(&tools.path("app/ios/Stories"), "swift");
-        assert_eq!(
-            swift,
-            [
-                tools.path("app/ios/Stories/A.swift"),
-                tools.path("app/ios/Stories/More/B.swift")
-            ]
-        );
     }
 
     #[test]
-    fn one_platform_is_enough() {
-        let android = &COMPLETE[COMPLETE.find("[android]").unwrap()..];
-        assert!(read(android).unwrap().unwrap().ios.is_none());
-        let ios = &COMPLETE[..COMPLETE.find("[android]").unwrap()];
-        assert!(read(ios).unwrap().unwrap().android.is_none());
+    fn the_gradle_build_is_above_the_module_or_beside_it() {
+        let root = |tools: &Tools| -> Result<PathBuf> {
+            let project = Project::find(&tools.path("app"))?.unwrap();
+            Ok(project.android.unwrap().root)
+        };
+        let tools = setup(COMPLETE);
+        let android = tools.path("app/android");
+        assert_eq!(root(&tools).unwrap(), android);
+        let inside = COMPLETE.replace("android = \"ui\"", "android = \"android/kit\"");
+        tools.write("app/stories.toml", &inside);
+        tools.write("app/other/settings.gradle", "");
+        assert_eq!(root(&tools).unwrap(), android);
+        // Now two builds are beside the shared module.
+        tools.write("app/stories.toml", COMPLETE);
+        let error = format!("{:#}", root(&tools).unwrap_err());
+        assert!(error.contains("several"), "{error}");
+        tools.write("app/stories.toml", format!("{COMPLETE}gradle = \"other\""));
+        assert_eq!(root(&tools).unwrap(), tools.path("app/other"));
     }
 
     #[test]
     fn a_mistake_names_the_file_and_the_problem() {
         for (from, to, problem) in [
-            ("ios/Kit", "ios/Other", "Package.swift"),
-            ("ios/Stories", "android/stories", "Swift files"),
-            ("android/stories", "ios/Stories", "Kotlin files"),
-            (
-                "project = \"android\"",
-                "project = \"ios\"",
-                "Gradle settings file",
-            ),
-            ("\":kit\"", "\"kit\"", "\"kit\""),
-            ("\":kit\"", "\":kit,:other\"", ":kit,:other"),
-            ("[\"Kit\"]", "[]", "products"),
-            ("products", "product", "product"),
+            ("ios = \"ui\"", "ios = \"android\"", "Package.swift"),
+            ("ui/stories", "ui", "Cargo.toml"),
+            ("android = \"ui\"", "android = \"src\"", "build.gradle"),
+            ("ios = ", "iOS = ", "iOS"),
+            ("android = \"ui\"", "gradle = \"android\"", "only for"),
         ] {
             assert!(COMPLETE.contains(from), "{from}");
-            let error = format!("{:#}", read(&COMPLETE.replace(from, to)).unwrap_err());
+            let tools = setup(&COMPLETE.replace(from, to));
+            let error = format!("{:#}", Project::find(&tools.path("app")).unwrap_err());
             assert!(
                 error.contains("stories.toml") && error.contains(problem),
                 "{error}"
             );
         }
-        assert!(read("").is_err());
+        let tools = setup("stories = \"ui/stories\"");
+        assert!(Project::find(&tools.path("app")).is_err());
+    }
+
+    #[test]
+    fn one_platform_is_enough() {
+        let tools = setup("stories = \"ui/stories\"\nios = \"ui\"\n");
+        let project = Project::find(&tools.path("app")).unwrap().unwrap();
+        assert_eq!(project.platforms(), [Platform::Ios]);
+    }
+
+    #[test]
+    fn build_products_are_not_sources() {
+        let tools = Tools::new();
+        for name in ["B.kt", "a/A.kt", "a/A.swift", "target/T.kt", ".gradle/G.kt"] {
+            tools.write(&format!("ui/{name}"), "");
+        }
+        let expected = ["ui/B.kt", "ui/a/A.kt"].map(|name| tools.path(name));
+        assert_eq!(files(&tools.path("ui"), "kt"), expected);
     }
 }

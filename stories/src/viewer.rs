@@ -23,6 +23,9 @@ pub struct Story {
     pub id: String,
     title: String,
     framework: String,
+    /// Stories of one component share a place in the list.
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub component: Option<String>,
 }
 
 /// Read the stories an app offers, keeping only the fields the page shows.

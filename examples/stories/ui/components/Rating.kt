@@ -16,11 +16,11 @@ import androidx.compose.ui.unit.sp
 
 /** One to five stars. Tap a star to choose it. */
 @Composable
-fun Rating(value: Int, onChange: (Int) -> Unit, modifier: Modifier = Modifier) {
+fun Rating(value: Int, onValueChange: (Int) -> Unit, modifier: Modifier = Modifier) {
     val style = TextStyle(color = colorResource(R.color.brand), fontSize = 32.sp)
     Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         for (star in 1..5) {
-            Box(Modifier.size(44.dp).clickable { onChange(star) }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(44.dp).clickable { onValueChange(star) }, contentAlignment = Alignment.Center) {
                 BasicText(if (star <= value) "★" else "☆", style = style)
             }
         }

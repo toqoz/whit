@@ -131,4 +131,4 @@ jobs:
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           export DEVELOPER_DIR="$xcode/Contents/Developer"
           xcodebuild -version
-          cargo test --locked -p whit-stories -- --ignored --nocapture xcode_builds_the_example_app
+          cargo test --locked -p whit-stories -- --ignored --nocapture xcode_

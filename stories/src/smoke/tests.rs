@@ -154,16 +154,27 @@ fn connect(platform: Platform) -> std::sync::Arc<bridge::Source> {
 
 /// The real page, server and connections, without a device. Both components
 /// deliberately use the same frame numbers, input IDs and colors.
+/// A story such as `Rating/empty` belongs to a component.
 async fn drive(check: Check<'_>, ios: &[&str], android: &[&str]) -> Result<()> {
     let mut env = Env::current();
     env.set("WHIT_REQUIRE_STORIES", "1");
     let serving = Viewer::serve(&Platform::ALL).await?;
     for (platform, ids) in [(Platform::Ios, ios), (Platform::Android, android)] {
+        let ids: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                id.rsplit_once('/')
+                    .map_or((None, *id), |(name, id)| (Some(name), id))
+            })
+            .collect();
         let stories: Vec<_> = ids
             .iter()
-            .map(|id| serde_json::json!({ "id": id, "title": id, "framework": "Test" }))
+            .map(|(_, id)| serde_json::json!({ "id": id, "title": id, "framework": "Test" }))
             .collect();
-        let stories = manifest(&serde_json::Value::from(stories).to_string())?;
+        let mut stories = manifest(&serde_json::Value::from(stories).to_string())?;
+        for (story, (component, _)) in stories.iter_mut().zip(ids) {
+            story.component = component.map(String::from);
+        }
         serving.viewer.live(platform, connect(platform), stories);
     }
     let (_canceller, cancel) = cancellation();
@@ -196,7 +207,7 @@ async fn the_page_works_with_the_sample() {
 #[ignore = "needs Node.js, npm, Chrome and network access"]
 async fn the_page_shows_your_own_components_without_the_pad() {
     // Android has nothing for the story that the page starts with.
-    drive(Check::Project, &["rating", "chip"], &["chip", "badge"])
-        .await
-        .unwrap();
+    let ios = ["Rating/empty", "Rating/full", "Chip/chip"];
+    let android = ["Chip/chip", "Badge/one", "Badge/many"];
+    drive(Check::Project, &ios, &android).await.unwrap();
 }
