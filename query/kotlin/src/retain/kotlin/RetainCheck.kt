@@ -4,7 +4,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.*
 import whit.query.*
 
-// Run rememberShared in real compositions. A ManagedRetainedValuesStore keeps
+// Run rememberUsing in real compositions. A ManagedRetainedValuesStore keeps
 // values between two of them, as Compose UI does while an Activity is recreated.
 
 private class Editor(val id: Int) {
@@ -23,7 +23,7 @@ private class EmptyTree : AbstractApplier<Unit>(Unit) {
 
 private class Host(private val recomposer: Recomposer) {
     val made = mutableListOf<Editor>()
-    val shared = SharedInstances<String, Editor>({ it.usable }) { it.log += "released" }
+    val shared = SharedPool<String, Editor>({ it.usable }) { it.log += "released" }
     val store = ManagedRetainedValuesStore()
     var shown: Editor? = null
     var saveOnLeave = false
@@ -41,7 +41,7 @@ private class Host(private val recomposer: Recomposer) {
 
     @Composable
     private fun Screen() {
-        val editor = rememberShared(shared, "note") { Editor(made.size).also(made::add) }
+        val editor = rememberUsing(shared, "note") { Editor(made.size).also(made::add) }
         shown = editor
         if (editor != null) DisposableEffect(editor) {
             editor.log += "shown"
@@ -159,5 +159,5 @@ fun main() = runBlocking {
         recomposer.cancel()
         job.join()
     }
-    println("Compose shared instances and retention passed")
+    println("Compose shared pool and retention passed")
 }

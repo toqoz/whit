@@ -164,11 +164,13 @@ unsubscribes on deinitialization. See the executable
 
 ### Sharing an instance between screens
 
-When several screens open the same document, give them one model.
-`SharedInstances` in [Swift](swift/SharedInstances.swift) and
-[Kotlin](kotlin/src/main/kotlin/whit/query/SharedInstances.kt) creates one
-instance per key and shares it. Keep one per account and use it on the UI
-thread. The two platforms count differently and follow the same rules.
+`SharedPool` keeps one instance per key and releases it when its last user
+leaves. Unlike a usual pool, every screen using a key gets the same instance,
+and nothing stays behind for later. Give two screens on the same document one
+model this way. The pool in [Swift](swift/SharedPool.swift) and
+[Kotlin](kotlin/src/main/kotlin/whit/query/SharedPool.kt) follows the same
+rules and counts users differently. Keep one pool per account and use it on
+the UI thread.
 
 - A key returns the existing instance while it is reusable. Otherwise it gets
   a new one, and screens on the old one keep it until they leave.
@@ -177,22 +179,25 @@ thread. The two platforms count differently and follow the same rules.
 - To keep an instance longer, for example with its undo history, the app takes
   a use of its own: a `Lease` from `acquire` in Kotlin, a strong reference in
   Swift.
+- A closed pool refuses new uses with null or nil. Close it when the account
+  ends.
 
 ```swift
-let drafts = SharedInstances<DraftID, DraftModel> { $0.reusable }
+let drafts = SharedPool<DraftID, DraftModel> { $0.reusable }
 
-_draft = State(initialValue: account.drafts.value(for: id) { DraftModel(id) })
+_draft = State(initialValue: account.drafts.using(id) { DraftModel(id) })
 ```
 
 Swift holds instances weakly, because SwiftUI can run a view's `init` and
 discard the result. A running task that captures the model keeps it alive.
-Release resources in `deinit`. When the account ends, drop its
-`SharedInstances`. Screens and tasks that still have a model keep it.
+Release resources in `deinit`. `close()` only stops new uses. It cannot take
+back a reference, so a model lives until every screen, task and app reference
+drops it. If its work must stop at sign-out, stop it separately.
 
 ```kotlin
-val drafts = SharedInstances<DraftId, DraftModel>({ it.reusable }) { it.close() }
+val drafts = SharedPool<DraftId, DraftModel>({ it.reusable }) { it.close() }
 
-val draft = rememberShared(account.drafts, id) { DraftModel(id) } ?: return
+val draft = rememberUsing(account.drafts, id) { DraftModel(id) } ?: return
 DisposableEffect(draft) {
     draft.open()
     onDispose { draft.flush() }
@@ -200,11 +205,11 @@ DisposableEffect(draft) {
 ```
 
 Kotlin counts uses. Wrap a save in `hold(model)`, taken before the screen
-leaves and closed in a finally block. When the account ends, call `close()`.
-It refuses new uses with null and ends every `Lease`, the app's included, while
-a `hold` still delays the release until it closes.
+leaves and closed in a finally block. `close()` also ends every `Lease`, the
+app's included, so each instance is released at once or, while a `hold` is
+open, when that closes.
 
-[rememberShared](kotlin/src/main/retain/whit/query/RememberShared.kt) keeps the
+[rememberUsing](kotlin/src/main/retain/whit/query/RememberUsing.kt) keeps the
 instance while the Activity is recreated. It uses `retain`, so it needs
 Compose 1.10 and `androidx.compose.runtime:runtime-retain`. It is not in the
 JVM artifact. Add `kotlin/src/main/retain` to the Android source directories.

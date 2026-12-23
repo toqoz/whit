@@ -3,17 +3,18 @@ package whit.query
 import java.util.IdentityHashMap
 
 /**
- * Give every screen that opens the same key the same instance, and call
- * [release] once when nothing uses it any more. Screens count through
- * [acquire]. Work that continues after the last screen leaves, such as a
- * save, counts through [hold].
+ * Keep one instance per key and [release] it once when its last user leaves.
+ * Unlike a usual pool, every screen using a key gets the same instance, and
+ * nothing stays behind for later. Screens, and the app itself if it wants to
+ * keep an instance, count through [acquire]. Work that continues after the
+ * last screen leaves, such as a save, counts through [hold].
  *
  * [reusable] decides whether an instance may be given to another screen. A
- * replaced instance stays alive until its own users finish. Use one per
+ * replaced instance stays alive until its own users finish. Use one pool per
  * account or other owner, on the UI thread only. The callbacks must not
  * throw, and create must not acquire the same key.
  */
-class SharedInstances<K : Any, V : Any>(
+class SharedPool<K : Any, V : Any>(
     private val reusable: (V) -> Boolean = { true },
     private val release: (V) -> Unit,
 ) : AutoCloseable {

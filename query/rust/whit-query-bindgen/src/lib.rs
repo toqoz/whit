@@ -528,7 +528,7 @@ const SWIFT_RUNTIME: [&str; 7] = [
     include_str!("../../../swift/QueryDriver.swift"),
     include_str!("../../../swift/QueryModel.swift"),
     include_str!("../../../swift/QueryPosition.swift"),
-    include_str!("../../../swift/SharedInstances.swift"),
+    include_str!("../../../swift/SharedPool.swift"),
     include_str!("../../../swift/SnapshotObserver.swift"),
     include_str!("../../../swift/SwiftUI.swift"),
 ];

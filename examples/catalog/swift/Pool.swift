@@ -13,13 +13,13 @@ private final class Editor {
 }
 
 @MainActor
-func checkShared() async {
+func checkPool() async {
     var made = 0
     let log = Released()
     var released: Int { log.count }
-    let shared = SharedInstances<String, Editor> { $0.usable }
-    func open(_ key: String = "note") -> Editor {
-        shared.value(for: key) {
+    let shared = SharedPool<String, Editor> { $0.usable }
+    func open(_ key: String = "note") -> Editor? {
+        shared.using(key) {
             made += 1
             return Editor(log)
         }
@@ -77,5 +77,12 @@ func checkShared() async {
     precondition(released == 6 && open() === app && made == 7)
     app = nil
     precondition(released == 7)
-    print("Swift shared instances passed")
+
+    // Closing refuses new uses. The screen that has the instance keeps it.
+    a = open()
+    shared.close()
+    precondition(open() == nil && open("other") == nil && made == 8 && released == 7)
+    a = nil
+    precondition(released == 8)
+    print("Swift shared pool passed")
 }

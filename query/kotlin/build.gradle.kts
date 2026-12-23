@@ -87,7 +87,7 @@ listOf("MainKt", "LifecycleCheckKt").forEach { entry ->
     tasks.check { dependsOn(runner) }
 }
 
-// rememberShared needs Compose 1.10 for retain, newer than the rest of the
+// rememberUsing needs Compose 1.10 for retain, newer than the rest of the
 // adapter, so it is compiled and checked apart and is not in the jar.
 val retain by sourceSets.creating {
     compileClasspath += sourceSets.main.get().output

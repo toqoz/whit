@@ -45,7 +45,7 @@ checkPanicLog()
 #endif
 try await checkReactive()
 await checkSnapshots()
-await checkShared()
+await checkPool()
 try await checkCommands()
 await checkWorkers()
 try await checkStartup()

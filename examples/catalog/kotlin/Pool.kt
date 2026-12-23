@@ -1,5 +1,5 @@
 import kotlinx.coroutines.*
-import whit.query.SharedInstances
+import whit.query.SharedPool
 
 private class Editor(val id: Int) {
     var usable = true
@@ -8,7 +8,7 @@ private class Editor(val id: Int) {
 
 private class Editors {
     val made = mutableListOf<Editor>()
-    val shared = SharedInstances<String, Editor>({ it.usable }) { it.released++ }
+    val shared = SharedPool<String, Editor>({ it.usable }) { it.released++ }
     fun open(key: String = "note") = shared.acquire(key) { Editor(made.size).also(made::add) }
 }
 
@@ -64,7 +64,7 @@ private fun checkEveryOrder(): Int {
     return orders
 }
 
-fun checkShared() = runBlocking {
+fun checkPool() = runBlocking {
     // Two screens on one key share an instance. Other keys do not.
     Editors().run {
         val a = open()!!
@@ -115,5 +115,5 @@ fun checkShared() = runBlocking {
         check(runCatching { shared.acquire("note") { error("no") } }.isFailure)
         check(open()!!.value === made[0])
     }
-    println("Kotlin shared instances passed in ${checkEveryOrder()} orders")
+    println("Kotlin shared pool passed in ${checkEveryOrder()} orders")
 }
