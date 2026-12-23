@@ -37,9 +37,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Macs are scarce. One job covers both platforms, the saved iPhone
-        # and the installed CLI. Linux covers each Android runtime alone.
-        mode: ${{ fromJSON((inputs.startup || 'none') == 'none' && '["android","emulator","both"]' || format('["{0}"]', inputs.startup)) }}
+        # Linux covers each Android runtime alone. GitHub's arm64 Macs often
+        # cancel a job that waited 15 minutes for a runner, so only a run
+        # started by hand adds the Mac job, which covers both platforms, the
+        # saved iPhone and the installed CLI. Run `bash check-mac.sh stories`
+        # on a Mac before pushing instead.
+        mode: ${{ fromJSON((inputs.startup || 'none') != 'none' && format('["{0}"]', inputs.startup) || github.event_name == 'workflow_dispatch' && '["android","emulator","both"]' || '["android","emulator"]') }}
     env:
       STARTUP: ${{ (inputs.startup || 'none') != 'none' }}
     runs-on: ${{ matrix.mode == 'both' && 'macos-26' || matrix.mode == 'ios' && 'xcode-27' || 'ubuntu-latest' }}
@@ -121,30 +124,7 @@ jobs:
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
-          WHIT_REQUIRE_STORIES: '1'
-          # Lose one UIKit redraw and one move. The Mac host must recover both.
-          WHIT_TEST_REDRAW: '1'
-        run: |
-          cargo install --locked --path cli --root "$RUNNER_TEMP/whit"
-          # Populate an isolated cache, then restart UIKit from a second
-          # launcher and require proof of a real cache hit.
-          export PATH="$RUNNER_TEMP/whit/bin:$PATH" WHIT_STORIES_IOS_CACHE="$RUNNER_TEMP/stories-ios"
-          cd "$RUNNER_TEMP"
-          trap 'whit stories clean --only ios' EXIT
-          # The Simulator display can stop updating on an idle Mac.
-          caffeinate -du whit stories doctor --smoke
-          WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
-            caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
-          grep -Fx '[ios] Reused the installed app' reuse.log
-          # An app with its own package and Gradle build, on the same iPhone.
-          cd "$GITHUB_WORKSPACE/examples/stories"
-          WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/example" \
-            caffeinate -du whit stories doctor --smoke
-          caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee "$RUNNER_TEMP/example.log"
-          grep -Fx '[ios] Reused the installed app' "$RUNNER_TEMP/example.log"
-      - name: Check process and iPhone cleanup on macOS
-        if: always() && matrix.mode == 'both'
-        run: cargo test --locked -p whit-stories
+        run: bash check-mac.sh stories
       - uses: actions/upload-artifact@v4
         if: always() && matrix.mode != 'ios'
         with:
