@@ -1,0 +1,128 @@
+name: Stories
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - 'stories/**'
+      - '.github/workflows/stories.yml'
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+    inputs:
+      startup:
+        description: Measure startup times instead of running the checks
+        type: choice
+        options: [none, ios, android, emulator]
+        default: none
+permissions:
+  contents: read
+concurrency:
+  group: stories-${{ github.ref }}-${{ inputs.startup }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  page:
+    if: inputs.startup == '' || inputs.startup == 'none'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      # The Check workflow runs the other tests of this crate.
+      - name: Check the page and both connections with test components
+        run: cargo test --locked -p whit-stories -- --ignored
+
+  viewer:
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux covers each Android runtime alone. GitHub's arm64 Macs often
+        # cancel a job that waited 15 minutes for a runner, so only a run
+        # started by hand adds the Mac job, which covers both platforms, the
+        # saved iPhone and the installed CLI. Run `bash check-mac.sh stories`
+        # on a Mac before pushing instead.
+        mode: ${{ fromJSON((inputs.startup || 'none') != 'none' && format('["{0}"]', inputs.startup) || github.event_name == 'workflow_dispatch' && '["android","emulator","both"]' || '["android","emulator"]') }}
+    env:
+      STARTUP: ${{ (inputs.startup || 'none') != 'none' }}
+    runs-on: ${{ matrix.mode == 'both' && 'macos-26' || matrix.mode == 'ios' && 'xcode-27' || 'ubuntu-latest' }}
+    timeout-minutes: ${{ matrix.mode == 'ios' && 60 || 45 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        if: matrix.mode != 'ios'
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        if: matrix.mode != 'ios'
+      - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd
+        if: matrix.mode == 'both'
+        with:
+          packages: 'platform-tools'
+          log-accepted-android-sdk-licenses: false
+      - name: Install the Android build tools
+        if: matrix.mode != 'ios'
+        run: |
+          sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
+          if [[ "$RUNNER_OS" == macOS ]]; then sdkmanager=sdkmanager; fi
+          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+      - name: Install Mesa for Linux apksim
+        if: matrix.mode == 'android'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y libegl1 libgles2 libgl1-mesa-dri
+      - name: Install the Android CLI simulator
+        if: matrix.mode == 'android' || matrix.mode == 'both'
+        env:
+          ANDROID_CLI_APKSIM: '1'
+        run: |
+          host=linux_x86_64
+          if [[ "$RUNNER_OS" == macOS ]]; then host=darwin_arm64; fi
+          curl -fsSL --retry 3 "https://dl.google.com/android/cli/latest/$host/android" -o "$RUNNER_TEMP/android"
+          chmod +x "$RUNNER_TEMP/android"
+          "$RUNNER_TEMP/android" --no-metrics --version
+          "$RUNNER_TEMP/android" --no-metrics apksim -- version
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Prepare the Android 15 emulator
+        if: matrix.mode == 'emulator'
+        run: |
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;default;x86_64" > /dev/null
+      - name: Check Android
+        if: matrix.mode == 'android' || matrix.mode == 'emulator'
+        env:
+          MODE: ${{ matrix.mode }}
+          WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
+          WHIT_REQUIRE_STORIES: '1'
+        run: |
+          # Exercise the symlinked SDK layout used by Home Manager.
+          ln -s "$ANDROID_HOME" "$RUNNER_TEMP/android-link"
+          export ANDROID_HOME="$RUNNER_TEMP/android-link" ANDROID_SDK_ROOT="$RUNNER_TEMP/android-link"
+          set -- --only android
+          if [[ "$MODE" == emulator ]]; then set -- "$@" --emulator; fi
+          if [[ "$STARTUP" == true ]]; then
+            set -- "$@" --benchmark
+          elif [[ "$MODE" == emulator ]]; then
+            # Replace the Activity during a drag.
+            export WHIT_TEST_RECREATE=1
+          fi
+          cargo run --locked -p whit-build -- stories doctor --smoke "$@"
+      - name: Measure iOS startup
+        if: matrix.mode == 'ios'
+        run: caffeinate -du cargo run --locked -p whit-build -- stories doctor --smoke --benchmark --only ios
+      - name: Check iOS and Android together with the installed CLI
+        if: matrix.mode == 'both'
+        env:
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+          WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
+        run: bash check-mac.sh stories
+      - uses: actions/upload-artifact@v4
+        if: always() && matrix.mode != 'ios'
+        with:
+          name: viewer-${{ matrix.mode }}
+          path: ${{ runner.temp }}/screens/
+          retention-days: 7
+          if-no-files-found: ignore

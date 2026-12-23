@@ -12,7 +12,11 @@ this alias. Keep using the standard macros and binding generator.
 uniffi = { package = "whit-uniffi-redacted", path = "../vendor/whit/uniffi/redacted" }
 ```
 
-This applies in **all profiles** to scaffolding generated in that component.
+Synchronous exports also use the [bounded wait for panic delivery](../../tracing/native.md#when-swift-or-kotlin-can-terminate-after-an-unwind).
+It works with a reporter from the same checkout. Async completion still
+filters unexpected messages and has no delivery wait.
+
+Redaction applies in **all profiles** to scaffolding generated in that component.
 The adapter keeps UniFFI's `UnexpectedError` status but releases its message
 buffer before returning to foreign code. Kotlin and Swift use their built-in
 "Rust panic" fallback. This also covers unexpected argument conversion

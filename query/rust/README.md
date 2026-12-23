@@ -225,7 +225,7 @@ store.unsubscribe(view);
 
 A store owns one cache for one result type and one account. Create a fresh store when switching accounts. Include every input that affects a result in its key. The constructor bounds idle cached keys. Live subscriptions and running jobs are additional.
 
-- **Initial loads** are immediate. Debounce applies to uncached key changes. A cached value is available immediately.
+- **Initial loads** are immediate. Debounce applies to uncached key changes. Invalidating a key that has never been read does not end the wait. A cached value is available immediately.
 - **Previous data** belongs to each observer. Set `keep_previous = false` on a paged query or call `set_filter_with` with `Options::default()` to clear rows on a filter switch. A new observer cannot inherit another view's previous results.
 - **Refreshes** preserve the last success on error. An equal result keeps its data revision. Invalidate to retry a failed request.
 - **Invalidation** advances the key's generation. Each key has at most one running reader. When writes overtake it, an observed key can display a successful sample while the next read remains queued. Obsolete errors are ignored. A false return from complete means the sample did not satisfy the latest generation. Call `discard` to remove all cached values and prevent in-flight results from restoring them. Detach old views when a session ends. Use `changed` with a collection or item read set after a successful commit, or match keys directly with `invalidate`.
@@ -286,7 +286,7 @@ Each active observer can retain a window. The idle cache limit applies separatel
 
 Use `#[infinite_query(Recent, forward = 3, limit = 50, margin = 10)]` for an endpoint returning `Result<ForwardPage<Row, Token>, Error>`. The [example](https://github.com/toqoz/whit/blob/main/examples/catalog/src/feed.rs) uses an opaque string token in `Request::anchor`. A missing next token ends the list. Return unique, nonoverlapping rows and an advancing token. A repeated immediate token, over-limit response or empty nonterminal page fails without replacing visible rows.
 
-Here 3 is the number of pages retained per active observer. Earlier pages are discarded. A filter change starts a new chain. Refresh restarts at the head, including after an error. There is no random seek or restoration outside the retained rows.
+Here 3 is the number of pages retained per active observer. Earlier pages are discarded. A filter change starts a new chain. Refresh restarts at the head, including after an error. When writes keep overtaking the head, each successful read is still displayed while the next one remains queued. There is no random seek or restoration outside the retained rows.
 
 ### Bounded list reads
 

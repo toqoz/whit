@@ -6,11 +6,20 @@ use crate::{
     Backoff, Batch, Clock, Driver, Event, Failure, JobKind, Next, Report, Runner, Step,
     StepFailure, SystemClock,
 };
+#[cfg(shuttle)]
+use shuttle::{
+    sync::{Condvar, Mutex, MutexGuard, mpsc},
+    thread::{self, JoinHandle},
+};
 use std::{
     num::NonZeroU32,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Condvar, Mutex, MutexGuard, mpsc},
-    thread::JoinHandle,
+    sync::Arc,
+};
+#[cfg(not(shuttle))]
+use std::{
+    sync::{Condvar, Mutex, MutexGuard, mpsc},
+    thread::{self, JoinHandle},
 };
 
 /// Whether the app imported a remote range, including an empty one.
@@ -50,8 +59,9 @@ pub struct Options {
     /// Spacing of retries, for failed deliveries and for failed jobs.
     pub backoff: Backoff,
     /// Scans per queue in one job. A job that runs out continues at once
-    /// while it makes progress. `None` scans without a limit. Zero is not
-    /// allowed: no delivery could ever proceed.
+    /// while it makes progress. `None` scans without a limit, so edits that
+    /// keep arriving during sends can hold back the pull of a refresh for as
+    /// long as they last. Zero is not allowed: no delivery could ever proceed.
     pub scan_limit: Option<NonZeroU32>,
     /// Hold the first recovery job until [`Worker::resume`]. Useful when
     /// credentials are installed after opening the store.
@@ -209,7 +219,7 @@ impl Engine {
     pub fn spawn(self, mut handler: impl Handler + Send + 'static) -> std::io::Result<Worker> {
         let shared = self.shared;
         let inner = shared.clone();
-        let thread = std::thread::Builder::new()
+        let thread = thread::Builder::new()
             .name("whit-sync".into())
             .spawn(move || {
                 let outcome = catch_unwind(AssertUnwindSafe(|| work(&inner, &mut handler)));
@@ -306,7 +316,7 @@ impl Worker {
             || self
                 .thread
                 .as_ref()
-                .is_some_and(|t| t.thread().id() == std::thread::current().id())
+                .is_some_and(|t| t.thread().id() == thread::current().id())
         {
             return RefreshOutcome::Deferred;
         }
@@ -378,7 +388,7 @@ impl Worker {
         drop(state);
         self.shared.changed.notify_one();
         if let Some(thread) = self.thread.take()
-            && thread.thread().id() != std::thread::current().id()
+            && thread.thread().id() != thread::current().id()
         {
             let _ = thread.join();
         }
@@ -495,10 +505,13 @@ fn work(shared: &Shared, handler: &mut impl Handler) {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, shuttle))]
+mod shuttle_tests;
+
+#[cfg(all(test, not(shuttle)))]
 mod tests {
     use super::*;
-    use crate::{Decision, Outbox, Push, Revision, SCHEMA};
+    use crate::{Decision, Outbox, Prepare, Push, Revision, SCHEMA};
     use whit_sqlite::{Config, Database, Error, Session};
 
     const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -509,8 +522,8 @@ mod tests {
         fn owner(&self) -> &str {
             "user"
         }
-        fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-            Ok(Some(key.clone()))
+        fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+            Ok(Prepare::Ready(key.clone()))
         }
         fn apply(
             &self,

@@ -24,6 +24,8 @@ pub mod events {
     pub const UNSUPPORTED: (&str, &str) = ("whit_sync", "sync.unsupported");
     /// Once per committed move of an unreadable request into quarantine.
     pub const QUARANTINED: (&str, &str) = ("whit_sync", "sync.quarantined");
+    /// Once per committed rejection of an unsent revision during preparation.
+    pub const PREPARE_REJECTED: (&str, &str) = ("whit_sync", "sync.prepare_rejected");
     /// Once when a worker fails, after releasing waiters and before the handler.
     pub const WORKER_FAILED: (&str, &str) = ("whit_sync", "sync.worker_failed");
 }
@@ -245,17 +247,47 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned> Outbox<K, R> {
                 request,
             }));
         }
-        let Some(request) = push.prepare(tx, key)? else {
-            tx.execute(
-                "DELETE FROM sync_outbox WHERE seq=?1 AND frozen IS NULL",
-                params![seq],
-            )?;
-            return Ok(Reservation::Skipped);
+        // The callback may schedule another edit, even for this key. Only
+        // consume or freeze the revision we handed to it.
+        let request = match push.prepare(tx, key)? {
+            Prepare::Ready(request) => request,
+            outcome @ (Prepare::Skip | Prepare::Reject(_)) => {
+                let removed = tx.execute(
+                    "DELETE FROM sync_outbox WHERE seq=?1 AND revision=?2 AND frozen IS NULL",
+                    params![seq, revision],
+                )?;
+                // A callback may have cancelled the schedule or superseded
+                // it. Only a replacement needs another pass through the queue.
+                let rescheduled = if removed == 0 {
+                    let current = tx.optional(
+                        "SELECT seq,revision FROM sync_outbox WHERE queue=?1 AND target=?2",
+                        params![self.name, key],
+                        |r| Ok((r.get(0)?, r.get(1)?)),
+                    )?;
+                    if current == Some((seq, revision)) {
+                        return Err(Error::Invalid("outbox revision was not consumed").into());
+                    }
+                    current.is_some()
+                } else {
+                    false
+                };
+                return Ok(Reservation::Consumed {
+                    rejection: match outcome {
+                        Prepare::Reject(reason) => Some(reason),
+                        _ => None,
+                    },
+                    rescheduled,
+                });
+            }
         };
-        tx.execute(
-            "UPDATE sync_outbox SET frozen=revision, owner=?2, payload=?3, payload_version=?4 WHERE seq=?1",
-            params![seq, push.owner(), encode(&request)?, self.version],
-        )?;
+        if tx.execute(
+            "UPDATE sync_outbox SET frozen=?2, payload=?3, payload_version=?4
+             WHERE seq=?1 AND frozen IS NULL",
+            params![seq, revision, encode(&request)?, self.version],
+        )? == 0
+        {
+            return Ok(Reservation::Skipped);
+        }
         Ok(Reservation::Ready(Attempt {
             seq,
             revision,
@@ -358,6 +390,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
     pub fn next(&mut self) -> Result<Option<Delivery<'_, Self, K, R>>, S::Error> {
         #[cfg(feature = "tracing")]
         let _phase = self.batch.span().entered();
+        self.batch.back_off_unsettled();
         loop {
             for (seq, key, revision) in self.work.by_ref() {
                 if self.batch.blocked.contains(&(seq, revision))
@@ -372,6 +405,24 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
                     Reservation::Ready(a) => a,
                     Reservation::Skipped => {
                         self.batch.forget((seq, revision));
+                        continue;
+                    }
+                    Reservation::Consumed {
+                        rejection,
+                        rescheduled,
+                    } => {
+                        self.batch.forget((seq, revision));
+                        self.rescan |= rescheduled;
+                        if let Some(reason) = rejection {
+                            self.batch.rejected += 1;
+                            #[cfg(feature = "tracing")]
+                            diagnostics::report!(PREPARE_REJECTED, reason);
+                            // Diagnostics must not interrupt a committed scan.
+                            let push = self.push;
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                push.on_prepare_rejected(reason);
+                            }));
+                        }
                         continue;
                     }
                     Reservation::Unsupported(seq, revision) => {
@@ -396,6 +447,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
                 self.batch.blocked.insert((attempt.seq, attempt.revision));
                 // This attempt is what the delivery's alarm was for.
                 self.batch.take_alarm((attempt.seq, attempt.revision));
+                self.batch.unsettled = Some((self.queue.name, (attempt.seq, attempt.revision)));
                 return Ok(Some(Delivery {
                     #[cfg(feature = "tracing")]
                     trace: diagnostics::Attempt::new(),
@@ -454,7 +506,9 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
 
 /// A receipt is tied to the frozen request and its original store. Borrowing
 /// the batch exclusively prevents the next delivery until this one is done.
-/// Cancellation leaves the frozen payload in SQLite for the next run.
+/// Dropping it leaves the frozen payload in SQLite. If the step then fails,
+/// that failure decides when it is sent again. If the run goes on, it is
+/// retried after a backoff, as with [`Decision::Retry`].
 #[must_use = "settle the reply or leave the request frozen for replay"]
 pub struct Delivery<'a, D, K, R> {
     #[cfg(feature = "tracing")]
@@ -559,6 +613,7 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
         trace.settled(&decision);
         let decision = decision?;
         let batch = &mut pending.batch;
+        batch.unsettled = None;
         let id = (self.attempt.seq, self.attempt.revision);
         match decision {
             Decision::Retry => batch.back_off(pending.queue.name, id),
@@ -585,6 +640,10 @@ impl<K: ToSql + FromSql, R: Serialize + DeserializeOwned, S: Store, P: Push<K, R
 enum Reservation<R> {
     Ready(Attempt<R>),
     Skipped,
+    Consumed {
+        rejection: Option<&'static str>,
+        rescheduled: bool,
+    },
     Quarantined,
     Unsupported(i64, i64),
 }
@@ -600,10 +659,14 @@ pub struct Batch {
     #[cfg(feature = "tracing")]
     phase: Option<tracing::Span>,
     blocked: HashSet<(i64, i64)>,
+    /// The delivery handed out last, until its settlement commits. Its
+    /// alarm is gone, so the run must not go on and forget it.
+    unsettled: Option<(&'static str, (i64, i64))>,
     pub sent: u32,
     /// Unknown outcomes kept for a later run ([`Decision::Retry`]).
     pub retried: u32,
-    /// Definite rejections that consumed their revision ([`Decision::Rejected`]).
+    /// Committed rejections during preparation ([`Prepare::Reject`]) or
+    /// settlement ([`Decision::Rejected`]).
     pub rejected: u32,
     pub parked: u32,
     /// Undecodable requests moved to `sync_quarantine`.
@@ -623,6 +686,7 @@ struct Retries(Arc<Mutex<HashMap<(i64, i64), Retry>>>);
 /// Three separate things with separate lifetimes. `failures` lasts until
 /// the delivery succeeds. `not_before` holds attempts back until the
 /// backoff ends. `alarm` asks for one job and is gone once a job takes it.
+#[cfg_attr(test, derive(Clone))]
 struct Retry {
     queue: &'static str,
     failures: Failures,
@@ -684,6 +748,15 @@ impl Batch {
         });
         retry.not_before = retry.failures.record(&clock.backoff, now);
         retry.alarm = retry.not_before.alarm();
+    }
+
+    /// The run goes on past a delivery that was dropped, or whose settlement
+    /// failed. Its outcome is unknown, as after [`Decision::Retry`]. If the
+    /// step fails instead, the job's failure decides when it is sent again.
+    fn back_off_unsettled(&mut self) {
+        if let Some((queue, id)) = self.unsettled.take() {
+            self.back_off(queue, id);
+        }
     }
 
     fn forget(&mut self, id: (i64, i64)) {
@@ -748,6 +821,19 @@ impl Batch {
     }
 }
 
+/// Local decision for a scheduled revision that has never been sent.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Prepare<R> {
+    /// Freeze this request for delivery and replay.
+    Ready(R),
+    /// Consume this revision silently because no work remains.
+    Skip,
+    /// Persist a local failure in the same transaction and consume this
+    /// revision. After commit the batch counts one rejection and scans on.
+    /// Supply a fixed, non-sensitive diagnostic code. Never include user data.
+    Reject(&'static str),
+}
+
 pub enum Decision<E> {
     Done,
     /// The app stored a conflict or otherwise took ownership of the latest intent.
@@ -781,8 +867,13 @@ pub trait Push<K, R> {
     fn quarantined(&self, _tx: &Session<'_>, _key: &K) -> Result<(), Self::Error> {
         Ok(())
     }
-    /// None consumes a target with no remaining work.
-    fn prepare(&self, tx: &Session<'_>, key: &K) -> Result<Option<R>, Self::Error>;
+    /// Called only before freezing. Use [`Prepare::Reject`] for a permanent
+    /// failure specific to this revision. Returning an error rolls back
+    /// the transaction and stops the scan.
+    fn prepare(&self, tx: &Session<'_>, key: &K) -> Result<Prepare<R>, Self::Error>;
+    /// Receive the fixed reason once the rejection commits, outside the
+    /// transaction. This diagnostic hook runs even without tracing.
+    fn on_prepare_rejected(&self, _reason: &'static str) {}
     /// For Superseded, preserve newer edits while advancing remote metadata.
     fn apply(
         &self,
@@ -827,18 +918,23 @@ impl Runner {
         }
     }
 
+    /// An independent copy for model checks, reading `clock`.
+    #[cfg(test)]
+    pub(crate) fn fork(&self, clock: Arc<dyn Clock>) -> Self {
+        let retries = self.retries.0.lock().unwrap().clone();
+        Self {
+            state: AtomicU8::new(self.state.load(Ordering::Acquire)),
+            backoff: self.backoff,
+            retries: Retries(Arc::new(Mutex::new(retries))),
+            clock,
+        }
+    }
+
     /// Make every failing delivery due now, for example when the app
     /// returns to the foreground or regains connectivity. The failure
     /// counts start again.
     pub fn retry_now(&self) {
         self.retries.0.lock().unwrap().clear();
-    }
-
-    /// A committed edit during pull needs another push, even without a UI wake.
-    pub fn notify(&self) {
-        let _ =
-            self.state
-                .compare_exchange(RUNNING, REQUESTED, Ordering::AcqRel, Ordering::Acquire);
     }
 
     /// A concurrent start only requests another pass. The runner's clock
@@ -934,6 +1030,7 @@ impl Run<'_> {
     /// A recoverable pull error can be returned after draining the remaining steps.
     pub fn next_step(&mut self) -> Option<Step<'_>> {
         if matches!(self.phase, Phase::Pull) {
+            self.batch.back_off_unsettled();
             self.phase = Phase::Drain;
             #[cfg(feature = "tracing")]
             {
@@ -949,6 +1046,7 @@ impl Run<'_> {
     /// Push-only clients can drive the same wake protocol without a pull.
     pub fn next_push(&mut self) -> Option<&mut Batch> {
         let owner = self.owner?;
+        self.batch.back_off_unsettled();
         #[cfg(feature = "tracing")]
         let initial = matches!(self.phase, Phase::Start);
         if matches!(self.phase, Phase::Start) {

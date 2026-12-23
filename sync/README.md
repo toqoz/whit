@@ -16,7 +16,7 @@ Choose a stable SQLite key encoding.
 
 ```rust
 use whit_sqlite::{Config, Database, Error, Session};
-use whit_sync::{Decision, Outbox, Push, Revision, Runner, SCHEMA};
+use whit_sync::{Decision, Outbox, Prepare, Push, Revision, Runner, SCHEMA};
 
 const SUBMIT: Outbox<String, String> = Outbox::new("submit");
 
@@ -28,7 +28,7 @@ impl Push<String, String> for Client {
 
     fn owner(&self) -> &str { "account" }
 
-    fn prepare(&self, _: &Session<'_>, _: &String) -> Result<Option<String>, Error> {
+    fn prepare(&self, _: &Session<'_>, _: &String) -> Result<Prepare<String>, Error> {
         // Immutable commands already contain a request.
         unreachable!()
     }
@@ -86,8 +86,16 @@ idempotent operation or a stable server-side deduplication key.
   Funnel every write to a synced table through these paths, since no
   trigger schedules a missed write.
 - Use `schedule` for mutable state. Repeated edits coalesce until
-  `Push::prepare` freezes a request. A later edit survives acknowledgement
-  of that request. Check `Revision::Superseded` before applying remote data.
+  `Push::prepare` returns `Prepare::Ready(request)`. Whit freezes the
+  request for replay. A later edit survives acknowledgement of that
+  request. Check `Revision::Superseded` before applying remote data.
+- Return `Prepare::Skip` when no work remains. For an invalid unsent edit,
+  record its failure in the transaction and return `Prepare::Reject("edit.invalid")`
+  with a fixed, non-sensitive code.
+  Both consume only the revision being prepared and continue the scan
+  without a transport call. Only a committed rejection increments
+  `batch.rejected`. Return `Err` to roll back and stop the scan, for
+  example if a database write fails. Frozen requests bypass preparation.
 - Use `enqueue` for independent commands with unique IDs. Never store
   credentials in the request. Payloads and checkpoints persist in SQLite.
 - `Retry` preserves the frozen request. `Rejected` consumes the attempted
@@ -96,6 +104,11 @@ idempotent operation or a stable server-side deduplication key.
   The runner gives that delivery no backoff of its own: the `Failure` the
   host maps the error to decides when the job, and with it the delivery,
   runs again.
+- A delivery dropped without `settle`, or whose `settle` fails, stays
+  frozen. If the step returns a `Failure`, that decides when it is sent
+  again. If the run goes on instead, the outcome is unknown and the runner
+  retries it after a backoff, as with `Retry`. It is not counted in
+  `batch.retried`.
 - `Delivery::checkpoint` saves progress and related local changes atomically.
   Checkpoint versions are independent of payload and schema versions.
 - `with_format` configures a decoder for known JSON versions. A newer
@@ -106,7 +119,7 @@ idempotent operation or a stable server-side deduplication key.
 ## Driving a session
 
 Call `start` on startup and when work is available. Concurrent starts
-request another pass. `notify` only signals an active run. Idle work,
+request another pass. Idle work,
 retries and further runs after budget exhaustion or interruption are
 scheduled by the host, usually through `Driver` (below).
 
@@ -120,6 +133,8 @@ scan was denied or the budget prevented servicing a pending wake. Schedule
 a fresh run in that case. A deferred rescan can turn out to be empty.
 Simply using the final scan does not by itself set the flag. A zero limit
 prevents all scans, so avoid automatically retrying with a zero budget.
+Without a limit, edits that keep arriving during sends extend the push
+step, and a pull waits until they stop.
 
 Use `next_step` for push, one pull and any requested follow-up pushes.
 Fetch from `Pull::position` outside the transaction. Pass the starting and
@@ -173,7 +188,7 @@ use std::sync::Arc;
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
     Batch, Decision, Engine, Failure, Handler, JobKind, Outbox, OutboxScheduled,
-    PullOutcome, Push, Report, Revision, SCHEMA,
+    Prepare, PullOutcome, Push, Report, Revision, SCHEMA,
 };
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -182,7 +197,7 @@ const NOTES: Outbox<String, String> = Outbox::new("notes");
 #     type Reply = bool;
 #     type Error = Error;
 #     fn owner(&self) -> &str { "account" }
-#     fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> { Ok(Some(key.clone())) }
+#     fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> { Ok(Prepare::Ready(key.clone())) }
 #     fn apply(&self, _: &Session<'_>, _: &String, _: &String, ok: bool, _: Revision) -> Result<Decision<Error>, Error> {
 #         Ok(if ok { Decision::Done } else { Decision::Retry })
 #     }
@@ -281,7 +296,7 @@ cross-process notification when another process writes the database.
 `stop`, including by drop, waits for the running step to return and runs
 no further step, so a refresh that was pushing does not go on to pull. Whit does not interrupt the transport, so cancel it from the
 application when stopping must be quick. A delivery that was not settled
-stays frozen and is replayed later. Stop the worker before closing its
+stays frozen and is replayed by the next worker. Stop the worker before closing its
 database. Dropping the worker from inside a step, for example by
 releasing the last reference to an account on the sync thread, stops it
 after that step without waiting for itself.
@@ -315,11 +330,17 @@ waits behind a failure and never resends one early.
 | Failure | Retry | New work |
 | --- | --- | --- |
 | `Decision::Retry` for one delivery | That delivery, after its own backoff in the `Runner`, counted from the reply. | Pushes at once and skips it. |
+| A delivery left unsettled while the run goes on | As `Decision::Retry`. | As `Decision::Retry`. |
 | `Decision::Stop` | As the `Failure` the host maps its error to. The delivery gets no backoff of its own. | As that `Failure`. |
-| `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only. | Pushes at once. |
+| `Failure::Transient` for a push or sync | That job kind, after its backoff. A failed pull is retried by a sync only, and not before the backoff of a failed push ends, since a sync pushes first. | Pushes at once. |
 | `Failure::Outage` | Everything, after the backoff or `Resumed`. A request sent before the last `Resumed` retries once at once instead. | Waits too. |
 | `Failure::Unauthorized` | After `Authorized`. A job that started with older credentials does not stop the driver. | Waits too. |
-| `Failure::Interrupted` | At once, without a penalty. | Pushes at once. |
+| `Failure::Interrupted` | At once, without a penalty. An outage backoff still in force holds it back, and keeps its failure count. | Pushes at once, unless an outage holds it back. |
+
+A job cut short by `Outage`, `Unauthorized` or `Interrupted` says nothing
+about whether its push or pull would succeed. It neither adds to nor clears
+the earlier failure counts and retry deadlines of its push and sync. Only
+a finished phase, or `Resumed`, clears them.
 
 A report keeps the push and pull outcomes apart. The push outcome
 (`PushReport`) decides whether to continue, whatever the pull did, and
@@ -349,8 +370,10 @@ it, and drops any earlier pull retry with its failure count: the pull
 waits for the next `Refresh`. New work still pushes.
 
 A budget-limited run that made progress continues at once. Spending the
-budget without progress backs off. `Rejected`, `Park` and quarantine are
-final. `Backoff::new` rejects a zero initial delay and limits above a day.
+budget without progress backs off, but does not hold back a pull retry:
+a sync still reaches its pull after such a push. `Rejected`, `Park` and
+quarantine are final. `Backoff::new` rejects a zero initial delay and
+limits above a day.
 
 ```rust
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -438,12 +461,16 @@ tracing = ["whit-sync/tracing", "dep:tracing"]
 | `sync.pull.commit` | Cursor validation, application import and cursor update in one transaction. |
 | `sync.unsupported` | Once per batch that finds a newer format. The row stays queued, so another batch can report it again. |
 | `sync.quarantined` | Once per unreadable request after the move to quarantine commits. |
+| `sync.prepare_rejected` | Once per unsent revision rejected by the app, after commit. Includes the static `reason` code. |
 | `sync.worker_failed` | Once per abnormal worker termination, after releasing waiters and before calling `Handler::worker_failed`. |
 
-For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED` and
+For a name-only subscriber, select `UNSUPPORTED`, `QUARANTINED`, `PREPARE_REJECTED` and
 `WORKER_FAILED` from `whit_sync::events`. Each constant is an exact
 `(target, name)` pair available with the `tracing` feature. For counts,
-read `batch.unsupported` and `batch.quarantined` in `Handler::finished`.
+read `batch.unsupported`, `batch.quarantined` and `batch.rejected` in
+`Handler::finished`. The rejected total also includes `Decision::Rejected` from settlement.
+A name-only subscriber never sees event fields. Use `Push::on_prepare_rejected`
+to receive the fixed code after commit, including builds without tracing.
 Ordinary job errors and deliberate shutdown never emit `WORKER_FAILED`.
 
 A run ends with `drained`, `scan_limit`, `interrupted` or `failed`.

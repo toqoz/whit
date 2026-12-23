@@ -5,10 +5,10 @@ use tracing::{Span, field::Empty};
 
 // A subscriber failure must not interrupt a scan or skip worker_failed.
 macro_rules! report {
-    ($event:ident) => {
+    ($event:ident $(, $field:ident)*) => {
         let _ = std::panic::catch_unwind(|| {
             const EVENT: (&str, &str) = $crate::events::$event;
-            tracing::warn!(name: EVENT.1, target: EVENT.0, "{}", EVENT.1);
+            tracing::warn!(name: EVENT.1, target: EVENT.0, $($field = $field,)* "{}", EVENT.1);
         });
     };
 }

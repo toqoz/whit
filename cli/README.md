@@ -2,6 +2,7 @@
 
 Build a Rust library and its Swift or Kotlin bindings together. Use the
 standalone `whit` binary with UniFFI 0.33, with or without Whit Query.
+The same binary runs [Whit Stories](../stories/README.md).
 
 ## First build
 

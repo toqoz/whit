@@ -12,6 +12,7 @@ use camino::Utf8PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use output::Output;
 use serde::Deserialize;
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "whit", version, about = "Build Rust libraries for native apps")]
@@ -28,6 +29,8 @@ enum Command {
     Doctor(doctor::Options),
     /// Resolve Whit backtraces from stdin against matching local symbols.
     Symbolize(symbolize::Options),
+    /// Show iOS and Android components side by side in a local browser page.
+    Stories(whit_stories::Options),
     /// Generate Whit Query models independently of the native build.
     #[command(subcommand)]
     Query(Query),
@@ -173,11 +176,12 @@ fn build(mut args: Build) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     match Cli::parse().command {
-        Command::Build(args) => build(args),
-        Command::Doctor(args) => doctor::check(args),
-        Command::Symbolize(args) => symbolize::run(args),
+        Command::Build(args) => build(args)?,
+        Command::Doctor(args) => doctor::check(args)?,
+        Command::Symbolize(args) => symbolize::run(args)?,
+        Command::Stories(options) => return whit_stories::run(&options),
         Command::Query(Query::Generate {
             library,
             out_dir,
@@ -189,7 +193,8 @@ fn main() -> Result<()> {
             let roots = cargo::workspace_roots();
             let config = |name: &str| roots.get(name).map(|root| root.join("uniffi.toml"));
             whit_query_bindgen::generate(&library, output.dir(), component.as_deref(), &config)?;
-            output.publish()
+            output.publish()?;
         }
     }
+    Ok(ExitCode::SUCCESS)
 }

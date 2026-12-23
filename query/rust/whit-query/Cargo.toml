@@ -18,6 +18,9 @@ whit-uniffi = { path = "../../../uniffi" }
 tracing = { workspace = true, optional = true }
 serde_json = { version = "1", optional = true }
 
+[dev-dependencies]
+whit-machine = { path = "../../../machine" }
+
 [[bench]]
 name = "window"
 harness = false

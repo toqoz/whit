@@ -37,6 +37,7 @@ on:
       - 'examples/catalog/kotlin/ManualDirectory.kt'
       - 'tools/test_build.py'
       - '.github/workflows/mobile.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -174,8 +175,13 @@ jobs:
           test -n "$apk"
           unzip -Z1 "$apk" | grep -Fx 'lib/x86_64/libwhit_catalog.so'
   ios:
+    # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
+    # runner, so pushes and pull requests no longer start this job. Run
+    # `bash check-mac.sh catalog` on a Mac before pushing, or start this
+    # workflow by hand.
+    if: github.event_name == 'workflow_dispatch'
     # Apple silicon builds the Rust targets faster; x86_64-apple-ios is still
-    # cross-compiled for the universal simulator library below.
+    # cross-compiled for the universal simulator library.
     runs-on: macos-15
     timeout-minutes: 35
     env:
@@ -191,54 +197,8 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           # Only main saves the cache, so pull requests cannot overwrite it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the catalog from a clean checkout
-        env:
-          CARGO_PROFILE_DEV_SPLIT_DEBUGINFO: "off"
-        working-directory: examples/catalog/mobile
-        run: |
-          (cd ios && xcodegen generate)
-          grep -q 'WhitModels.swift in Sources' ios/Catalog.xcodeproj/project.pbxproj
-          xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/debug" ARCHS=arm64 ENABLE_DEBUG_DYLIB=NO \
-            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
-      - name: Symbolize both architectures in a universal dSYM
-        run: |
-          cargo build --locked -p whit-build
-          python3 tools/test_symbolize_macos.py
-      - name: Recover a Rust panic from the Catalog simulator log
-        timeout-minutes: 6
-        run: python3 examples/catalog/mobile/ios/check-logbox.py "$RUNNER_TEMP/debug/Build/Products/Debug-iphonesimulator"
-      - name: Package release device and universal simulator libraries
-        run: |
-          cargo run --locked -p whit-build -- build ios --locked --release --xcframework \
-            --manifest-path examples/catalog/Cargo.toml --out-dir "$RUNNER_TEMP/component" \
-            --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-          framework="$RUNNER_TEMP/component/whit_catalog.xcframework"
-          test -f "$framework/Info.plist"
-          test -f "$framework/ios-arm64/Headers/module.modulemap"
-          xcrun lipo "$framework"/ios-*-simulator/libwhit_catalog.a -verify_arch arm64 x86_64
-      - name: Build the Release panic fixture and check its linked dSYM
-        working-directory: examples/catalog/mobile
-        run: |
-          xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Release \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            -derivedDataPath "$RUNNER_TEMP/release" ARCHS=arm64 WHIT_CATALOG_CI_PANIC=1 \
-            DEBUG_INFORMATION_FORMAT=dwarf-with-dsym build
-          products="$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator"
-          app="$products/Catalog.app/Catalog"
-          symbols="$products/Catalog.app.dSYM"
-          uuid=$(xcrun dwarfdump --uuid "$app" | awk '/^UUID:/ { print $2 }')
-          test -n "$uuid"
-          xcrun dwarfdump --uuid "$symbols" | grep -F "$uuid"
-          xcrun dwarfdump --debug-line "$symbols" | grep -F '.rs"' | sed -n '1,5p'
-      - name: Recover the Release panic and measure OSLog after Swift try! exits
-        timeout-minutes: 9
-        run: |
-          python3 examples/catalog/mobile/ios/check-logbox.py \
-            "$RUNNER_TEMP/release/Build/Products/Release-iphonesimulator" --release --fatal-trials 10
+      - run: bash check-mac.sh catalog

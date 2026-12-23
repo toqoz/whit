@@ -270,10 +270,11 @@ latest snapshot, including when they joined an already running write.
 Write I/O failures preserve the last good checkpoint and automatically retry
 with the latest snapshot after 1, 2 and 4 seconds. A flush's immediate
 retry does not consume this automatic retry budget. After those attempts,
-a new change or explicit flush can try again. Encoding errors wait for a
-change or a manual retry; saving-disabled sessions never retry. While retrying,
-inspect `status` and `lastError`. The timer is canceled when the session closes.
-Abrupt termination, suspension, slow I/O or a save failure can lose uncommitted
+a new change, including one made during the last attempt, or an explicit
+flush can try again. Encoding errors wait for a change or a manual retry;
+saving-disabled sessions never retry. While retrying, inspect `status` and
+`lastError`. The timer is canceled when the session closes. Abrupt
+termination, suspension, slow I/O or a save failure can lose uncommitted
 edits; even the five-second deadline is not a durability guarantee.
 
 ### Closing a session

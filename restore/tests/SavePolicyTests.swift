@@ -61,6 +61,23 @@ struct SavePolicyTests {
         #expect(exhausted.state.transition(.flush, at: now).state.write?.retries == 0)
     }
 
+    @Test func anEditDuringTheLastRetryFormsTheNextBatch() {
+        let single = SavePolicy(debounce: .seconds(3), maximumDelay: .seconds(5),
+                                retryDelays: [.seconds(1)])
+        let writing = single.transition(.navigationChanged, at: start).state
+        let backoff = writing.transition(.completed(.ioFailure), at: start).state
+        let now = start + .seconds(1)
+        let last = backoff.transition(.timer, at: now).state
+        let edited = last.transition(.fieldChanged, at: now).state
+        let exhausted = edited.transition(.completed(.ioFailure), at: now + .seconds(1))
+        #expect(exhausted.report == .unchanged)
+        let due = now + .seconds(3)
+        #expect(exhausted.state.deadline == due)
+        let next = exhausted.state.transition(.timer, at: due).state
+        #expect(next.write?.revision == 2)
+        #expect(next.write?.retries == 0)
+    }
+
     @Test func editsDuringBackoffReplaceTheSnapshotWithoutMovingTheDeadline() {
         let writing = policy.transition(.navigationChanged, at: start).state
         let failed = writing.transition(.completed(.ioFailure), at: start).state

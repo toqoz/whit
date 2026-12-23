@@ -34,15 +34,22 @@ installing the hook. Both checks recover the panic line from the markers
 and reject the test payload in the system log. Leave the variable unset
 for ordinary builds.
 
-The iOS simulator job also launches the Release fixture ten times with
-`WHIT_CATALOG_CI_FATAL=1` in the app environment. The same panic escapes
-to UniFFI and the generated Swift `try!` ends the process. The job checks
-the terminal diagnostic separately, then reads only the public Whit OSLog
-entries for each process. It reports how often the location, component
-frames and the panic line decoded from those frames survived. Missing
-reports count as observations, including zero deliveries. A final caught
-panic must still pass the full symbolication check. These counts describe
-the simulator run, not a delivery guarantee on devices.
+The iOS job sets the Swift compilation condition `WHIT_CATALOG_CI_PANIC`
+for the Release simulator fixture and launches it 20 times with
+`WHIT_CATALOG_CI_FATAL=1`. The panic escapes to UniFFI and the generated
+Swift `try!` ends the process. The job verifies that termination separately.
+
+For each PID, the job compares location and component frame counts at
+two points. The Swift sink increments a counter after `writePanicLine`
+returns. A temporary shared memory mapping holds only the PID and counters.
+After exit the job reads the public OSLog entries and tries to recover the
+panic site from the markers with the matching dSYM. A process can die
+between a log call and its counter update. The counts describe this run
+and do not guarantee persistence or complete stacks. At least 12 of 20
+exits must reach the sink with a location and component frames and leave
+both the location and a decodable panic site in OSLog. This threshold
+allows for scheduling delays. Missing instrumentation, a logged payload or
+failure to recover the final caught control fails the check.
 
 ## Build
 

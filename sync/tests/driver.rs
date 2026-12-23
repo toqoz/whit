@@ -2,8 +2,8 @@
 use std::time::{Duration, Instant};
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Backoff, Decision, Driver, Event, Failure, Job, Next, Outbox, Pull, Push, PushReport, Report,
-    Revision, Runner, SCHEMA, Step, StepFailure,
+    Backoff, Decision, Driver, Event, Failure, Job, Next, Outbox, Prepare, Pull, Push, PushReport,
+    Report, Revision, Runner, SCHEMA, Step, StepFailure,
 };
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -222,6 +222,34 @@ fn outcomes_choose_between_continuing_and_backing_off() {
 }
 
 #[test]
+fn an_interrupted_refresh_keeps_the_outage_backoff() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Scheduled, t);
+    let job = push(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t);
+    let job = push(&mut driver, t + SECOND);
+    driver.on_event(Event::Completed(job, failed(Failure::Outage)), t + SECOND);
+
+    // The host stops the explicit attempt before any reply.
+    driver.on_event(Event::Refresh, t + SECOND);
+    let job = sync(&mut driver, t + SECOND);
+    driver.on_event(
+        Event::Completed(job, failed(Failure::Interrupted)),
+        t + SECOND,
+    );
+    assert_eq!(driver.poll(t + SECOND), Next::WaitUntil(t + 3 * SECOND));
+
+    // The refresh is still owed, and the failure count goes on from two.
+    let job = sync(&mut driver, t + 3 * SECOND);
+    driver.on_event(
+        Event::Completed(job, failed(Failure::Outage)),
+        t + 3 * SECOND,
+    );
+    assert_eq!(driver.poll(t + 3 * SECOND), Next::WaitUntil(t + 7 * SECOND));
+}
+
+#[test]
 fn an_outage_holds_back_new_work_until_resumed() {
     let t = Instant::now();
     let mut driver = Driver::default();
@@ -303,6 +331,48 @@ fn resuming_during_a_pull_retry_resets_its_backoff() {
     driver.on_event(Event::Completed(job, done()), now);
     // The failures before reconnecting no longer count.
     assert_eq!(driver.poll(now), Next::WaitUntil(now + SECOND));
+}
+
+#[test]
+fn resuming_during_an_early_refresh_does_not_revive_the_previous_pull_retry() {
+    let t = Instant::now();
+    let transient = pull_failed(Failure::Transient);
+    let early_refresh = || {
+        let mut driver = Driver::default();
+        driver.on_event(Event::Refresh, t);
+        let job = sync(&mut driver, t);
+        driver.on_event(Event::Completed(job, transient), t);
+        assert_eq!(driver.poll(t), Next::WaitUntil(t + SECOND));
+        driver.on_event(Event::Refresh, t);
+        let job = sync(&mut driver, t);
+        (driver, job)
+    };
+
+    // Resume still requests a push. Only a new failure needs another pull.
+    for (report, expected) in [
+        (done(), Next::Idle),
+        (done().pulled(), Next::Idle),
+        (transient, Next::WaitUntil(t + SECOND)),
+    ] {
+        let (mut driver, job) = early_refresh();
+        driver.on_event(Event::Resumed, t);
+        driver.on_event(Event::Completed(job, report), t);
+        let job = push(&mut driver, t);
+        driver.on_event(Event::Completed(job, done()), t);
+        assert_eq!(driver.poll(t), expected);
+    }
+
+    // A real refresh requested during the job still gets a sync.
+    let (mut driver, job) = early_refresh();
+    driver.on_event(Event::Resumed, t);
+    driver.on_event(Event::Refresh, t);
+    driver.on_event(Event::Completed(job, done()), t);
+    sync(&mut driver, t);
+
+    // Without a resume the early refresh keeps the previous failure count.
+    let (mut driver, job) = early_refresh();
+    driver.on_event(Event::Completed(job, transient), t);
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + 2 * SECOND));
 }
 
 #[test]
@@ -396,8 +466,8 @@ impl Push<String, String> for Sink {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,
@@ -641,7 +711,7 @@ fn a_push_after_pull_in_the_same_run_keeps_an_attempted_delivery_due() {
                 host.db
                     .write(|tx| NOTES.schedule(tx, "b".into(), "user"))
                     .unwrap();
-                host.runner.notify();
+                drop(host.runner.start());
             }
         }
     }
@@ -730,8 +800,8 @@ impl Push<String, String> for Stopper {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,
@@ -1193,4 +1263,54 @@ fn simulated_failures_and_races_still_deliver_everything() {
     }
     // The simulation exercises the driver rather than passing vacuously.
     assert!(runs > 5_000, "{runs} runs");
+}
+
+#[test]
+fn a_pull_retry_waits_for_the_push_backoff() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Scheduled, t);
+    let job = push(&mut driver, t);
+    driver.on_event(Event::Refresh, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Transient)), t);
+    // The refresh runs at once. Its push fails again before the pull.
+    let job = sync(&mut driver, t);
+    driver.on_event(Event::Completed(job, failed(Failure::Transient)), t);
+    // The pull's first retry would be due after 1 s, but the sync starts
+    // with a push that has failed twice.
+    assert_eq!(driver.poll(t), Next::WaitUntil(t + 2 * SECOND));
+    assert_eq!(driver.poll(t + SECOND), Next::WaitUntil(t + 2 * SECOND));
+    let job = sync(&mut driver, t + 2 * SECOND);
+    driver.on_event(Event::Completed(job, done().pulled()), t + 2 * SECOND);
+    assert_eq!(driver.poll(t + 2 * SECOND), Next::Idle);
+}
+
+#[test]
+fn stalled_pushes_do_not_postpone_a_pull_retry() {
+    let t = Instant::now();
+    let mut driver = Driver::default();
+    driver.on_event(Event::Refresh, t);
+    let job = sync(&mut driver, t);
+    let failure = StepFailure::Pull(Failure::Transient);
+    driver.on_event(Event::Completed(job, Report::default().failed(failure)), t);
+    // Writes keep arriving and each push spends its budget without
+    // progress, so the push backoff keeps moving past the pull's.
+    let stalled = Report {
+        push: PushReport {
+            progressed: false,
+            exhausted: true,
+        },
+        ..Report::default()
+    };
+    for now in [t, t + SECOND / 2] {
+        driver.on_event(Event::Scheduled, now);
+        let job = push(&mut driver, now);
+        driver.on_event(Event::Completed(job, stalled), now);
+        assert_eq!(driver.poll(now), Next::WaitUntil(t + SECOND));
+    }
+    // A sync still reaches its pull after a stalled push.
+    let job = sync(&mut driver, t + SECOND);
+    driver.on_event(Event::Completed(job, stalled.pulled()), t + SECOND);
+    // The stalled push keeps its own backoff, now after three in a row.
+    assert_eq!(driver.poll(t + SECOND), Next::WaitUntil(t + 5 * SECOND));
 }

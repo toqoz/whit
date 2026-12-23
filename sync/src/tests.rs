@@ -6,9 +6,13 @@ use whit_sqlite::{Config, Database};
 const MESSAGES: Outbox<String, String> = Outbox::new("messages");
 const STATUS: Outbox<String, String> = Outbox::new("status");
 
+type PrepareFn = fn(&Session<'_>, &str) -> SqlResult<Prepare<String>>;
+
 #[derive(Default)]
 struct Sink {
+    prepare: Option<PrepareFn>,
     sent: RefCell<Vec<String>>,
+    rejections: RefCell<Vec<&'static str>>,
     fail_apply: Cell<bool>,
     retry: Cell<bool>,
     reschedule: Cell<bool>,
@@ -21,8 +25,14 @@ impl Push<String, String> for Sink {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> SqlResult<Option<String>> {
-        Ok(Some(format!("snapshot of {key}")))
+    fn prepare(&self, tx: &Session<'_>, key: &String) -> SqlResult<Prepare<String>> {
+        if let Some(prepare) = self.prepare {
+            return prepare(tx, key);
+        }
+        Ok(Prepare::Ready(format!("snapshot of {key}")))
+    }
+    fn on_prepare_rejected(&self, reason: &'static str) {
+        self.rejections.borrow_mut().push(reason);
     }
     fn apply(
         &self,
@@ -239,6 +249,113 @@ fn ambiguous_result_blocks_the_frozen_revision_even_if_a_newer_one_is_queued() {
 }
 
 #[test]
+fn local_rejection_commits_with_its_receipt_and_does_not_stop_the_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    db.write(|tx| {
+        for key in ["invalid", "gone", "valid"] {
+            STATUS.schedule(tx, key.into(), "user")?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let sink = Sink {
+        prepare: Some(|tx, key| match key {
+            "invalid" => {
+                tx.execute("INSERT INTO receipts VALUES('local failure')", [])?;
+                Ok(Prepare::Reject("edit.invalid"))
+            }
+            "gone" => Ok(Prepare::Skip),
+            _ => Ok(Prepare::Ready(key.into())),
+        }),
+        ..Sink::default()
+    };
+    let batch = runner()
+        .run(|batch| STATUS.drain(&db, &sink, batch))
+        .unwrap();
+    assert_eq!(
+        (batch.rejected, batch.sent, batch.retried, batch.quarantined),
+        (1, 1, 0, 0)
+    );
+    assert_eq!(*sink.sent.borrow(), ["valid"]);
+    assert_eq!(*sink.rejections.borrow(), ["edit.invalid"]);
+    drop(db);
+    let db = open(&dir);
+    assert!(db.read(|tx| STATUS.keys(tx)).unwrap().is_empty());
+    let receipts: Vec<String> = db
+        .read(|tx| tx.query("SELECT id FROM receipts ORDER BY rowid", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(receipts, ["local failure", "valid"]);
+}
+
+#[test]
+fn preparation_error_rolls_back_and_stops_before_the_next_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    db.write(|tx| {
+        STATUS.schedule(tx, "a".into(), "user")?;
+        STATUS.schedule(tx, "b".into(), "user")
+    })
+    .unwrap();
+    let sink = Sink {
+        prepare: Some(|tx, key| {
+            assert_eq!(key, "a");
+            tx.execute("INSERT INTO receipts VALUES('rolled back')", [])?;
+            Err(Error::Invalid("store failure"))
+        }),
+        ..Sink::default()
+    };
+    let mut batch = Batch::default();
+    assert!(STATUS.drain(&db, &sink, &mut batch).is_err());
+    assert_eq!((batch.rejected, batch.sent), (0, 0));
+    assert_eq!(db.read(|tx| STATUS.keys(tx)).unwrap(), ["a", "b"]);
+    assert_eq!(
+        db.read(|tx| tx.one("SELECT count(*) FROM receipts", [], |r| r.get::<_, i64>(0)))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn preparation_consumes_only_its_own_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    let sink = Sink {
+        prepare: Some(|tx, key| {
+            let revision: i64 = tx.one(
+                "SELECT revision FROM sync_outbox WHERE target=?1",
+                [key],
+                |r| r.get(0),
+            )?;
+            if revision > 1 {
+                return Ok(Prepare::Ready(format!("new {key}")));
+            }
+            STATUS.schedule(tx, key.into(), "user")?;
+            Ok(match key {
+                "reject" => Prepare::Reject("edit.stale"),
+                "skip" => Prepare::Skip,
+                _ => Prepare::Ready("old ready".into()),
+            })
+        }),
+        ..Sink::default()
+    };
+    // No other delivery or wake should be needed to see the new edit.
+    let mut batch = Batch::default();
+    for key in ["reject", "skip", "ready"] {
+        db.write(|tx| STATUS.schedule(tx, key.into(), "user"))
+            .unwrap();
+        STATUS.drain(&db, &sink, &mut batch).unwrap();
+        assert!(db.read(|tx| STATUS.keys(tx)).unwrap().is_empty());
+    }
+    assert_eq!((batch.rejected, batch.sent), (1, 4));
+    assert_eq!(*sink.rejections.borrow(), ["edit.stale"]);
+    assert_eq!(
+        *sink.sent.borrow(),
+        ["new reject", "new skip", "old ready", "new ready"]
+    );
+}
+
+#[test]
 fn rejection_consumes_only_the_attempted_revision() {
     let dir = tempfile::tempdir().unwrap();
     let db = open(&dir);
@@ -343,6 +460,57 @@ fn an_abandoned_delivery_does_not_spin_or_block_other_keys() {
     );
 }
 
+/// Nobody asks for the next delivery after the unsettled one, so only the
+/// run itself can notice it, also before a pull that may end the job.
+#[test]
+fn a_step_that_returns_past_an_unsettled_delivery_keeps_its_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    let sink = Sink::default();
+    db.write(|tx| STATUS.schedule(tx, "a".into(), "user"))
+        .unwrap();
+    let leave_one = |batch: &mut Batch| {
+        let mut work = STATUS.deliveries(&db, &sink, batch);
+        drop(work.next().unwrap().unwrap());
+    };
+
+    let push = runner();
+    let mut run = push.start();
+    leave_one(run.next_push().unwrap());
+    assert!(run.next_push().is_none());
+    assert!(run.batch.next_retry().is_some());
+
+    let sync = runner();
+    let mut run = sync.start();
+    let Some(Step::Push(batch)) = run.next_step() else {
+        panic!("a sync pushes first");
+    };
+    leave_one(batch);
+    let Some(Step::Pull(batch)) = run.next_step() else {
+        panic!("then it pulls");
+    };
+    assert!(batch.next_retry().is_some());
+}
+
+#[test]
+fn a_failed_settlement_keeps_its_retry_when_the_step_goes_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = open(&dir);
+    let sink = Sink::default();
+    db.write(|tx| STATUS.schedule(tx, "a".into(), "user"))
+        .unwrap();
+    let runner = runner();
+    let mut run = runner.start();
+    {
+        let mut work = STATUS.deliveries(&db, &sink, run.next_push().unwrap());
+        sink.fail_apply.set(true);
+        assert!(work.next().unwrap().unwrap().settle(()).is_err());
+        assert!(work.next().unwrap().is_none());
+    }
+    assert!(run.next_push().is_none());
+    assert!(run.batch.next_retry().is_some());
+}
+
 #[test]
 fn async_reply_settles_the_frozen_request_before_a_new_revision() {
     use std::{
@@ -438,67 +606,6 @@ fn a_failed_first_key_does_not_starve_later_chunks() {
     let batch = runner.run(|batch| STATUS.drain(&db, &sink, batch)).unwrap();
     assert_eq!((batch.retried, batch.sent), (1, 169));
     assert_eq!(db.read(|tx| STATUS.keys(tx)).unwrap(), ["0"]);
-}
-
-#[cfg(feature = "tracing")]
-#[test]
-fn report_unsupported_once_per_batch_and_quarantine_only_committed_rows() {
-    let dir = tempfile::tempdir().unwrap();
-    // Force the first move to fail at COMMIT, after reserve has succeeded.
-    let db = Database::open(
-        dir.path().join("test.db"),
-        Config::default(),
-        &[
-            SCHEMA,
-            "CREATE TABLE blocker(id INTEGER REFERENCES sync_outbox(seq)
-                DEFERRABLE INITIALLY DEFERRED)",
-        ],
-    )
-    .unwrap();
-    let sink = Sink::default();
-    db.write(|tx| {
-        for key in ["a", "b", "c", "d"] {
-            MESSAGES.enqueue(tx, key.into(), "user", &key.to_owned())?;
-        }
-        tx.execute(
-            "UPDATE sync_outbox SET payload=x'ff' WHERE target IN ('a','b')",
-            [],
-        )?;
-        tx.execute(
-            "UPDATE sync_outbox SET payload_version=2 WHERE target IN ('c','d')",
-            [],
-        )?;
-        tx.execute(
-            "INSERT INTO blocker SELECT seq FROM sync_outbox WHERE target='a'",
-            [],
-        )?;
-        Ok(())
-    })
-    .unwrap();
-    let (tx, rx) = std::sync::mpsc::channel();
-    let subscriber =
-        whit_tracing::event_names(&[events::QUARANTINED, events::UNSUPPORTED], move |name| {
-            tx.send(name).unwrap();
-        });
-    tracing::subscriber::with_default(subscriber, || {
-        let mut batch = Batch::default();
-        assert!(MESSAGES.drain(&db, &sink, &mut batch).is_err());
-        assert_eq!(batch.quarantined, 0);
-        assert!(rx.try_recv().is_err());
-        db.write(|tx| tx.execute("DELETE FROM blocker", []).map(|_| ()))
-            .unwrap();
-        MESSAGES.drain(&db, &sink, &mut batch).unwrap();
-        MESSAGES.drain(&db, &sink, &mut batch).unwrap();
-        assert_eq!((batch.quarantined, batch.unsupported), (2, 2));
-        assert_eq!(
-            rx.try_iter().collect::<Vec<_>>(),
-            ["sync.quarantined", "sync.quarantined", "sync.unsupported"]
-        );
-        let mut next = Batch::default();
-        MESSAGES.drain(&db, &sink, &mut next).unwrap();
-        assert_eq!((next.quarantined, next.unsupported), (0, 2));
-        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.unsupported"]);
-    });
 }
 
 #[test]
@@ -603,7 +710,7 @@ fn a_wake_during_pull_can_use_only_the_remaining_scans() {
         assert!(matches!(run.next_step(), Some(Step::Pull(_))));
         db.write(|tx| STATUS.schedule(tx, "edit".into(), "user"))
             .unwrap();
-        runner.notify();
+        drop(runner.start());
 
         if limit == 2 {
             let Some(Step::Push(batch)) = run.next_step() else {
@@ -642,7 +749,7 @@ fn scan_limit_bounds_an_ever_growing_queue_and_preserves_the_tail() {
             count += 1;
             assert!(count <= 3);
             enqueue(count);
-            runner.notify();
+            drop(runner.start());
             delivery.settle(()).unwrap();
         }
     }

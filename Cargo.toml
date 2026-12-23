@@ -1,14 +1,17 @@
 [workspace]
 members = [
     "cli",
+    "machine",
     "tracing",
     "tracing/stack-capture",
     "uniffi",
     "uniffi/redacted",
+    "uniffi/runtime",
     "query/rust/whit-query",
     "query/rust/whit-query-uniffi",
     "query/rust/whit-query-bindgen",
     "sqlite",
+    "stories",
     "sync",
     "query/rust/whit-query-sqlite",
 ]

@@ -19,6 +19,7 @@ ureq = { version = "3.1", default-features = false, optional = true }
 findshlibs = "0.10.2"
 
 [dev-dependencies]
+runtime = { package = "whit-uniffi-runtime", path = "../uniffi/runtime" }
 uniffi = "0.33"
 whit-query-uniffi = { path = "../query/rust/whit-query-uniffi" }
 whit-query = { path = "../query/rust/whit-query", features = ["tracing"] }
