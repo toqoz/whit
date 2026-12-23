@@ -1,6 +1,7 @@
 import { LitElement, html } from 'lit'
 import { observe } from '../whit-lit.js'
 import type { Source } from '../whit-web.js'
+import { counter } from './counter.js'
 
 class Counter extends LitElement {
   static override properties = { source: { attribute: false } }
@@ -27,22 +28,6 @@ class Counter extends LitElement {
   }
 }
 customElements.define('test-counter', Counter)
-
-function counter(value: number) {
-  const listeners = new Set<() => void>()
-  return {
-    listeners,
-    getSnapshot: () => value,
-    subscribe(notify: () => void) {
-      listeners.add(notify)
-      return () => { listeners.delete(notify) }
-    },
-    publish(next: number) {
-      value = next
-      for (const notify of listeners) notify()
-    }
-  }
-}
 
 export async function reconnect() {
   const a = counter(1)

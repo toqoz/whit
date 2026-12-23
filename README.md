@@ -39,7 +39,7 @@ that read `Products`.
 | [**Tracing**](tracing/README.md) | Follow a tap from the native UI through Rust to SQL. |
 | [**Canvas**](canvas/README.md) | Place native views between drawing commands. Experimental. |
 | [**Stories**](stories/README.md) | Compare and use SwiftUI and Compose components side by side in a browser. |
-| [**Web**](web/README.md) | Observe local snapshots in TypeScript, with an optional Lit adapter (experimental). |
+| [**Web**](web/README.md) | Observe local snapshots in TypeScript, with optional Lit and Solid adapters (experimental). |
 | [**Build**](cli/README.md) | Build a Rust library and generate matching Swift or Kotlin bindings. |
 
 ## Get started

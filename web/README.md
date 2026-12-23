@@ -1,10 +1,11 @@
 # Whit Web
 
 Experimental TypeScript sources for observing a Rust model from a browser.
-[The source contract](whit-web.ts) works without Lit or Wasm.
-[The Lit adapter](whit-lit.ts) imports only types. Copy the files you need
-into a TypeScript project targeting ES2022. These modules are not published
-npm packages.
+[The source contract](whit-web.ts) works without a view library or Wasm.
+Adapters connect it to [Lit](whit-lit.ts) and [Solid 2](whit-solid.ts), and
+neither depends on the other. Copy the contract and the adapter you need into
+a TypeScript project targeting ES2022. These modules are not published npm
+packages.
 
 ## Try the example
 
@@ -24,7 +25,7 @@ a unit of tea. [Rust](example/product.rs) owns quantity and pricing.
 function with no subscription of its own. The example uses an in-memory
 Wasm instance and hand-written bindings. Reloading resets it.
 
-## Connect a source once per host
+## Implement a source
 
 ```ts
 interface Source<T> {
@@ -37,6 +38,13 @@ A read returns the last complete local value synchronously, even with no
 listeners. Keep its identity stable until the next publication. Publish
 related values together, then notify. A listener can skip intermediate
 snapshots. Use a separate channel for operations that must all be delivered.
+
+Views know only this interface. To move to another view library, replace the
+adapter and the views. The source and the Rust model stay as they are.
+Keep the model alive outside the view when edits, history or pending saves
+must survive removal of the view.
+
+## Observe from Lit
 
 Declare an observation in a Lit host field. Select an existing source
 from a reactive property. The host must update when the property changes.
@@ -54,8 +62,48 @@ override render() {
 The controller subscribes before render, switches subscriptions on host
 updates and detaches on disconnect. Reconnecting reads the latest value.
 Use a stable source for each instance. The selector must be pure and
-return the same instance until its input changes. Keep the model alive outside the view when edits,
-history or pending saves must survive removal of the element.
+return the same instance until its input changes.
+
+## Observe from Solid
+
+Call `observe` once in a component. It returns an accessor, like a signal.
+The view of the example product becomes:
+
+```tsx
+import { createSignal, Show } from 'solid-js'
+import { observe } from './whit-solid.js'
+
+function ProductView(props: { product: Product }) {
+  const item = observe(() => props.product)
+  const [expanded, setExpanded] = createSignal(false)
+
+  return <>
+    Tea × {item().quantity}
+    <button onClick={() => props.product.adjust(1)}>Add</button>
+    <button onClick={() => setExpanded(on => !on)}>Details</button>
+    <Show when={expanded()}>{total(item().subtotal)}</Show>
+  </>
+}
+```
+
+The component runs once. A publication runs again only the expressions that
+call `item()`. Put costly work derived from one field in a `createMemo`. The
+subscription follows the source selected from props or signals and ends with
+the component.
+
+Key a list by a stable field and read each row through its accessor. By
+default Solid compares rows by reference, so a changed row gets new elements
+and loses focus and typed text.
+
+```tsx
+<For each={list().rows} keyed={row => row.id}>
+  {row => <li>{row().title}</li>}
+</For>
+```
+
+Solid applies publications together after the current handler. Until then
+`item()` returns the previous snapshot. Call `props.product.getSnapshot()`
+in a handler that needs the value it has just changed.
 
 ## Accept replies in order
 

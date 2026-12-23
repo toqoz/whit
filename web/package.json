@@ -10,6 +10,7 @@
   "devDependencies": {
     "lit": "3.3.3",
     "playwright-core": "1.66.1",
+    "solid-js": "2.0.6",
     "typescript": "5.9.3"
   }
 }
