@@ -7,9 +7,8 @@
     "strict": true,
     "noImplicitOverride": true,
     "verbatimModuleSyntax": true,
-    "noEmitOnError": true,
-    "declaration": true,
-    "outDir": "dist"
+    "noEmit": true,
+    "types": ["vite/client"]
   },
-  "include": ["*.ts", "example/*.ts", "example/*.tsx", "test/*.ts"]
+  "include": ["*.ts", "example", "test"]
 }

@@ -1,4 +1,4 @@
-import { html, LitElement, nothing, render } from 'lit'
+import { html, LitElement, nothing } from 'lit'
 import { observe } from '../whit-lit.js'
 import { dollars, type Product } from './product.js'
 
@@ -6,7 +6,7 @@ function total(cents: number) {
   return html`<output>Total: ${dollars(cents)}</output>`
 }
 
-class ProductView extends LitElement {
+export class ProductView extends LitElement {
   static override properties = {
     product: { attribute: false },
     expanded: { state: true }
@@ -33,7 +33,3 @@ class ProductView extends LitElement {
   }
 }
 customElements.define('product-view', ProductView)
-
-export function mount(product: Product, root: HTMLElement) {
-  render(html`<product-view .product=${product}></product-view>`, root)
-}

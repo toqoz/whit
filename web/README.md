@@ -15,13 +15,11 @@ From the repository root, with Node.js 24, npm and Rust installed:
 rustup target add wasm32-unknown-unknown
 cd web
 npm ci
-npm run build
-python3 -m http.server --bind 127.0.0.1
+npm run dev
 ```
 
-Open [the product](http://127.0.0.1:8000/example/). The page shows it in Lit
-and in Solid. Add a unit of tea in one view and the other follows. Expand
-Details and only that view opens.
+The page shows one product in Lit and in Solid. Add a unit of tea in one view
+and the other follows. Expand Details and only that view opens.
 
 - [Rust](example/product.rs) owns quantity and pricing.
 - [The product](example/product.ts) binds it by hand and publishes snapshots.
@@ -31,9 +29,10 @@ Details and only that view opens.
 
 The example uses an in-memory Wasm instance. Reloading resets it.
 
-There is no bundler. `tsc` checks and compiles everything except the JSX,
-which [a short script](example/jsx.mjs) passes to Solid's compiler. In an
-app built with Vite, use `@solidjs/vite-plugin` instead.
+Vite serves the example and the tests. The contract and the adapters do not
+depend on it. Saving the Solid view updates it in place and keeps the
+quantity, which lives in Rust. Saving the Lit view reloads the page. After a
+change to the Rust file, run `npm run wasm` and reload.
 
 ## Implement a source
 
@@ -87,6 +86,10 @@ return <>
 </>
 ```
 
+Call Solid's `render` in a file other than the view, as
+[the example](example/main.tsx) does. With both in one file, saving it during
+development removes the view from the page (`@solidjs/vite-plugin` 3.0.1).
+
 The component runs once. A publication runs again only the expressions that
 call `item()`. Put costly work derived from one field in a `createMemo`. The
 subscription follows the source selected from props or signals and ends with
@@ -137,5 +140,4 @@ npm test
 ```
 
 Alternatively set `CHROMIUM` to a local Chromium executable and skip the
-browser download. The browser test serves the example from local files
-through Playwright. It needs no running HTTP server.
+browser download. The tests start their own Vite server.
