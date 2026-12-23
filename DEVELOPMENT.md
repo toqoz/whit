@@ -61,8 +61,8 @@ It last passed with Xcode 27.3 and iOS 27.2.
 | Needed | By | Notes |
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
-| Xcode with an iOS simulator runtime | All | `catalog` picks an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
-| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `restore` | CI pins 2.49.1 |
+| Xcode with an iOS simulator runtime | All | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `canvas`, `restore` | CI pins 2.49.1 |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36` and `build-tools;35.0.0` | `stories` | Set `ANDROID_HOME` |
 | `adb` and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download) as `android` on PATH | `stories` | The Android CLI must offer `apksim`. 1.1.17205650 does and 1.1.16919734 does not |
@@ -71,10 +71,10 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
-| `~/.rustup` | `catalog` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
-| The newest installed iPhone simulator | `catalog` | The Catalog app, left installed on a simulator left running |
-| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed on simulators left running |
-| `~/Library/Developer/Xcode/DerivedData` | `restore` | The RestoreLab build and test results |
+| `~/.rustup` | `catalog`, `canvas` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
+| The newest installed iPhone simulator | `catalog`, `canvas` | The Catalog app, and for `canvas` its UI test runner, left installed |
+| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed |
+| `~/Library/Developer/Xcode/DerivedData` | `canvas`, `restore` | The build and the test results |
 | `~/.android/cli/packs` | `stories` | The apksim pack, about 280 MB, downloaded by the Android CLI on first use |
 | `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
 | `~/.cargo` and `target/` | All | Cargo's registry and build output |

@@ -51,10 +51,15 @@ def wait_for(label=None, taps=None, answer=""):
 def check_pixels(panel, front, previous=None):
     # Raw Android 15 screencap has four uint32 fields followed by packed rows.
     gold, blue = (255, 207, 101), (18, 48, 71)
+    outside = inside = None
     for _ in range(8):
         data = subprocess.check_output(["adb", "exec-out", "screencap"], timeout=20)
         width, height, fmt, _space = struct.unpack_from("<4I", data)
-        assert fmt in (1, 2) and len(data) == 16 + width * height * 4, (width, height, fmt, len(data))
+        assert fmt in (1, 2), (width, height, fmt, len(data))
+        if len(data) != 16 + width * height * 4:
+            # adb can cut a capture short on a busy runner. Take another one.
+            time.sleep(0.2)
+            continue
 
         def pixel(x, y):
             col, row = point(panel, x, y)

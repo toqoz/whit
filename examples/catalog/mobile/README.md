@@ -163,7 +163,7 @@ directory on the respective platform after generating the Xcode project or
 installing the debug APK on a dedicated API 35 emulator.
 
 ```sh
-bash ios/check-canvas.sh
+bash ../../../check-mac.sh canvas
 python3 android/check-canvas.py
 ```
 

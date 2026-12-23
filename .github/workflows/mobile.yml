@@ -228,7 +228,7 @@ jobs:
   ios:
     # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
     # runner, so pushes and pull requests no longer start this job. Run
-    # `bash check-mac.sh catalog` on a Mac before pushing, or start this
+    # `bash check-mac.sh catalog canvas` on a Mac before pushing, or start this
     # workflow by hand.
     if: github.event_name == 'workflow_dispatch'
     # Apple silicon builds the Rust targets faster; x86_64-apple-ios is still
