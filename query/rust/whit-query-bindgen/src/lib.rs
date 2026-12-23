@@ -206,15 +206,17 @@ fn actions(group: &MetadataGroup) -> Result<Vec<Action<'_>>> {
                 .find(|x| x.name == v)
                 .with_context(|| format!("missing {name}Outcome.{v}"))
         };
+        let invocation = format!("{name}Invocation");
         actions.push(Action {
             traced: group.items.iter().any(|item| {
                 matches!(item, Metadata::Method(method)
-                if method.self_name == m.self_name && method.name == "run_command_traced")
+                if method.self_name == invocation && method.name == "execute_traced")
             }),
             name,
             output: !variant("Success")?.fields.is_empty(),
         });
         m.inputs.first().context("missing command input")?;
+        variant("Indeterminate")?;
         variant("Failed")?
             .fields
             .first()
@@ -228,15 +230,14 @@ impl Action<'_> {
     fn render(&self, view: &View, template: &str) -> Result<String> {
         let swift = view.language == Language::Swift;
         let (capture, call) = match (swift, self.traced) {
-            (true, false) => ("", "command.runCommand(⟨input: ⟩input)"),
+            (_, false) => ("", "invocation.execute()"),
             (true, true) => (
                 "let parent = WhitTracing.current\n        ",
-                "parent.map { command.runCommandTraced(⟨input: ⟩input, ⟨parent: ⟩$0) } ?? command.runCommand(⟨input: ⟩input)",
+                "parent.map { invocation.executeTraced(⟨parent: ⟩$0) } ?? invocation.execute()",
             ),
-            (false, false) => ("", "run(input)"),
             (false, true) => (
-                "val parent = currentCoroutineContext()[WhitTraceElement]?.span\n                ",
-                "if (parent == null) run(input) else traced(input, parent)",
+                "val parent = currentWhitTrace()\n                ",
+                "if (parent == null) invocation.execute() else invocation.executeTraced(parent)",
             ),
         };
         let (types, input, error, output) = if swift {
@@ -254,14 +255,6 @@ impl Action<'_> {
         } else {
             ("I, E", "I", "E", "")
         };
-        let (traced_ref, traced_param) = if self.traced {
-            (
-                "command::runCommandTraced, ",
-                "    private val traced: (I, WhitTrace) -> @NAME@Outcome,\n",
-            )
-        } else {
-            ("", "")
-        };
         let requirement = if self.output {
             "        associatedtype WhitOutput\n        static func success(value: WhitOutput) -> Self\n"
         } else {
@@ -271,8 +264,6 @@ impl Action<'_> {
             .replace("@CAPTURE@", capture)
             .replace("@CALL@", call)
             .replace("@TYPES@", types)
-            .replace("@TRACED_REF@", traced_ref)
-            .replace("@TRACED_PARAM@", traced_param)
             .replace("@OUTPUT_REQUIREMENT@", requirement)
             .replace("@INPUT@", input)
             .replace("@ERROR@", error)
@@ -532,11 +523,12 @@ fn type_names(group: &MetadataGroup, view: &View) -> BTreeMap<String, String> {
 
 /// The Swift runtime, which apps build as the WhitQuery module or compile
 /// into the bindings' module.
-const SWIFT_RUNTIME: [&str; 5] = [
+const SWIFT_RUNTIME: [&str; 6] = [
     include_str!("../../../swift/ObservedQuery.swift"),
     include_str!("../../../swift/QueryDriver.swift"),
     include_str!("../../../swift/QueryModel.swift"),
     include_str!("../../../swift/QueryPosition.swift"),
+    include_str!("../../../swift/SnapshotObserver.swift"),
     include_str!("../../../swift/SwiftUI.swift"),
 ];
 
@@ -857,6 +849,9 @@ fn sources(
                 let mut compose = String::new();
                 if trace {
                     kotlin += include_str!("trace.kt");
+                }
+                if !actions.is_empty() {
+                    kotlin += include_str!("action-state.kt");
                 }
                 // The first template goes to the plain Kotlin file, the second
                 // to the Compose file.

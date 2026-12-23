@@ -149,8 +149,9 @@ struct SavePolicy: Equatable, Sendable {
             if attempt.retries < retryDelays.count {
                 phase = .backoff(until: now + retryDelays[attempt.retries], retries: attempt.retries + 1)
             } else {
-                phase = .failed
-                return .failed
+                // Edits made during the last retry are a new change, not part
+                // of the snapshot that ran out of attempts.
+                phase = batch.map(Phase.waiting) ?? .failed
             }
         }
         return current ? .failed : .unchanged

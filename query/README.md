@@ -1,4 +1,60 @@
-# Whit Query host drivers
+# Whit Query
+
+Views searching for the same text share a cached result or a single
+in-flight read. Each view can keep showing its own previous results
+while a new search runs.
+
+[Define a Rust query](rust/README.md#a-rust-query-with-native-bindings) ·
+[Use a generated model](rust/README.md#use-a-generated-model) ·
+[Write through a command](rust/README.md#write-through-a-command) ·
+[Paging](rust/README.md#bidirectional-paging) ·
+[Run the Rust example](rust/README.md#try-it)
+
+## Connect a query and a command
+
+In the [product search example](../README.md#write-once-stay-in-sync),
+the query reads `Products` and the rename command writes `Products`.
+Give both the same `Arc<Catalog>` and connect them to one change bus per
+session.
+
+```rust
+let bus = whit_query::changes::ChangeBus::default();
+let searches = SearchStore::new(8, catalog.clone());
+searches.connect(&bus);
+let rename = RenameCommand::new(&bus, catalog);
+```
+
+Keep both handles on the session. Run the generated command from the
+editor. After a successful rename, the driver reruns the open search in
+the background. The new snapshot can arrive after the command returns.
+Calling the original Rust function directly bypasses notification.
+
+The [Catalog session](../examples/catalog/src/writes.rs) also uses item
+IDs so that other products' detail views stay untouched. Run its test
+from the repository root to check the search results before and after
+renaming *Tea* to *Coffee*.
+
+```sh
+cargo test --locked --manifest-path examples/catalog/Cargo.toml item_write_refreshes_list_and_only_matching_details
+```
+
+## Refresh after a SQLite commit
+
+The [SQLite adapter](rust/whit-query-sqlite/README.md) can learn which
+tables a query reads or check your declarations against the SQL. The
+[library example](rust/whit-query-sqlite/examples/library.rs) adds a book
+and shows the new title in an existing search after the transaction commits.
+
+```sh
+cargo run --locked -p whit-query-sqlite --example library
+```
+
+## Host drivers
+
+The [SwiftUI](../examples/catalog/swift/CatalogView.swift) and
+[Compose](../examples/catalog/compose/CatalogList.kt) integrations are
+experimental. Their APIs can change. The drivers deliver results through
+Swift `AsyncStream` and Kotlin `Flow`.
 
 Use one generated Queries instance per Rust store. Each instance owns a driver. Each driver drains observer tokens, reads complete values on background workers, and sleeps until the next deadline or an explicit wake. The generated methods wake the driver automatically. Stores connected to a session change bus wake automatically after a matching command commits. For changes outside the bus, invalidate the affected keys through the generated Queries instance. If Rust already queued the work, call wake directly.
 
@@ -34,6 +90,86 @@ The generated rememberQuery extension uses repeatOnLifecycle(STARTED) by default
 Run the [host checks](../examples/catalog) to exercise both drivers without a mobile SDK.
 
 The caller owns the store. Scope the Queries instance to the view model or session, outside composition. A collector owns its observer handle, and its finally block unsubscribes and closes that handle. Stop collectors, call the generated stop method to join the worker, then close the store. Other views sharing a store continue to run if a single view stops.
+
+## Buffered input
+
+Keep the text field and its IME selection in the native view. An editor can
+accept a field change in memory and defer its local write. Use one
+[`whit_query::input::Autosave`](rust/whit-query/src/input.rs) per editor.
+It tracks progress and deadlines. The editor owns the fields, timer and writer.
+
+`Autosave::default()` waits for a pause in typing. To request a save even
+during continuous input, use `Autosave::with_max_wait(Duration::from_secs(2))`.
+The earlier of the last edit plus its delay and the first edit plus two
+seconds sets the deadline. Starting a write or replacing the buffer resets
+the window. Edits during I/O start their own window. A busy writer or command
+can delay the actual write beyond the deadline.
+
+- Under the fields lock, update the fields and call `edit(now, delay)`. Wake
+  the writer if necessary. A zero delay requests immediate service. Typing
+  cannot move an already due write back into the future.
+- Serialize writes. After acquiring the writer, recheck admission under the
+  fields lock. Call `begin_due(now)` for a timer or `begin()` for a flush.
+  If it returns `Some(save)`, take a snapshot under this lock and release the
+  fields lock before I/O. The save holds no lock and can move to a worker.
+- Finish once with `save.saved()` or `save.failed(retry_at)`. A dropped save
+  counts as `failed(None)`, including on unwind. The input stays pending for
+  an explicit retry. The owner sets retry deadlines independently of
+  `max_wait`. A newer edit supersedes a future retry and keeps its own
+  deadline, even when an older save fails. Typing preserves the failure count.
+- An accepted command can suspend the timer, use the same writer and call
+  `replace()` when it commits a replacement or discard. Recheck `deadline()`
+  when releasing the command, including cancellation before execution.
+
+Memory only protects input for the lifetime of its owner. A successful local
+transaction is the durability boundary. Use queries for stored values and
+record any required outbox work in that transaction.
+
+### Observing an editor
+
+Use [Swift](swift/SnapshotObserver.swift) or
+[Kotlin](kotlin/src/main/kotlin/whit/query/SnapshotObserver.kt)
+`SnapshotObserver` for an editor that returns complete snapshots both directly
+and through a listener. Create one observer per source, subscribe before the
+initial read with `start`, and pass immediate replies to `accept`. The source
+must give each newer snapshot a higher sequence. Callbacks may arrive on any
+thread. Rendering runs on the main actor or the supplied UI scope and skips
+stale and duplicate snapshots. Keep local text and selection on an echo.
+
+```swift
+let observer = SnapshotObserver<EditorState>(sequence: { $0.sequence }) {
+    [weak self] state in self?.render(state)
+}
+observer.start(read: editor.state) { send in
+    let id = editor.addListener(listener: Listener(send))
+    return { editor.removeListener(id: id) }
+}
+observer.accept(editor.edit(text: text))
+```
+
+```kotlin
+val observer = SnapshotObserver<EditorState>(uiScope, { it.sequence }, ::render)
+observer.start(read = editor::state) { send ->
+    val id = editor.addListener(Listener(send))
+    return@start { editor.removeListener(id) }
+}
+observer.accept(editor.edit(text))
+```
+
+Here `Listener` forwards the application's callback to `send`. Keep the
+observer on the model. Call `close()` before releasing the source. Swift also
+unsubscribes on deinitialization. See the executable
+[Swift](../examples/catalog/swift/Snapshots.swift) and
+[Kotlin](../examples/catalog/kotlin/Snapshots.kt) examples.
+
+## Recovery events
+
+With the `tracing` feature enabled, `whit_query::events` exposes exact
+`(target, name)` pairs for [Whit Tracing](../tracing/native.md#release-diagnostics).
+`COMMAND_INDETERMINATE` fires once when a generated command catches an
+unwind during admission or execution. `CALLBACK_FAILED` records a failed
+native wake. `LISTENER_DETACHED` follows only if the failed wake was still
+registered and was removed.
 
 ## Generated Compose lists
 
@@ -169,7 +305,7 @@ custom types and their imports, packages of other crates.
 
 Whit reads only the component's `uniffi.toml`, and only the sections for
 the languages it generates. The types Whit's macros generate (`…Store`,
-`…Command`, their snapshots, payloads and outcomes, and `WhitTrace`) must
+`…Command`, `…Invocation`, their snapshots, payloads and outcomes, and `WhitTrace`) must
 stay in the bindings. Those whose names the files write must also keep the
 names the macros give them; the others, such as Swift's `SearchPhase`, may
 be renamed.

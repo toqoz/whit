@@ -318,6 +318,11 @@ pub fn infinite_query(attr: TokenStream, item: TokenStream) -> TokenStream {
 
 /// Export an owned-input Result-returning write. Declare the collections
 /// invalidated on success, e.g. `#[command(writes = [Products])]`.
+///
+/// A function returning `Option<Invocation<Output, Error>>` can instead own
+/// admission and publication with `#[command(Save, notify = external)]`.
+/// The generated handle reports an unwind as `SaveOutcome::Indeterminate`.
+/// Check committed state before repeating an operation with this outcome.
 #[proc_macro_attribute]
 pub fn command(attr: TokenStream, item: TokenStream) -> TokenStream {
     let args = parse_macro_input!(attr as command::Args);

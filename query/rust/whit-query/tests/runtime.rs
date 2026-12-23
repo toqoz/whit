@@ -166,6 +166,31 @@ fn debounce_tracks_last_switch_and_cache_hits_bypass_it() {
 }
 
 #[test]
+fn writes_during_typing_do_not_end_the_debounce() {
+    let t = Instant::now();
+    let mut s = Search::new(1);
+    let options = Options {
+        debounce: ms(100),
+        keep_previous: false,
+    };
+    let id = s.observe("a", options, t);
+    let initial = s.take_ready(t).unwrap();
+    s.complete(initial, Ok(1));
+    s.switch(id, "ab", t);
+    s.invalidate(|_| true, t + ms(10));
+    assert!(s.take_ready(t + ms(99)).is_none());
+    assert_eq!(s.next_deadline(), Some(t + ms(100)));
+
+    // Another view reads the key at once. A write then makes the shown
+    // value stale, and its refresh does not wait.
+    s.observe("ab", Options::default(), t + ms(20));
+    let job = s.take_ready(t + ms(20)).unwrap();
+    s.complete(job, Ok(2));
+    s.invalidate(|_| true, t + ms(30));
+    assert_eq!(s.next_deadline(), Some(t + ms(30)));
+}
+
+#[test]
 fn invalidation_during_io_publishes_a_sample_and_coalesces_refreshes() {
     let now = Instant::now();
     let mut s = Search::new(0);

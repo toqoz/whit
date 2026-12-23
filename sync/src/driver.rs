@@ -7,6 +7,9 @@
 //! New work and earlier failures are tracked separately. New work starts a
 //! push at once. A failed delivery, a failed pull and a failed job each keep
 //! their own retry deadline, which new work does not move.
+#[cfg(test)]
+mod model;
+
 use crate::Batch;
 use std::time::{Duration, Instant};
 
@@ -47,7 +50,8 @@ pub enum Event {
     /// failed deliveries due.
     Resumed,
     /// The user asked for fresh data: push, pull once, then push again
-    /// if anything was scheduled meanwhile.
+    /// if anything was scheduled meanwhile. One explicit attempt bypasses
+    /// an outage deadline without discarding its failure count.
     Refresh,
     /// New credentials are in place. A job started with older credentials
     /// that reports [`Failure::Unauthorized`] no longer stops the driver.
@@ -80,7 +84,8 @@ pub enum Next {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Failure {
     /// The host stopped the job, for example when the OS suspended the app.
-    /// The job is requested again without backoff.
+    /// The job is requested again without a backoff of its own. An outage
+    /// backoff still in force keeps holding it back.
     Interrupted,
     /// This job failed as a whole and may succeed later, such as a pull
     /// that timed out. The job retries after a backoff. New work still
@@ -89,6 +94,7 @@ pub enum Failure {
     Transient,
     /// The service or network is unavailable for every request. Nothing
     /// runs until the backoff ends or [`Event::Resumed`], new work included.
+    /// An explicit [`Event::Refresh`] permits one immediate attempt.
     Outage,
     /// The credentials this job started with were refused. Nothing runs
     /// until [`Event::Authorized`], unless newer credentials already arrived.
@@ -225,6 +231,7 @@ pub enum JobKind {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Running {
     job: Job,
     kind: JobKind,
@@ -305,6 +312,7 @@ impl Alarm {
 /// A job kind that failed as a whole: its failure count and the alarm
 /// that starts its retry.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct JobRetry {
     failures: Failures,
     alarm: Alarm,
@@ -323,6 +331,7 @@ impl JobRetry {
 /// Every request is failing. New work waits too, until `until` passes or
 /// the connection is resumed.
 #[derive(Clone, Copy, Debug, Default)]
+#[cfg_attr(test, derive(PartialEq))]
 struct Outage {
     failures: Failures,
     until: Option<NotBefore>,
@@ -348,16 +357,22 @@ fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
 /// One per account, next to its [`Runner`](crate::Runner). Not thread-safe
 /// by itself: keep it behind the executor's lock.
 #[derive(Debug, Default)]
+#[cfg_attr(test, derive(Clone, PartialEq))]
 pub struct Driver {
     backoff: Backoff,
     /// New work that has not been pushed yet.
     push: bool,
-    /// A requested sync that has not started yet.
+    /// A sync to retry after a whole-job failure.
     sync: bool,
+    /// Explicit refreshes coalesce but bypass the outage deadline once.
+    refresh: bool,
     /// The runner's earliest alarm for a failed delivery.
     deliveries: Alarm,
     /// A push that failed as a whole, or spent its budget without progress.
     push_retry: JobRetry,
+    /// The push backoff follows a failure, which would also end a sync
+    /// before its pull. A push that only spent its budget would not.
+    push_failed: bool,
     /// A sync that failed as a whole, usually its pull.
     sync_retry: JobRetry,
     outage: Outage,
@@ -394,6 +409,7 @@ impl Driver {
                 self.connection += 1;
                 self.push = true;
                 self.push_retry.reset();
+                self.push_failed = false;
                 self.outage.reset();
                 // A pending pull retry runs now. One already running has
                 // taken its alarm, but its failures before reconnecting
@@ -401,7 +417,7 @@ impl Driver {
                 self.sync |= self.sync_retry.alarm.is_set();
                 self.sync_retry.reset();
             }
-            Event::Refresh => self.sync = true,
+            Event::Refresh => self.refresh = true,
             Event::Authorized => {
                 self.credentials += 1;
                 self.unauthorized = false;
@@ -420,7 +436,8 @@ impl Driver {
         // still holds. Alarms this job took are not in it.
         self.deliveries = Alarm(report.next_retry);
         let failure = report.failure.map(StepFailure::failure);
-        if failure != Some(Failure::Outage) {
+        // An interrupted job may have had no reply, so it does not end an outage.
+        if !matches!(failure, Some(Failure::Outage | Failure::Interrupted)) {
             self.outage.reset();
         }
         let again = failure.is_some_and(|f| self.failed(f, running, now));
@@ -429,15 +446,18 @@ impl Driver {
             Some(StepFailure::Push(f)) => {
                 if f == Failure::Transient {
                     self.push_retry.fail(&self.backoff, now);
+                    self.push_failed = true;
                 }
                 self.push |= again;
             }
             _ if report.push.exhausted && !report.push.progressed => {
                 // Spending the budget without progress must not spin.
                 self.push_retry.fail(&self.backoff, now);
+                self.push_failed = false;
             }
             _ => {
                 self.push_retry.reset();
+                self.push_failed = false;
                 self.push |= report.push.exhausted;
             }
         }
@@ -489,22 +509,35 @@ impl Driver {
         }
         let pending = self.push
             || self.sync
+            || self.refresh
             || self.deliveries.is_set()
             || self.push_retry.alarm.is_set()
             || self.sync_retry.alarm.is_set();
         if !pending {
             return Next::Idle;
         }
-        if let Some(until) = self.outage.until.and_then(|u| u.until(now)) {
+        if !self.refresh
+            && let Some(until) = self.outage.until.and_then(|u| u.until(now))
+        {
             return Next::WaitUntil(until);
         }
-        let kind = if self.sync || self.sync_retry.alarm.is_due(now) {
+        // A sync pushes first, so an automatic pull retry also waits for
+        // the backoff of a failed push. Refreshes and new work do not. A
+        // push that spent its budget still lets the sync reach its pull.
+        let push_failed = self.push_retry.alarm.at().filter(|_| self.push_failed);
+        let sync_retry = Alarm(
+            self.sync_retry
+                .alarm
+                .at()
+                .map(|at| push_failed.map_or(at, |push| at.max(push))),
+        );
+        let kind = if self.refresh || self.sync || sync_retry.is_due(now) {
             JobKind::Sync
         } else if self.push || self.push_retry.alarm.is_due(now) || self.deliveries.is_due(now) {
             JobKind::Push
         } else {
             let due = earliest(
-                earliest(self.sync_retry.alarm.at(), self.push_retry.alarm.at()),
+                earliest(sync_retry.at(), self.push_retry.alarm.at()),
                 self.deliveries.at(),
             );
             return due.map_or(Next::Idle, Next::WaitUntil);
@@ -516,8 +549,12 @@ impl Driver {
         self.push_retry.alarm.take_due(now);
         self.deliveries.take_due(now);
         if kind == JobKind::Sync {
+            self.refresh = false;
             self.sync = false;
-            self.sync_retry.alarm.take_due(now);
+            // An early refresh takes over the pending pull retry. Otherwise
+            // a resume during this job would schedule another sync.
+            // Keep the failure count for the next backoff.
+            self.sync_retry.alarm.take();
         }
         self.next_job += 1;
         let job = Job(self.next_job);

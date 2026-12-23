@@ -6,13 +6,61 @@
 pub mod changes;
 pub mod command;
 pub mod forward;
+pub mod input;
 pub mod paging;
 pub mod scheduler;
 pub mod window;
 
+#[cfg(test)]
+mod model;
+
+/// Stable `(target, name)` pairs for selecting recovery events with Whit Tracing.
+#[cfg(feature = "tracing")]
+pub mod events {
+    /// A generated command caught an unwind during admission or execution.
+    pub const COMMAND_INDETERMINATE: (&str, &str) = ("whit_query", "command.indeterminate");
+    /// A native query wake returned an error.
+    pub const CALLBACK_FAILED: (&str, &str) = ("whit_query", "query.callback_failed");
+    /// The failing wake was still registered and was removed.
+    pub const LISTENER_DETACHED: (&str, &str) = ("whit_query", "query.listener_detached");
+}
+
 /// Support for generated code. Not a public API.
 #[doc(hidden)]
 pub mod __private {
+    pub use whit_uniffi::callback_error;
+
+    // A subscriber can itself be the source of the unwind. Report only after
+    // catching it, and keep a failing diagnostic inside the same FFI boundary.
+    #[cfg(feature = "tracing")]
+    macro_rules! report {
+        ($event:ident) => {
+            let _ = std::panic::catch_unwind(|| {
+                const EVENT: (&str, &str) = $crate::events::$event;
+                tracing::warn!(name: EVENT.1, target: EVENT.0, "{}", EVENT.1);
+            });
+        };
+    }
+
+    pub fn callback_failed(_detached: bool) {
+        #[cfg(feature = "tracing")]
+        {
+            report!(CALLBACK_FAILED);
+            if _detached {
+                report!(LISTENER_DETACHED);
+            }
+        }
+    }
+
+    pub fn guard_command<T>(work: impl FnOnce() -> T) -> Option<T> {
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        #[cfg(feature = "tracing")]
+        if result.is_err() {
+            report!(COMMAND_INDETERMINATE);
+        }
+        result.ok()
+    }
+
     #[cfg(feature = "tracing")]
     struct Run {
         span: tracing::span::EnteredSpan,
@@ -462,13 +510,18 @@ impl<K: Clone + Hash + Eq, V: PartialEq, E> Store<K, V, E> {
                 continue;
             }
             e.generation += 1;
+            // A key that was never read has nothing to refresh. Its observers
+            // keep waiting for a pause in key changes.
+            let refresh = !e.stale || e.data.is_some() || e.running.is_some();
             // Start a wait on the first write. Later writes keep its place.
             if !e.stale {
                 e.waiting_since = e.waiting_since.map(|_| self.turn);
             }
             e.stale = true;
             for w in self.watches.values_mut().filter(|w| &w.key == key) {
-                w.due = now;
+                if refresh {
+                    w.due = now;
+                }
                 w.dirty = true;
             }
         }

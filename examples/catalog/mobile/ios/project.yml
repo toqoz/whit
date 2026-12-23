@@ -31,6 +31,8 @@ targets:
         product: WhitQuery
       - package: Whit
         product: WhitRestore
+      - package: Whit
+        product: WhitLogBox
     preBuildScripts:
       - name: Build Whit
         script: |
@@ -62,6 +64,9 @@ targets:
           - $(DERIVED_FILE_DIR)/whit/swift/whit_catalogFFI.modulemap
           - $(DERIVED_FILE_DIR)/whit/lib/libwhit_catalog.a
     settings:
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.whit.catalog
         SWIFT_VERSION: "6.0"

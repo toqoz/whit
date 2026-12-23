@@ -13,6 +13,9 @@ use std::{
     time::Instant,
 };
 
+#[cfg(test)]
+mod model;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct ForwardPage<T, K> {
     pub items: Vec<T>,
@@ -282,6 +285,9 @@ impl<F: Clone + Eq + Hash, K: Clone + Eq + Hash, T: Clone + PartialEq, E> Forwar
             }
             Ok(page)
         });
+        // A write can overtake every read of a restarted chain. Show each
+        // successful head, as the Store does, and keep the restart pending.
+        let sample = checked.is_ok() && job.generation >= self.store.entries[&key].barrier;
         let report = self.store.complete_report(job, checked);
         let observers: Vec<_> = self
             .store
@@ -292,7 +298,9 @@ impl<F: Clone + Eq + Hash, K: Clone + Eq + Hash, T: Clone + PartialEq, E> Forwar
         for id in observers {
             if report.current {
                 self.accept(id, false);
-            } else if self.chains[&id].window.is_none() && self.store.entries[&key].data.is_some() {
+            } else if (sample && self.chains[&id].restart)
+                || (self.chains[&id].window.is_none() && self.store.entries[&key].data.is_some())
+            {
                 self.accept(id, true);
                 let chain = self.chains.get_mut(&id).unwrap();
                 chain.pending = true;

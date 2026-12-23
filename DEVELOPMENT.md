@@ -1,0 +1,310 @@
+# Developing Whit
+
+Run commands from the repository root. The Cargo workspace requires Rust
+1.91 or newer. CI runs the Rust checks on that minimum and the latest stable
+toolchain. The scripts also use Python 3 and Git.
+
+## Run the checks
+
+```sh
+bash check.sh
+```
+
+[The script](check.sh) checks migration history, runs the SQLite upgrade
+example, and runs formatting checks, Clippy and tests for the main workspace,
+Catalog and the OpenTelemetry example. It also builds a standalone UniFFI
+fixture with Whit Build. The core tests use explicit timestamps and controlled
+completion order. They need no mobile SDK or running network service.
+
+To exercise the Swift and Kotlin clients ten times each, install the
+[Catalog dependencies](examples/catalog/README.md#run-the-contract-checks)
+and run the checks with both hosts enabled.
+
+```sh
+HOST_CHECKS=both CHECK_RUNS=10 bash check.sh
+```
+
+## Run the Mac checks
+
+GitHub's Apple silicon runners are short of capacity and often cancel a job
+that waited 15 minutes, so no push or pull request starts the checks that
+need one. Run them on a Mac before pushing a change they cover.
+
+```sh
+bash check-mac.sh                 # all four
+bash check-mac.sh restore         # or name the ones to run
+bash check-mac.sh -v catalog      # print everything, as CI does
+```
+
+It prints each step and the result. When a check fails it prints the end of
+that check's log and where the whole log is. A second run on the same Mac
+stops at once, because both would use the same simulator and replace each
+other's app.
+
+| Check | Run it after changing | It covers |
+| --- | --- | --- |
+| `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
+| `canvas` | `canvas`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone |
+| `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
+| `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup. Also needs the Android SDK and the Android CLI |
+
+[The script](check-mac.sh) is also what the Whit Build, Whit Restore and
+Stories workflows run on a Mac when started by hand. Everything else still
+runs on Linux and the Intel Mac for every pull request.
+
+### What the Mac checks need
+
+The script installs none of these except the Rust targets. It uses the
+selected Xcode and the newest installed simulator runtime, and pins neither.
+It last passed with Xcode 27.3 and iOS 27.2.
+
+| Needed | By | Notes |
+| --- | --- | --- |
+| An Apple silicon Mac, Rust through rustup and Python 3 | All | |
+| Xcode with an iOS simulator runtime | All | `catalog` picks an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `restore` | CI pins 2.49.1 |
+| Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
+| A JDK and an Android SDK with `platforms;android-36` and `build-tools;35.0.0` | `stories` | Set `ANDROID_HOME` |
+| `adb` and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download) as `android` on PATH | `stories` | The Android CLI must offer `apksim`. 1.1.17205650 does and 1.1.16919734 does not |
+
+The checks also write outside this checkout.
+
+| Where | By | What |
+| --- | --- | --- |
+| `~/.rustup` | `catalog` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
+| The newest installed iPhone simulator | `catalog` | The Catalog app, left installed on a simulator left running |
+| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed on simulators left running |
+| `~/Library/Developer/Xcode/DerivedData` | `restore` | The RestoreLab build and test results |
+| `~/.android/cli/packs` | `stories` | The apksim pack, about 280 MB, downloaded by the Android CLI on first use |
+| `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
+| `~/.cargo` and `target/` | All | Cargo's registry and build output |
+
+`catalog` ends the Catalog app on purpose, 20 times in the Release fixture,
+to check that the panic survives. The fixture detaches its crash port first,
+so macOS shows no "Catalog quit unexpectedly" window. Some of the reports
+still reach `/Library/Logs/DiagnosticReports`.
+
+## Packages
+
+- **Rust** — Use path dependencies on [whit-query](query/rust/whit-query)
+  and [whit-query-uniffi](query/rust/whit-query-uniffi). [Whit Build](cli/README.md)
+  uses [whit-query-bindgen](query/rust/whit-query-bindgen) to generate models.
+- **Swift** — Add the [root package](Package.swift) and select WhitQuery,
+  WhitRestore or both. Run `swift test` to check restoration.
+- **Kotlin** — Run `gradle -p query/kotlin build` for the [JVM library](query/README.md#build-the-jvm-artifact).
+  The host supplies a compatible Compose runtime and foundation. Run
+  `gradle -p restore/kotlin check jar` for [standalone restoration](restore/kotlin/README.md).
+
+## Work on Stories
+
+Run the viewer from this checkout with `cargo run -p whit-build -- stories`.
+[build.rs](stories/build.rs) embeds both apps and the browser script, so a
+change to any of them needs a new build of the CLI. The tests replace Xcode,
+the Simulator and the Android SDK with shell scripts. The second command also
+drives the page in Chrome and needs Node.js, npm and network access.
+
+```sh
+cargo test -p whit-stories
+cargo test -p whit-stories -- --ignored
+```
+
+[CI](.github/workflows/stories.yml) also checks Compose on apksim and an
+Android 15 emulator. `bash check-mac.sh stories` checks both platforms on one
+Mac with the installed CLI. Run the workflow by hand to measure startup times.
+
+## Measure paging
+
+```sh
+cargo bench -p whit-query --bench window
+```
+
+The benchmark compares a manual bounded read loop with `Pager` over 10,000
+visible-row changes. Both use the same in-memory source, cursor, output type
+and margin. The harness checks source reads, total rows and a checksum
+before timing. It alternates execution order, discards ten warmups and
+reports 100 samples per path.
+
+This measures CPU work in Rust only. Use the [mobile checklist](examples/catalog/mobile/README.md#device-checklist)
+to measure input latency, native allocations, FFI copies, rendering and
+frame times in an app.
+
+## Check sync scheduling
+
+Read [Verifying state machines](VERIFICATION.md) before changing a state
+machine or its model. This section and the next ones describe the current
+checks.
+
+[Whit Machine](machine/README.md) runs as a development dependency of
+Whit Sync. The workspace tests explore the real Driver with a simulated
+clock and a separate history of requests. Run the focused checks with
+
+```sh
+cargo test --locked -p whit-machine
+cargo test --locked -p whit-sync --lib driver::model -- --nocapture
+```
+
+The [Driver model](sync/src/driver/model.rs) covers one account, manual
+refresh, foreground or reconnect, successful pushes, and pulls that
+succeed, defer or fail transiently. It assumes time advances, available
+jobs can start and running jobs complete. It checks the returned job
+and wake time, including polls that start nothing. The existing worker,
+SQLite and randomized tests cover behavior outside this model.
+
+Five [additional models](sync/src/driver/model/scenarios.rs) each explore
+one account with manual refresh and new writes, including requests during
+a job. Each records obligations from inputs and checks the next poll against
+them. A one-second tick advances time. Backoff starts at one tick and caps
+at two. The printed counts include self-loops. Exceeding a state budget
+fails the test.
+
+| Model | Bounds and obligations |
+| --- | --- |
+| Push | One delivery deadline, a push retry and a pull retry. Fresh work can start early. An automatic pull retry waits for a failed push, not for a stalled scan. A stalled scan must back off unless another request or deadline permits a job. |
+| Outage | One hold and a current or stale connection. An explicit refresh bypasses the hold once. Reconnecting clears it and an old failure cannot restore it. |
+| Authorization | Current or replaced credentials. A current refusal blocks work until authorization, even when refresh is pending. An old refusal cannot block new credentials. |
+| Completion identity | One previous token and one delivery deadline. Replay the original completion and a late refusal on copies of each state. Both must leave the entire Driver unchanged. Interrupted work must be eligible again. |
+| Combined | Every event and outcome above in one graph, with the connection and the credentials replaced independently. A push or sync cut short by an outage, refusal or interruption keeps its failure count and deadline. Reconnecting clears push and pull retries, and a pending pull retry runs at once. Delivery and retry deadlines are owed unless credentials are refused. |
+
+The [Runner model](sync/src/driver/model/runner.rs) drives the real Driver,
+Runner and SQLite outbox together the way the standard Worker runs a job, so
+every report comes from an actual batch. Two keys, a scan limit of one and
+budgets for writes, delivery and pull faults, a remote removal, a refresh and
+a resume. Inputs and one-second ticks can also arrive while a delivery waits
+for its reply or a pull runs. A step can also drop a delivery unsettled. A
+reference history tracks writes and replies on its own. It checks that no delivery starts before its backoff, no job is
+started for nothing at one instant, the Driver is never idle while a write or
+refresh is owed, every write is delivered or removed, every refresh pulls, and
+the Runner forgets retries of removed rows. A wider configuration with both
+scan limits takes about two minutes in release:
+
+```sh
+cargo test --release -p whit-sync --lib driver::model::runner -- --ignored --nocapture
+```
+
+The [worker's thread interleavings](sync/src/worker/shuttle_tests.rs) run
+under [Shuttle](https://github.com/awslabs/shuttle) when built with
+`--cfg shuttle`, which swaps the worker's mutex, condition variable, channels
+and thread for Shuttle's. A completed refresh includes every write committed
+before it, a stop during a job waits for the running step and starts no
+further step, and a waiter released by a terminal failure already sees it.
+The stop test also requires that some schedule lands a stop between two
+steps of one job.
+
+```sh
+RUSTFLAGS="--cfg shuttle" cargo test -p whit-sync --lib worker::shuttle_tests
+```
+
+Progress assumes that time advances while a deadline is pending, eligible
+jobs start and running jobs finish. No outcome is guaranteed. Authorization
+can stay blocked forever. Once credentials arrive, demand must be served
+or encounter a new refusal. Only the original refresh model is compared
+with TLC.
+
+Two additional checks are available when changing the scheduling rules.
+
+```sh
+TLA_JAR=/path/to/tla2tools.jar python3 sync/model/check.py
+python3 sync/model/mutations.py
+```
+
+The first command uses Java and [TLC 2.19 from TLA+ 1.7.4](https://github.com/tlaplus/tlaplus/releases/tag/v1.7.4).
+It checks the [independent specification](sync/model/Resume.tla) and compares
+the initial state and all distinct labeled edges with Rust. The comparison
+includes explicit self-loops and excludes implicit stuttering. TLC does
+not observe the return value of a poll that starts no work.
+
+The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
+second command on Linux with stable Rust for PRs touching the Driver, its
+models, the Runner, the Query Store and its pagers, Whit Machine or that workflow. The
+[Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
+interleavings for PRs touching the worker. TLC remains a local check.
+
+The script uses a temporary copy of the Git-tracked working files.
+It checks each baseline, then changes one part of the Driver, the Runner,
+the Store or a pager at a time.
+Each change must fail the model test for the expected reason. Update the
+source fragments if the corresponding implementation moves. Neither check
+requires modifying the working tree.
+
+## Check shared query cancellation
+
+```sh
+cargo test --locked -p whit-query --test shared_read -- --nocapture
+```
+
+The [shared read model](query/rust/whit-query/tests/shared_read.rs) replays
+each path on a fresh Store with a fixed clock, one key, at most two observers
+and no idle cache. Branches never share a cancellation flag. A returning
+observer waits for the cancelled worker to finish. A late success supplies
+the value. An interruption must leave a new read eligible without exposing
+the error. The test checks admission and the snapshots of all live observers.
+It assumes no eventual worker response and makes no claim about key switches
+or invalidation.
+
+## Check the Query Store
+
+```sh
+cargo test --locked -p whit-query --lib model -- --nocapture
+```
+
+The [Store model](query/rust/whit-query/src/model/mod.rs) drives the real Store
+with two keys, two observers and an idle cache of one key. One observer keeps
+previous data and debounces key switches by a tick. Writes, discards, key
+switches, prefetch hints, pauses, failed and panicked reads, ticks and up to
+two concurrent reads interleave within budgets. Each branch works on a deep
+copy of the Store, and the graph key reads its private state. A read samples
+the source when it starts. Every value names its key, the discard epoch and
+the source version it saw.
+
+It checks that no value read before a discard is shown after it, a kept
+previous value is marked and opted into, an idle observer shows the current
+source or a failure no write has overtaken, an error from a cancelled read
+stays hidden, every visible change is notified, a key has one read at a time,
+the idle cache stays bounded, only a switch to a key without data, error or
+read waits for the debounce, only the interval or another observer's read ends
+that wait, and admission agrees with the deadline and pause. Every observer
+eventually settles while reads start and finish and time advances. The three small budgets run in CI. A
+wider configuration takes about a minute and a half in release:
+
+```sh
+cargo test --release -p whit-query --lib model -- --ignored --nocapture
+```
+
+The [scheduler model](query/rust/whit-query/src/scheduler/model.rs) runs the
+real admission policy for the shared read slots with up to six threads. A
+notified thread takes the lock back later, in any order, and may find any
+demand or none. It checks that no thread stays asleep while it may run, the
+counters match the threads, and only missing values use the reserved slot.
+
+The [Pager model](query/rust/whit-query/src/paging/model.rs) drives the
+real Pager the same way over a source of up to seven rows with gaps,
+three-row windows and no margin. Up to two observers scroll one or two rows,
+switch between two filters and leave, while edits with their refresh,
+failed and malformed reads and up to two concurrent reads interleave. It
+checks that an idle window is a gap-free slice of the current rows that
+contains the leading visible row, every window shown as its own data keeps
+that row even while a later write overtakes its read, a shown window never
+turns empty, a shift seeks a visible row rather than the head, restoration points at that row or its
+successor, a scroll to an edge row moves the window, a position is offered
+only for a settled window, a malformed read never replaces a window, every
+visible change is notified, and every observer eventually settles. The
+`--ignored` command above also runs its wider configuration of about 1.3
+million states, which takes about four minutes.
+
+The [ForwardPager model](query/rust/whit-query/src/forward/model.rs) does the
+same for continuation tokens with two-row pages and a history of two pages,
+adding discards. It checks that every successful read of the head is shown,
+even one a later write overtook, a settled window is a gap-free run of the
+current rows, rows stay ordered, the history stays bounded, a discard clears
+every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
+is notified, and every observer eventually settles.
+
+## Check restoration saves
+
+The [SavePolicy model](restore/tests/SavePolicyModelTests.swift) runs with
+`swift test`. It drives the real Swift policy through every order of up to
+four changes (fields, navigation and navigation that cannot be encoded),
+flushes, write outcomes, late timers and closing within nine ticks. Each step
+must start the write, set the timer and report the result that the
+[README](restore/swift/README.md#saving-changes) promises, and a change is
+never left without a write or a timer until one write has attempted it.

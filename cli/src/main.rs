@@ -4,6 +4,7 @@ mod cargo;
 mod doctor;
 mod output;
 mod platform;
+mod symbolize;
 mod xcode;
 
 use anyhow::{Context, Result, ensure};
@@ -11,6 +12,7 @@ use camino::Utf8PathBuf;
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use output::Output;
 use serde::Deserialize;
+use std::process::ExitCode;
 
 #[derive(Parser)]
 #[command(name = "whit", version, about = "Build Rust libraries for native apps")]
@@ -25,6 +27,10 @@ enum Command {
     Build(Build),
     /// Check the component and toolchain without compiling or publishing.
     Doctor(doctor::Options),
+    /// Resolve Whit backtraces from stdin against matching local symbols.
+    Symbolize(symbolize::Options),
+    /// Show iOS and Android components side by side in a local browser page.
+    Stories(whit_stories::Options),
     /// Generate Whit Query models independently of the native build.
     #[command(subcommand)]
     Query(Query),
@@ -160,13 +166,22 @@ fn build(mut args: Build) -> Result<()> {
     platform::package(&args, &slices, &libraries, output.dir(), root)?;
     output.publish()?;
     println!("Built {} in {target}", project.name);
+    if args.release {
+        if slices.iter().any(platform::Slice::elf) {
+            println!("Archive {target}/symbols before the next build for 'whit symbolize'");
+        } else if args.platform == Platform::Ios {
+            println!("Archive the final app's Xcode dSYM for 'whit symbolize'");
+        }
+    }
     Ok(())
 }
 
-fn main() -> Result<()> {
+fn main() -> Result<ExitCode> {
     match Cli::parse().command {
-        Command::Build(args) => build(args),
-        Command::Doctor(args) => doctor::check(args),
+        Command::Build(args) => build(args)?,
+        Command::Doctor(args) => doctor::check(args)?,
+        Command::Symbolize(args) => symbolize::run(args)?,
+        Command::Stories(options) => return whit_stories::run(&options),
         Command::Query(Query::Generate {
             library,
             out_dir,
@@ -178,7 +193,8 @@ fn main() -> Result<()> {
             let roots = cargo::workspace_roots();
             let config = |name: &str| roots.get(name).map(|root| root.join("uniffi.toml"));
             whit_query_bindgen::generate(&library, output.dir(), component.as_deref(), &config)?;
-            output.publish()
+            output.publish()?;
         }
     }
+    Ok(ExitCode::SUCCESS)
 }

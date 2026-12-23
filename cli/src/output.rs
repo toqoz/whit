@@ -217,6 +217,10 @@ fn report(old: &Files, new: &Files) {
     let mut delta = 0;
     let mut found = false;
     for name in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
+        // Offline symbol files are not shipped with the native libraries.
+        if Utf8Path::new(name).starts_with("symbols") {
+            continue;
+        }
         if matches!(
             Utf8Path::new(name).extension(),
             Some("a" | "so" | "dylib" | "dll")

@@ -1,0 +1,29 @@
+name: Sync shuttle
+
+on:
+  pull_request:
+    paths:
+      - 'sync/src/worker.rs'
+      - 'sync/src/worker/**'
+      - 'sync/src/lib.rs'
+      - 'sync/src/driver.rs'
+      - 'sync/Cargo.toml'
+      - '.github/workflows/sync-shuttle.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  shuttle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal
+      - name: Explore worker thread interleavings
+        env:
+          RUSTUP_TOOLCHAIN: stable
+          RUSTFLAGS: --cfg shuttle
+        run: cargo test --locked -p whit-sync --lib worker::shuttle_tests

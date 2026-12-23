@@ -18,10 +18,16 @@ android {
         versionName = "1.0"
     }
     buildFeatures { compose = true }
+    sourceSets.getByName("debug").java.srcDir("../../../../tracing/android/src")
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
+}
+
+// Keep Rust names and line tables in the installed app for the Debug LogBox.
+androidComponents.onVariants(androidComponents.selector().withBuildType("debug")) {
+    it.packaging.jniLibs.keepDebugSymbols.add("**/libwhit_catalog.so")
 }
 
 kotlin {
@@ -29,6 +35,7 @@ kotlin {
     sourceSets.named("main") { kotlin.srcDirs("../../../../restore/kotlin/src/main/kotlin", "../../../../canvas/kotlin") }
 }
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation(project(":core"))
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))
     implementation("androidx.activity:activity-compose:1.10.1")

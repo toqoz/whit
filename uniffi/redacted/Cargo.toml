@@ -1,0 +1,12 @@
+[package]
+name = "whit-uniffi-redacted"
+version = "0.1.0"
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+description = "Opt out of unexpected error messages on the UniFFI boundary"
+publish = false
+
+[dependencies]
+# Generated calls and completion symbols are tested against this version.
+upstream = { package = "whit-uniffi-runtime", path = "../runtime" }

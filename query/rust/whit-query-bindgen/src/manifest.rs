@@ -141,18 +141,22 @@ pub(crate) fn reserved(
         let n = a.name;
         let command = format!("{n}Command");
         let outcome = format!("{n}Outcome");
+        let invocation = format!("{n}Invocation");
         b.named(&command);
+        b.named(&invocation);
         b.named(&outcome);
         b.call(&command, "rejects_overlap", &[]);
-        b.call(&command, "run_command", &["input"]);
+        b.call(&command, "begin", &["input"]);
+        b.call(&invocation, "execute", &[]);
         if a.traced {
-            b.call(&command, "run_command_traced", &["input", "parent"]);
+            b.call(&invocation, "execute_traced", &["parent"]);
         }
         b.variant(&outcome, "Busy", &[]);
         b.variant(&outcome, "Failed", &["reason"]);
         if swift {
             let value: &[&str] = if a.output { &["value"] } else { &[] };
             b.variant(&outcome, "Success", value);
+            b.variant(&outcome, "Indeterminate", &[]);
         }
     }
     if trace || actions.iter().any(|a| a.traced) {

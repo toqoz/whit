@@ -16,7 +16,7 @@ whit-canvas = { path = "../../canvas", features = ["uniffi"] }
 whit-tracing = { path = "../../tracing" }
 whit-query = { path = "../../query/rust/whit-query", features = ["position", "tracing"] }
 whit-query-uniffi = { path = "../../query/rust/whit-query-uniffi" }
-uniffi = "0.33"
+uniffi = { package = "whit-uniffi-runtime", path = "../../uniffi/runtime" }
 tracing = "0.1"
 
 [dev-dependencies]

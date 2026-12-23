@@ -10,7 +10,7 @@ use std::{
 };
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Backoff, Batch, Decision, Engine, Failure, Handler, Options, Outbox, OutboxScheduled,
+    Backoff, Batch, Decision, Engine, Failure, Handler, Options, Outbox, OutboxScheduled, Prepare,
     PullOutcome, Push, Revision, SCHEMA, Step, Worker,
 };
 
@@ -262,8 +262,8 @@ impl Push<String, String> for Sink {
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Option<String>, Error> {
-        Ok(Some(key.clone()))
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,
@@ -327,6 +327,98 @@ fn commits_start_pushes_from_the_first_write() {
     let mut sent = sent.lock().unwrap().clone();
     sent.sort();
     assert_eq!(sent, ["early", "late"]);
+    let left: i64 = db
+        .read(|tx| tx.one("SELECT count(*) FROM sync_outbox", [], |r| r.get(0)))
+        .unwrap();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn explicit_refresh_probes_the_outage_without_retrying_an_unrelated_delivery() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(dir.path().join("test.db"), Config::default(), &[SCHEMA]).unwrap();
+    db.write(|tx| NOTES.schedule(tx, "delayed".into(), "user"))
+        .unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = Sink(sent.clone());
+    let now = Instant::now();
+    let engine = Engine::new(Options {
+        clock: Arc::new(move || now),
+        ..Options::default()
+    });
+    let (give, take) = mpsc::channel::<Arc<Worker>>();
+    let (pulled, result) = mpsc::channel();
+    let mut first = true;
+    let worker = Arc::new(
+        engine
+            .spawn(handler(move |step| {
+                let Step::Push(batch) = step else {
+                    pulled.send(()).unwrap();
+                    return Ok(());
+                };
+                if std::mem::take(&mut first) {
+                    // Both the manual request and a new edit arrive before the
+                    // current push reports its delivery and outage failures.
+                    let mut pending = NOTES.deliveries(&db, &sink, batch);
+                    let delivery = pending.next().unwrap().unwrap();
+                    assert_eq!(
+                        take.recv_timeout(LONG).unwrap().refresh_and_wait(),
+                        whit_sync::RefreshOutcome::Deferred
+                    );
+                    db.write(|tx| NOTES.schedule(tx, "fresh".into(), "user"))
+                        .unwrap();
+                    delivery.settle(false).unwrap();
+                    return Err(Failure::Outage);
+                }
+                let mut pending = NOTES.deliveries(&db, &sink, batch);
+                while let Some(delivery) = pending.next().unwrap() {
+                    delivery.settle(true).unwrap();
+                }
+                Ok(())
+            }))
+            .unwrap(),
+    );
+    give.send(worker.clone()).unwrap();
+    result.recv_timeout(LONG).unwrap();
+    assert_eq!(*sent.lock().unwrap(), ["fresh"]);
+}
+
+/// A cancelled transport can drop a delivery and let the step go on. No
+/// input follows, so only the runner's backoff can send it again.
+#[test]
+fn a_dropped_delivery_is_sent_again_without_new_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let db =
+        Arc::new(Database::open(dir.path().join("test.db"), Config::default(), &[SCHEMA]).unwrap());
+    db.write(|tx| NOTES.schedule(tx, "a".into(), "user"))
+        .unwrap();
+    let (tried, attempts) = mpsc::channel();
+    let store = db.clone();
+    let mut n = 0;
+    let worker = Engine::new(options())
+        .spawn(handler(move |step| {
+            let Step::Push(batch) = step else {
+                return Ok(());
+            };
+            let sink = Sink(Arc::default());
+            let mut pending = NOTES.deliveries(&*store, &sink, batch);
+            while let Some(delivery) = pending.next().unwrap() {
+                n += 1;
+                // A retried delivery must not lose its retry either.
+                match n {
+                    1 | 3 => drop(delivery),
+                    2 => delivery.settle(false).unwrap(),
+                    _ => delivery.settle(true).unwrap(),
+                }
+                tried.send(n).unwrap();
+            }
+            Ok(())
+        }))
+        .unwrap();
+    for n in 1..=4 {
+        assert_eq!(attempts.recv_timeout(LONG), Ok(n));
+    }
+    worker.stop();
     let left: i64 = db
         .read(|tx| tx.one("SELECT count(*) FROM sync_outbox", [], |r| r.get(0)))
         .unwrap();

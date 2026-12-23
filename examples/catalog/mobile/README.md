@@ -4,6 +4,53 @@ The two app targets use the same Rust session with 10,000 in-memory records. The
 
 On a subsequent launch the apps can display up to 40 cached IDs from the initial public fixture while the session opens. Labels are reconstructed from the IDs. Search strings and edited names stay out of this cache. The sample uses a single demo account. Applications with multiple accounts must scope the cache and the model to their session.
 
+## Debug LogBox
+
+Both apps install a [local panic reporter](../../../tracing/native.md#local-panic-details).
+Debug also forwards the original report to LogBox.
+Use a fresh launch to trigger a caught Rust panic. Tap the banner, expand
+the backtrace, copy the report or clear it and keep using Catalog.
+
+| Platform | Trigger the demo | Keep only the system log |
+| --- | --- | --- |
+| [Android](../../../tracing/android/) | `adb shell am start -S -n dev.whit.catalog/.MainActivity --ez logbox true` | Append `--ez logboxOff true` |
+| [iOS](../../../tracing/swift/) | Add the Xcode launch argument `-whit-logbox-demo` | Add `-whit-logbox-off` |
+
+LogBox starts at the first frame matching the panic location.
+**Show earlier frames** reveals the calls before it. Copying always
+includes the complete stack.
+
+## Release panic logs
+
+Release omits LogBox, its history and the demo launch controls. The
+[Catalog hook](../src/diagnostics.rs) disables message capture before queuing
+the report and skips the previous hook. Logcat and OSLog retain the source
+location and image markers for [offline decoding](../../../cli/README.md#symbolize-a-panic).
+Keep the matching Android symbols or Xcode archive with each build.
+
+The mobile workflow sets `WHIT_CATALOG_CI_PANIC=1` **at build time** for
+its Release test apps only. Those builds trigger one caught panic when
+installing the hook. Both checks recover the panic line from the markers
+and reject the test payload in the system log. Leave the variable unset
+for ordinary builds.
+
+The iOS job sets the Swift compilation condition `WHIT_CATALOG_CI_PANIC`
+for the Release simulator fixture and launches it 20 times with
+`WHIT_CATALOG_CI_FATAL=1`. The panic escapes to UniFFI and the generated
+Swift `try!` ends the process. The job verifies that termination separately.
+
+For each PID, the job compares location and component frame counts at
+two points. The Swift sink increments a counter after `writePanicLine`
+returns. A temporary shared memory mapping holds only the PID and counters.
+After exit the job reads the public OSLog entries and tries to recover the
+panic site from the markers with the matching dSYM. A process can die
+between a log call and its counter update. The counts describe this run
+and do not guarantee persistence or complete stacks. At least 12 of 20
+exits must reach the sink with a location and component frames and leave
+both the location and a decodable panic site in OSLog. This threshold
+allows for scheduling delays. Missing instrumentation, a logged payload or
+failure to recover the final caught control fails the check.
+
 ## Build
 
 Run these commands in this directory. Both IDEs run [Whit Build](../../../cli)

@@ -8,11 +8,18 @@ license.workspace = true
 publish = false
 
 [dependencies]
+backtrace = "0.3.77"
+whit-stack-capture = { path = "stack-capture" }
+whit-uniffi = { path = "../uniffi" }
 tracing.workspace = true
 tracing-subscriber = { version = "0.3.22", default-features = false, features = ["fmt"] }
 ureq = { version = "3.1", default-features = false, optional = true }
 
+[target.'cfg(any(target_os = "linux", target_os = "android", target_os = "macos", target_os = "ios"))'.dependencies]
+findshlibs = "0.10.2"
+
 [dev-dependencies]
+runtime = { package = "whit-uniffi-runtime", path = "../uniffi/runtime" }
 uniffi = "0.33"
 whit-query-uniffi = { path = "../query/rust/whit-query-uniffi" }
 whit-query = { path = "../query/rust/whit-query", features = ["tracing"] }

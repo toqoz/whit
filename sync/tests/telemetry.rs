@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
-    Batch, Decision, Engine, Failure, Handler, Options, Outbox, Pull, PullOutcome, Push, Report,
-    Revision, Runner, Step, StepFailure, Worker,
+    Batch, Decision, Engine, Failure, Handler, Options, Outbox, Prepare, Pull, PullOutcome, Push,
+    Report, Revision, Runner, Step, StepFailure, Worker,
 };
 
 #[derive(Clone, Default)]
@@ -45,8 +45,9 @@ impl Push<String, String> for Transport {
     fn owner(&self) -> &str {
         "private-owner"
     }
-    fn prepare(&self, _: &Session<'_>, _: &String) -> Result<Option<String>, Error> {
-        unreachable!("immutable commands are already frozen")
+    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+        assert_eq!(key, "bad-edit", "immutable commands are already frozen");
+        Ok(Prepare::Reject("edit.invalid"))
     }
     fn apply(
         &self,
@@ -62,6 +63,122 @@ impl Push<String, String> for Transport {
             Decision::Retry
         })
     }
+}
+
+// Check events separately from the unit tests. Parallel scans there
+// can first register them on a thread without our scoped subscriber.
+#[test]
+fn report_unsupported_once_per_batch_and_recovery_only_after_commit() {
+    use whit_sync::{SCHEMA, events};
+
+    let dir = tempfile::tempdir().unwrap();
+    // Force the first move to fail at COMMIT, after reserve has succeeded.
+    let db = Database::open(
+        dir.path().join("test.db"),
+        Config::default(),
+        &[
+            SCHEMA,
+            "CREATE TABLE blocker(id INTEGER REFERENCES sync_outbox(seq)
+                DEFERRABLE INITIALLY DEFERRED)",
+        ],
+    )
+    .unwrap();
+    let sink = Transport;
+    let queue = Outbox::<String, String>::new("messages");
+    db.write(|tx| {
+        for key in ["a", "b", "c", "d"] {
+            queue.enqueue(tx, key.into(), sink.owner(), &key.to_owned())?;
+        }
+        tx.execute(
+            "UPDATE sync_outbox SET payload=x'ff' WHERE target IN ('a','b')",
+            [],
+        )?;
+        tx.execute(
+            "UPDATE sync_outbox SET payload_version=2 WHERE target IN ('c','d')",
+            [],
+        )?;
+        tx.execute(
+            "INSERT INTO blocker SELECT seq FROM sync_outbox WHERE target='a'",
+            [],
+        )?;
+        Ok(())
+    })
+    .unwrap();
+    // All four rows must be skipped, so one next() scans the entire batch.
+    let scan = |batch: &mut Batch| -> Result<(), Error> {
+        assert!(queue.deliveries(&db, &sink, batch).next()?.is_none());
+        Ok(())
+    };
+    let (tx, rx) = mpsc::channel();
+    let subscriber = whit_tracing::event_names(
+        &[
+            events::QUARANTINED,
+            events::UNSUPPORTED,
+            events::PREPARE_REJECTED,
+        ],
+        move |name| {
+            tx.send(name).unwrap();
+        },
+    );
+    tracing::subscriber::with_default(subscriber, || {
+        let mut batch = Batch::default();
+        assert!(scan(&mut batch).is_err());
+        assert_eq!(batch.quarantined, 0);
+        assert!(rx.try_recv().is_err());
+        db.write(|tx| tx.execute("DELETE FROM blocker", []).map(|_| ()))
+            .unwrap();
+        scan(&mut batch).unwrap();
+        scan(&mut batch).unwrap();
+        assert_eq!((batch.quarantined, batch.unsupported), (2, 2));
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            ["sync.quarantined", "sync.quarantined", "sync.unsupported"]
+        );
+        let mut next = Batch::default();
+        scan(&mut next).unwrap();
+        assert_eq!((next.quarantined, next.unsupported), (0, 2));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.unsupported"]);
+
+        // A deferred constraint can fail after prepare returned Reject.
+        db.write(|tx| {
+            queue.schedule(tx, "bad-edit".into(), sink.owner())?;
+            tx.execute(
+                "INSERT INTO blocker SELECT seq FROM sync_outbox WHERE target='bad-edit'",
+                [],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(scan(&mut next).is_err());
+        assert_eq!(next.rejected, 0);
+        assert!(rx.try_recv().is_err());
+        db.write(|tx| tx.execute("DELETE FROM blocker", []).map(|_| ()))
+            .unwrap();
+        scan(&mut next).unwrap();
+        scan(&mut next).unwrap();
+        assert_eq!(next.rejected, 1);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), ["sync.prepare_rejected"]);
+    });
+
+    let output = Capture::default();
+    let writer = output.clone();
+    let subscriber = whit_tracing::detailed_subscriber(move || writer.clone());
+    tracing::subscriber::with_default(subscriber, || {
+        db.write(|tx| queue.schedule(tx, "bad-edit".into(), sink.owner()))
+            .unwrap();
+        scan(&mut Batch::default()).unwrap();
+    });
+    let log = String::from_utf8(output.0.lock().unwrap().clone()).unwrap();
+    assert!(
+        log.lines()
+            .any(|line| line.contains("sync.prepare_rejected")
+                && line.contains(r#"reason="edit.invalid""#)),
+        "{log}"
+    );
+    assert!(
+        !log.contains("bad-edit") && !log.contains(sink.owner()),
+        "{log}"
+    );
 }
 
 #[test]
@@ -143,7 +260,7 @@ fn traces_cross_transport_without_exposing_payloads_or_leaking_context() {
                     .is_none()
             );
             if wake {
-                runner.notify();
+                drop(runner.start());
             }
             assert!(limited.next_push().is_none());
             assert_eq!(limited.batch.exhausted(), wake);

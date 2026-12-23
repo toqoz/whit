@@ -5,6 +5,8 @@ on:
     paths:
       - 'canvas/**'
       - 'cli/**'
+      - 'tracing/**'
+      - 'tools/test_symbolize_macos.py'
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -24,6 +26,8 @@ on:
     paths:
       - 'canvas/**'
       - 'cli/**'
+      - 'tracing/**'
+      - 'tools/test_symbolize_macos.py'
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -39,6 +43,7 @@ on:
       - 'examples/catalog/kotlin/FieldsFixture.kt'
       - 'tools/test_build.py'
       - '.github/workflows/mobile.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -92,7 +97,16 @@ jobs:
           test -f "$generated/debug/jniLibs/x86_64/libwhit_catalog.so"
           test ! -e "$generated/debug/jniLibs/arm64-v8a"
           for abi in arm64-v8a x86_64; do
-            test -f "$generated/release/jniLibs/$abi/libwhit_catalog.so"
+            lib="$generated/release/jniLibs/$abi/libwhit_catalog.so"
+            symbols="$generated/release/symbols/$abi/libwhit_catalog.so"
+            test -f "$lib"
+            test -f "$symbols"
+            build_id=$(readelf -n "$lib" | awk '/Build ID:/ { print $3 }')
+            test -n "$build_id"
+            test "$build_id" = "$(readelf -n "$symbols" | awk '/Build ID:/ { print $3 }')"
+            readelf -SW "$symbols" | grep -F ' .debug_line '
+            if readelf -SW "$lib" | grep -F ' .debug_line '; then exit 1; fi
+            if grep -aqF 'Catalog release probe' "$lib"; then exit 1; fi
           done
           # Studio builds can place the APK in intermediates. This is the only app build so far.
           apk=$(find build -type f -name '*.apk' -print -quit)
@@ -103,11 +117,14 @@ jobs:
           test -f "$generated/debug/jniLibs/arm64-v8a/libwhit_catalog.so"
           test ! -e "$generated/debug/jniLibs/x86_64"
       - name: Restore the full ABI list without cleaning
-        run: gradle -p examples/catalog/mobile/android :assembleDebug :core:assembleRelease
+        env:
+          WHIT_CATALOG_CI_PANIC: "1"
+        run: gradle -p examples/catalog/mobile/android :assembleDebug :testDebugUnitTest :assembleRelease :core:assembleRelease
       - name: Verify both native libraries and the generated client
         working-directory: examples/catalog/mobile/android
         run: |
           archive=core/build/outputs/aar/core-release.aar
+          if unzip -Z1 "$archive" | grep -E '(^|/)symbols/'; then exit 1; fi
           apk=$(find build/outputs/apk/debug -name '*.apk' -print -quit)
           for abi in arm64-v8a x86_64; do
             unzip -Z1 "$archive" | grep -Fx "jni/$abi/libwhit_catalog.so"
@@ -122,9 +139,48 @@ jobs:
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'whit/query/QueryPosition.class'
       - name: Reject incompatible UniFFI exports across ABIs
         run: python3 tools/test_build.py --android
-      - name: Check process restoration on Android
+      - name: Check restoration, Debug LogBox and Release panic logs on the emulator
         timeout-minutes: 12
-        run: bash examples/catalog/mobile/android/check-emulator.sh check-restore.py
+        run: |
+          sdk="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          # Sign only a temporary copy of the probe APK for this emulator.
+          signer=$(find "$sdk/build-tools" -name apksigner | sort -V | tail -1)
+          keytool -genkeypair -keystore "$RUNNER_TEMP/test.p12" -storepass android \
+            -keypass android -alias catalog -keyalg RSA -dname CN=Catalog -validity 1
+          "$signer" sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:android \
+            --out "$RUNNER_TEMP/probe.apk" examples/catalog/mobile/android/build/outputs/apk/release/*.apk
+          cargo build --locked -p whit-build
+          manager=$(find -L "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)
+          test -x "$manager"
+          export PATH="$(dirname "$manager"):$sdk/platform-tools:$PATH"
+          image="system-images;android-35;google_apis;x86_64"
+          sdkmanager "emulator" "$image" >/dev/null
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager --verbose create avd --name whit --package "$image" --device pixel_6 \
+            --path "$ANDROID_AVD_HOME/whit.avd" <<< no
+          test -f "$ANDROID_AVD_HOME/whit.avd/config.ini"
+          # Some command-line tools put the AVD pointer in the user's config tree.
+          printf 'path=%s\ntarget=android-35\n' "$ANDROID_AVD_HOME/whit.avd" > "$ANDROID_AVD_HOME/whit.ini"
+          "$sdk/emulator/emulator" -list-avds | grep -Fx whit
+          sudo chgrp "$(id -gn)" /dev/kvm
+          sudo chmod g+rw /dev/kvm
+          "$sdk/emulator/emulator" -avd whit -no-window -no-audio -no-boot-anim \
+            -no-snapshot -gpu swiftshader > "$RUNNER_TEMP/emulator.log" 2>&1 &
+          emulator_pid=$!
+          trap 'timeout 10 adb emu kill || true' EXIT
+          trap 'tail -60 "$RUNNER_TEMP/emulator.log" && timeout 10 adb logcat -d -b crash || true' ERR
+          deadline=$((SECONDS + 240))
+          until timeout 8 adb shell getprop sys.boot_completed | grep -q 1; do
+            kill -0 "$emulator_pid"
+            test "$SECONDS" -lt "$deadline"
+            sleep 2
+          done
+          adb shell input keyevent KEYCODE_WAKEUP
+          adb shell wm dismiss-keyguard
+          adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
+          python3 examples/catalog/mobile/android/check-restore.py
+          python3 examples/catalog/mobile/android/check-logbox.py "$RUNNER_TEMP/probe.apk"
   android-canvas:
     needs: changes
     if: needs.changes.outputs.canvas == 'true'
@@ -170,9 +226,13 @@ jobs:
           test -n "$apk"
           unzip -Z1 "$apk" | grep -Fx 'lib/x86_64/libwhit_catalog.so'
   ios:
-    needs: changes
+    # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
+    # runner, so pushes and pull requests no longer start this job. Run
+    # `bash check-mac.sh catalog` on a Mac before pushing, or start this
+    # workflow by hand.
+    if: github.event_name == 'workflow_dispatch'
     # Apple silicon builds the Rust targets faster; x86_64-apple-ios is still
-    # cross-compiled for the universal simulator library below.
+    # cross-compiled for the universal simulator library.
     runs-on: macos-15
     timeout-minutes: 35
     env:
@@ -188,28 +248,8 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - run: rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
       - uses: Swatinem/rust-cache@v2
         with:
           # Only main saves the cache, so pull requests cannot overwrite it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - name: Build the catalog from a clean checkout
-        working-directory: examples/catalog/mobile
-        run: |
-          (cd ios && xcodegen generate)
-          grep -q 'WhitModels.swift in Sources' ios/Catalog.xcodeproj/project.pbxproj
-          xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            ARCHS=arm64 CODE_SIGNING_ALLOWED=NO build
-      - name: Check Canvas composition on an iPhone simulator
-        if: needs.changes.outputs.canvas == 'true'
-        run: bash examples/catalog/mobile/ios/check-canvas.sh
-      - name: Package device and universal simulator libraries
-        run: |
-          cargo run --locked -p whit-build -- build ios --locked --xcframework \
-            --manifest-path examples/catalog/Cargo.toml --out-dir "$RUNNER_TEMP/component" \
-            --target aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios
-          framework="$RUNNER_TEMP/component/whit_catalog.xcframework"
-          test -f "$framework/Info.plist"
-          test -f "$framework/ios-arm64/Headers/module.modulemap"
-          xcrun lipo "$framework"/ios-*-simulator/libwhit_catalog.a -verify_arch arm64 x86_64
+      - run: bash check-mac.sh catalog canvas

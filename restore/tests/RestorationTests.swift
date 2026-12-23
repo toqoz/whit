@@ -24,6 +24,14 @@ struct RestorationTests {
     private let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     private var file: URL { dir.appendingPathComponent("window") }
 
+    @Test func aRestoredVisitKeepsItsExternalIdentifier() throws {
+        let visit = VisitID()
+        let data = try JSONEncoder().encode(visit)
+        let restored = try JSONDecoder().decode(VisitID.self, from: data)
+        #expect(restored.uuidString == visit.uuidString)
+        #expect(restored.uuidString != VisitID().uuidString)
+    }
+
     @Test func visitsSurviveInHiddenTabsAndNestedPresentations() async throws {
         defer { try? FileManager.default.removeItem(at: dir) }
         let session = try await Session.open(at: file, initial: Navigation())
