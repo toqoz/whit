@@ -3,17 +3,22 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright-core'
 
-test('Lit in Chromium', { timeout: 30000 }, async t => {
+/** Open a page on local files, without a server or network access. */
+async function open(t) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   t.after(() => browser.close())
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  // Load the example and its local modules without a server or network access.
   await page.route('http://whit.test/**', route => {
     const path = new URL(route.request().url()).pathname
     return route.fulfill({ path: fileURLToPath(new URL('..' + path, import.meta.url)) })
   })
+  return { page, errors }
+}
+
+test('Lit in Chromium', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t)
   await page.goto('http://whit.test/example/index.html')
   await t.test('Rust quantity and a local disclosure update together', async () => {
     const product = page.locator('product-view')
@@ -49,6 +54,43 @@ test('Lit in Chromium', { timeout: 30000 }, async t => {
   await t.test('release can remove the host or change its source again', async () => {
     assert.deepEqual((await run('duringRelease', true)).counts, [0, 0, 0])
     assert.deepEqual(await run('duringRelease', false), { value: '4', counts: [0, 0, 1] })
+  })
+  assert.deepEqual(errors, [])
+})
+
+test('Solid in Chromium', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t)
+  // The development build reports misuse of the graph on the console.
+  page.on('console', message => errors.push(message.text()))
+  const imports = {
+    'solid-js': '/node_modules/solid-js/dist/solid.dev.js',
+    '@solidjs/signals': '/node_modules/@solidjs/signals/dist/dev.js'
+  }
+  await page.route('http://whit.test/solid', route => route.fulfill({
+    contentType: 'text/html',
+    body: `<!doctype html><script type="importmap">${JSON.stringify({ imports })}</script>`
+  }))
+  await page.goto('http://whit.test/solid')
+  const run = name => page.evaluate(async name => {
+    const cases = await import('/dist/test/solid.js')
+    return cases[name]()
+  }, name)
+  await t.test('keep a reselected source, switch, batch notifications and dispose', async () => {
+    assert.deepEqual(await run('switching'), {
+      seen: [1, 3, 2, 5], kept: true, counts: [0, 1], disposed: 0
+    })
+  })
+  await t.test('a publication runs only its readers, and a memo stops equal results', async () => {
+    assert.deepEqual(await run('precision'), { component: 1, value: 3, parity: 1, local: 1 })
+  })
+  await t.test('the first read includes a notification sent while subscribing', async () => {
+    assert.deepEqual(await run('duringSubscription'), { seen: [2], listeners: 0 })
+  })
+  await t.test('a publication during a read runs the reader again', async () => {
+    assert.equal(await run('duringRead'), 2)
+  })
+  await t.test('a handler reads its own change from the source before Solid flushes', async () => {
+    assert.deepEqual(await run('inHandler'), { before: [1, 2], after: 2 })
   })
   assert.deepEqual(errors, [])
 })

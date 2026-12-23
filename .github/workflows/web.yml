@@ -27,7 +27,7 @@ jobs:
       - run: rustup target add wasm32-unknown-unknown
       - run: rustfmt --edition 2021 --check example/product.rs
       - run: npm ci --ignore-scripts
-      - name: Exercise the adapter in the runner’s Chrome
+      - name: Exercise the adapters in the runner’s Chrome
         run: |
           CHROMIUM=$(command -v google-chrome)
           export CHROMIUM
