@@ -215,7 +215,7 @@ not observe the return value of a poll that starts no work.
 
 The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
 second command on Linux with stable Rust for PRs touching the Driver, its
-models, the Runner, the Query Store and its pagers, Whit Machine or that workflow. The
+models, the Runner, the Query Store and its pagers, the Canvas Presenter, Whit Machine or that workflow. The
 [Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
 interleavings for PRs touching the worker. TLC remains a local check.
 
@@ -298,6 +298,32 @@ even one a later write overtook, a settled window is a gap-free run of the
 current rows, rows stay ordered, the history stays bounded, a discard clears
 every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.
+
+## Check Canvas delivery
+
+```sh
+cargo test --locked -p whit-canvas --lib model -- --nocapture
+```
+
+The [Presenter model](canvas/src/model.rs) drives the real Presenter with one
+slot that is at one of two places or absent, two scopes, two viewport sizes
+and no viewport. The application moves the slot, the host adopts or discards
+the frame it holds, replies a second time, reconfigures, detaches and
+reconnects, and one pointer goes down on the adopted frame or on the
+candidate and is released. Nothing is budgeted: revisions only grow, so the
+graph keeps their roles and closes at 586 states.
+
+The reference is what the host was handed and what it adopted. It checks that
+the host never holds two candidates, an unchanged slot is not offered again, a
+reply or a new scope, viewport or connection returns the frame that is due at
+once, every frame carries the current scope, a newer revision and the current
+slot, a late reply changes nothing, input sees the layout of the adopted frame
+and of a current candidate and of no other, and a pointer lasts exactly until
+it is released, the scope or viewport changes, the host reconnects, a scene
+without its slot is adopted or the frame it went down on is discarded.
+
+It does not drag. The [contract tests](canvas/tests/contract.rs) cover the
+latched origin of a drag, overlapping slots and exact edges.
 
 ## Check restoration saves
 

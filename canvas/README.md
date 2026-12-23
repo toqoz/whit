@@ -80,6 +80,8 @@ assert!(screen.adopt(b.revision).is_none());
    never be applied. Both return any required correction immediately.
    The [delivery state machine](src/delivery.rs) ignores late replies.
    Reconnect if the host lost a candidate. Use a new scope for a new visit.
+   A new scope, viewport or connection drops the layout of every earlier
+   frame, including a candidate the host still holds.
 3. Capture one pointer with `begin` using the displayed revision and stage
    coordinates. The first `drag` latches the visual key of the revision
    mounted at recognition. The touch-down point and rectangle stay fixed.
@@ -87,8 +89,9 @@ assert!(screen.adopt(b.revision).is_none());
    release get the basis from `drag` even if no move arrived, apply the
    final position and consume the operation with `end`. Cancel on an action change.
 4. Implement `Model::cancel` to drop provisional state and `Model::stop` to
-   also end transient animation. A change of scope or viewport stops input.
-   Adopting a scene without the captured slot cancels its operation.
+   also end transient animation. A change of scope or viewport stops input,
+   and so does reconnecting. Adopting a scene without the captured slot
+   cancels its operation. So does discarding the frame it began on.
 
 The presenter retains hit regions and keys for at most two revisions.
 The host acknowledges UI adoption independently of display scanout.

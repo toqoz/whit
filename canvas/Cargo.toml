@@ -9,3 +9,6 @@ publish = false
 
 [dependencies]
 uniffi = { version = "0.33", optional = true }
+
+[dev-dependencies]
+whit-machine = { path = "../machine" }

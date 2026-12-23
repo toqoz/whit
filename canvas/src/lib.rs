@@ -3,6 +3,8 @@
 uniffi::setup_scaffolding!();
 
 mod delivery;
+#[cfg(test)]
+mod model;
 mod presenter;
 pub use presenter::{Capture, Model, Presenter};
 

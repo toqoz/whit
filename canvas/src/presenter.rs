@@ -33,6 +33,7 @@ pub struct Capture<K> {
     pub y: f64,
 }
 
+#[cfg_attr(test, derive(Clone))]
 struct Pointer<K> {
     slot: String,
     down: i64,
@@ -41,6 +42,7 @@ struct Pointer<K> {
 }
 
 /// One mounted host with one outstanding frame and one pointer.
+#[cfg_attr(test, derive(Clone))]
 pub struct Presenter<M: Model> {
     pub model: M,
     delivery: Delivery<M::Key>,

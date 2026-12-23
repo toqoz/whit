@@ -182,6 +182,24 @@ SUITES[("whit-query", "scheduler::model::admission")] = [
     ]
 ]
 
+# The Canvas Presenter: frames offered, replies, reconfiguration and a pointer.
+DELIVERY = "canvas/src/delivery.rs"
+PRESENTER = "canvas/src/presenter.rs"
+REQUEST = "if self.pending.is_some() || self.shown.as_ref().is_some_and(|s| s.key == *key) {"
+SUITES[("whit-canvas", "model::delivery_and_capture")] = [
+    ("OneCandidate", REQUEST, "if self.shown.as_ref().is_some_and(|s| s.key == *key) {", DELIVERY),
+    ("UnchangedSkips", REQUEST, "if self.pending.is_some() {", DELIVERY),
+    ("CorrectionImmediate", "            self.model.cancel();\n        }\n        self.offer()",
+     "            self.model.cancel();\n        }\n        None", PRESENTER),
+    ("LateIgnored", ".is_none_or(|s| s.revision() != revision)", ".is_none()", DELIVERY),
+    ("AdoptedIsHit", "self.shown.as_ref().filter(|s| s.revision == revision)", "None", DELIVERY),
+    ("StaleNotHit", "self.pending = self.pending.map(|s| Pending::Invalidated(s.revision()));", "",
+     DELIVERY),
+    ("CaptureLifetime", "Effect::Stop => return self.stop(),", "Effect::Stop => return self.offer(),",
+     PRESENTER),
+    ("FrameIsCurrent", "scene.frame(self.scope(), revision)", "scene.frame(0, revision)", PRESENTER),
+]
+
 
 def check(root, suite, expected=None):
     package, test = suite if isinstance(suite, tuple) else ("whit-sync", suite)

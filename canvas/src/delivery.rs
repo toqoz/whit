@@ -2,6 +2,7 @@
 //! Moving ownership keeps state transitions independent of slot count.
 use crate::{CanvasRect, Viewport};
 
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Snapshot<K> {
     pub revision: i64,
     pub key: K,
@@ -21,6 +22,7 @@ impl<K> Snapshot<K> {
 // A revision already handed to the UI cannot be overwritten. A change of
 // scope or coordinate system invalidates its geometry immediately, but the
 // host still owes us a decision unless it reconnects.
+#[cfg_attr(test, derive(Clone))]
 enum Pending<K> {
     Ready(Snapshot<K>),
     Invalidated(i64),
@@ -50,6 +52,7 @@ pub(crate) enum Effect {
     Discarded(i64),
 }
 
+#[cfg_attr(test, derive(Clone))]
 pub(crate) struct Delivery<K> {
     pub scope: i64,
     pub viewport: Option<Viewport>,
