@@ -17,6 +17,30 @@ async function open(t) {
   return { page, errors }
 }
 
+test('Lit and Solid views of one Rust product', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t)
+  await page.goto('http://whit.test/example/index.html')
+  const [lit, solid] = [page.locator('#lit'), page.locator('#solid')]
+  const click = (view, name) => view.getByRole('button', { name }).click()
+  // The Lit view keeps its text in a shadow root.
+  const text = view => view.evaluate(el =>
+    (el.querySelector('product-view')?.shadowRoot ?? el).textContent)
+  await click(solid, 'Details')
+  assert.equal(await solid.locator('output').innerText(), 'Total: $3.00')
+  assert.equal(await lit.locator('output').count(), 0)
+  await click(solid, 'Add')
+  await click(lit, 'Add')
+  await click(lit, 'Details')
+  for (const view of [lit, solid]) {
+    assert.match(await text(view), /Tea × 3/)
+    assert.equal(await view.locator('output').innerText(), 'Total: $9.00')
+  }
+  await click(solid, 'Details')
+  assert.equal(await solid.locator('output').count(), 0)
+  assert.equal(await lit.locator('output').count(), 1)
+  assert.deepEqual(errors, [])
+})
+
 test('Lit in Chromium', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t)
   await page.goto('http://whit.test/example/index.html')

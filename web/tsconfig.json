@@ -2,6 +2,8 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
+    "jsx": "preserve",
+    "jsxImportSource": "@solidjs/web",
     "strict": true,
     "noImplicitOverride": true,
     "verbatimModuleSyntax": true,
@@ -9,5 +11,5 @@
     "declaration": true,
     "outDir": "dist"
   },
-  "include": ["*.ts", "example/*.ts", "test/*.ts"]
+  "include": ["*.ts", "example/*.ts", "example/*.tsx", "test/*.ts"]
 }

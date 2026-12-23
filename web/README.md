@@ -19,11 +19,21 @@ npm run build
 python3 -m http.server --bind 127.0.0.1
 ```
 
-Open [the product](http://127.0.0.1:8000/example/). Expand Details and add
-a unit of tea. [Rust](example/product.rs) owns quantity and pricing.
-[The view](example/product.ts) owns the disclosure. The total is a template
-function with no subscription of its own. The example uses an in-memory
-Wasm instance and hand-written bindings. Reloading resets it.
+Open [the product](http://127.0.0.1:8000/example/). The page shows it in Lit
+and in Solid. Add a unit of tea in one view and the other follows. Expand
+Details and only that view opens.
+
+- [Rust](example/product.rs) owns quantity and pricing.
+- [The product](example/product.ts) binds it by hand and publishes snapshots.
+  It imports no view library.
+- [The Lit view](example/lit.ts) and [the Solid view](example/solid.tsx) each
+  own their disclosure. In both the total has no subscription of its own.
+
+The example uses an in-memory Wasm instance. Reloading resets it.
+
+There is no bundler. `tsc` checks and compiles everything except the JSX,
+which [a short script](example/jsx.mjs) passes to Solid's compiler. In an
+app built with Vite, use `@solidjs/vite-plugin` instead.
 
 ## Implement a source
 
@@ -67,23 +77,14 @@ return the same instance until its input changes.
 ## Observe from Solid
 
 Call `observe` once in a component. It returns an accessor, like a signal.
-The view of the example product becomes:
 
 ```tsx
-import { createSignal, Show } from 'solid-js'
-import { observe } from './whit-solid.js'
+const item = observe(() => props.product)
 
-function ProductView(props: { product: Product }) {
-  const item = observe(() => props.product)
-  const [expanded, setExpanded] = createSignal(false)
-
-  return <>
-    Tea × {item().quantity}
-    <button onClick={() => props.product.adjust(1)}>Add</button>
-    <button onClick={() => setExpanded(on => !on)}>Details</button>
-    <Show when={expanded()}>{total(item().subtotal)}</Show>
-  </>
-}
+return <>
+  Tea × {item().quantity}
+  <Show when={expanded()}><Total cents={item().subtotal} /></Show>
+</>
 ```
 
 The component runs once. A publication runs again only the expressions that
