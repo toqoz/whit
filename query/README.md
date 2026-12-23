@@ -162,6 +162,55 @@ unsubscribes on deinitialization. See the executable
 [Swift](../examples/catalog/swift/Snapshots.swift) and
 [Kotlin](../examples/catalog/kotlin/Snapshots.kt) examples.
 
+### Sharing an instance between screens
+
+When several screens open the same document, give them one model.
+`SharedInstances` in [Swift](swift/SharedInstances.swift) and
+[Kotlin](kotlin/src/main/kotlin/whit/query/SharedInstances.kt) creates one
+instance per key and shares it. Keep one per account and use it on the UI
+thread. The two platforms count differently and follow the same rules.
+
+- A key returns the existing instance while it is reusable. Otherwise it gets
+  a new one, and screens on the old one keep it until they leave.
+- An instance is released once, after its last screen leaves and work that
+  outlives the screen finishes. Reopening it before then returns the same one.
+- To keep an instance longer, for example with its undo history, the app takes
+  a use of its own: a `Lease` from `acquire` in Kotlin, a strong reference in
+  Swift.
+
+```swift
+let drafts = SharedInstances<DraftID, DraftModel> { $0.reusable }
+
+_draft = State(initialValue: account.drafts.value(for: id) { DraftModel(id) })
+```
+
+Swift holds instances weakly, because SwiftUI can run a view's `init` and
+discard the result. A running task that captures the model keeps it alive.
+Release resources in `deinit`. When the account ends, drop its
+`SharedInstances`. Screens and tasks that still have a model keep it.
+
+```kotlin
+val drafts = SharedInstances<DraftId, DraftModel>({ it.reusable }) { it.close() }
+
+val draft = rememberShared(account.drafts, id) { DraftModel(id) } ?: return
+DisposableEffect(draft) {
+    draft.open()
+    onDispose { draft.flush() }
+}
+```
+
+Kotlin counts uses. Wrap a save in `hold(model)`, taken before the screen
+leaves and closed in a finally block. When the account ends, call `close()`.
+It refuses new uses with null and ends every `Lease`, the app's included, while
+a `hold` still delays the release until it closes.
+
+[rememberShared](kotlin/src/main/retain/whit/query/RememberShared.kt) keeps the
+instance while the Activity is recreated. It uses `retain`, so it needs
+Compose 1.10 and `androidx.compose.runtime:runtime-retain`. It is not in the
+JVM artifact. Add `kotlin/src/main/retain` to the Android source directories.
+If Compose discards the first render after a recreation, the instance is
+released once and the next render creates a new one.
+
 ## Recovery events
 
 With the `tracing` feature enabled, `whit_query::events` exposes exact

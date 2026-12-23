@@ -86,3 +86,22 @@ listOf("MainKt", "LifecycleCheckKt").forEach { entry ->
     }
     tasks.check { dependsOn(runner) }
 }
+
+// rememberShared needs Compose 1.10 for retain, newer than the rest of the
+// adapter, so it is compiled and checked apart and is not in the jar.
+val retain by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+kotlin.sourceSets.named("retain") { kotlin.srcDirs("src/main/retain", "src/retain/kotlin") }
+dependencies {
+    listOf("runtime", "runtime-retain").forEach {
+        "retainImplementation"("androidx.compose.runtime:$it-desktop:1.10.0")
+    }
+    "retainImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2")
+}
+val runRetainCheck by tasks.registering(JavaExec::class) {
+    mainClass.set("RetainCheckKt")
+    classpath = retain.runtimeClasspath
+}
+tasks.check { dependsOn(runRetainCheck) }
