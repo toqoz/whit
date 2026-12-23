@@ -50,7 +50,10 @@ boot_log="$(mktemp)"
 xcrun simctl bootstatus "$device" -b >"$boot_log" 2>&1 &
 boot_pid=$!
 
-xcodegen generate
+# Start XcodeGen from its real path. Through a link, as in a Nix profile, it
+# cannot find its setting presets and writes a project without a product name.
+generator=$(type -P xcodegen) || { echo "test-ios.sh needs xcodegen on PATH" >&2; exit 1; }
+"$(realpath "$generator")" generate
 project=(-project RestoreLab.xcodeproj -scheme RestoreLab)
 # A generic destination keeps the build from waiting on the booting
 # simulator, and building only the host architecture halves the work.

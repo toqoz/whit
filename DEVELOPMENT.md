@@ -33,7 +33,13 @@ need one. Run them on a Mac before pushing a change they cover.
 ```sh
 bash check-mac.sh                 # all three
 bash check-mac.sh restore         # or name the ones to run
+bash check-mac.sh -v catalog      # print everything, as CI does
 ```
+
+It prints each step and the result. When a check fails it prints the end of
+that check's log and where the whole log is. A second run on the same Mac
+stops at once, because both would use the same simulator and replace each
+other's app.
 
 | Check | Run it after changing | It covers |
 | --- | --- | --- |
