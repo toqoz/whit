@@ -258,7 +258,8 @@ the source version it saw.
 It checks that no value read before a discard is shown after it, a kept
 previous value is marked and opted into, an idle observer shows the current
 source or a failure no write has overtaken, an error from a cancelled read
-stays hidden, every visible change is notified, a key has one read at a time,
+stays hidden, every successful read since the last discard is shown even if a
+write overtook it, every visible change is notified, a key has one read at a time,
 the idle cache stays bounded, only a switch to a key without data, error or
 read waits for the debounce, only the interval or another observer's read ends
 that wait, and admission agrees with the deadline and pause. Every observer
@@ -283,7 +284,7 @@ failed and malformed reads and up to two concurrent reads interleave. It
 checks that an idle window is a gap-free slice of the current rows that
 contains the leading visible row, every window shown as its own data keeps
 that row even while a later write overtakes its read, a shown window never
-turns empty, a shift seeks a visible row rather than the head, restoration points at that row or its
+turns empty, every successful read that has that row is shown, a shift seeks a visible row rather than the head, restoration points at that row or its
 successor, a scroll to an edge row moves the window, a position is offered
 only for a settled window, a malformed read never replaces a window, every
 visible change is notified, and every observer eventually settles. The

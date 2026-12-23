@@ -91,6 +91,7 @@ QUERY = {
         ("OneReadPerKey", PENDING, "            e.stale\n"),
     ],
     "model::pause_and_failures": [
+        ("ReadShown", "        if current || sample {\n", "        if current {\n"),
         ("DiscardFence", "            e.error = None;\n            e.panicked = false;\n        }",
          "            e.panicked = false;\n        }"),
         ("DiscardFence", "            e.error = None;\n            e.panicked = false;\n        }",
@@ -131,6 +132,7 @@ PAGING = {
          "window.has_after && len - range.end < self.margin;"),
         ("AnchorRestored", "        if entry.data.is_none() {\n            if at_edge",
          "        if false {\n            if at_edge"),
+        ("ReadShown", "misses(window, target, self.cursor) && *target != key.anchor {", "*target != key.anchor {"),
         ("PositionOnlyWhenSettled", "            || snapshot.phase != crate::Phase::Idle\n", "\n"),
         ("KeepsDisplay", "entry.data.clone().or_else(|| w.previous.clone());", "entry.data.clone();"),
         ("ShiftSeeksRow", "                key.anchor = position.anchor.clone();", "                key.anchor = None;"),

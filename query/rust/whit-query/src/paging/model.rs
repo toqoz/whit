@@ -252,6 +252,7 @@ impl Sim {
         let now = *now;
         let before = [0, 1].map(|o| ids[o].and_then(|id| pager.snapshot(id, now)));
         let mut malformed = None;
+        let mut finished = None;
         match action {
             Observe(o) => {
                 ids[o] = Some(pager.observe(0, None, now));
@@ -324,7 +325,16 @@ impl Sim {
                 let job = jobs[slot].take().unwrap();
                 let source = world.reads[slot].take().unwrap();
                 let result = match outcome {
-                    Read => Ok(read(job.key(), source)),
+                    Read => {
+                        let window = read(job.key(), source);
+                        finished = Some((
+                            window,
+                            [0, 1].map(|o| {
+                                ids[o].is_some_and(|id| pager.store.watches[&id].key == *job.key())
+                            }),
+                        ));
+                        Ok(read(job.key(), source))
+                    }
                     Fail => Err("failed"),
                     Malformed => {
                         malformed = Some(job.key().clone());
@@ -397,6 +407,15 @@ impl Sim {
                     position == first.filter(|_| settled).map(|r| (view.filter, r)),
                     path
                 );
+            }
+            // Edits can overtake every read. Each success still shows, unless
+            // it lost the leading row and the observer seeks that row again.
+            if let Some((window, waiting)) = &finished
+                && waiting[o]
+                && !super::misses(window, &view.anchor, |r| *r)
+            {
+                let read = shown.value.as_ref() == Some(&shape(window)) && !shown.previous;
+                check!("ReadShown", read, path);
             }
             if let Some(key) = &malformed {
                 let old = before[o]
