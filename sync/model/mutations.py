@@ -192,6 +192,10 @@ SUITES[("whit-canvas", "model::delivery_and_capture")] = [
     ("CorrectionImmediate", "            self.model.cancel();\n        }\n        self.offer()",
      "            self.model.cancel();\n        }\n        None", PRESENTER),
     ("LateIgnored", ".is_none_or(|s| s.revision() != revision)", ".is_none()", DELIVERY),
+    ("SameConfigIgnored", "if self.scope == scope && self.viewport == viewport {", "if false {", DELIVERY),
+    # A late reply is ignored the same way, but the repeated configuration comes first.
+    ("SameConfigIgnored", "Effect::Ignore => return None,",
+     "Effect::Ignore => { self.model.cancel(); return None; }", PRESENTER),
     ("AdoptedIsHit", "self.shown.as_ref().filter(|s| s.revision == revision)", "None", DELIVERY),
     ("StaleNotHit", "self.pending = self.pending.map(|s| Pending::Invalidated(s.revision()));", "",
      DELIVERY),

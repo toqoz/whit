@@ -87,6 +87,8 @@ enum Action {
     Resize,
     /// The stage leaves the screen: no viewport.
     Detach,
+    /// The host reports the scope and viewport it already reported.
+    Repeat,
     Reconnect,
     Press {
         candidate: bool,
@@ -149,7 +151,7 @@ impl Sim {
         Self {
             presenter: Presenter::new(app),
             knob: At(0),
-            scope: 1,
+            scope: 0,
             wide: None,
             candidate: None,
             shown: None,
@@ -189,14 +191,16 @@ impl Sim {
     }
 
     /// Everything a host can observe without changing anything.
-    fn observed(&self) -> (Vec<[bool; 2]>, bool) {
+    fn observed(&self) -> (Vec<[bool; 2]>, [bool; 3]) {
         let revisions = [
             self.candidate.map(|c| c.revision),
             self.shown.map(|s| s.0),
             self.late,
         ];
         let hits = revisions.into_iter().flatten().map(|r| self.hits(r));
-        (hits.collect(), self.presenter.captured())
+        let app = &self.presenter.model;
+        let input = [self.presenter.captured(), app.cancelled, app.stopped];
+        (hits.collect(), input)
     }
 
     /// The scope or the viewport changed: nothing mounted is valid any more.
@@ -244,7 +248,7 @@ impl Sim {
             Late { adopt: false } => s.presenter.discard(s.late.unwrap()),
             Reset | Resize | Detach => {
                 match action {
-                    Reset => s.scope = 3 - s.scope,
+                    Reset => s.scope = 1 - s.scope,
                     Resize => s.wide = Some(!s.wide.unwrap_or(true)),
                     _ => s.wide = None,
                 }
@@ -252,6 +256,7 @@ impl Sim {
                 stops = true;
                 s.presenter.configure(s.scope, s.viewport())
             }
+            Repeat => s.presenter.configure(s.scope, s.viewport()),
             Reconnect => {
                 s.invalidate();
                 if let Some(candidate) = s.candidate.take() {
@@ -290,6 +295,17 @@ impl Sim {
                 return s;
             }
         };
+
+        // "A change of scope or viewport stops input", so the same ones
+        // again change nothing.
+        if action == Repeat {
+            check!(
+                "SameConfigIgnored",
+                reply.is_none() && s.observed() == before,
+                s.path
+            );
+            return s;
+        }
 
         // "The delivery state machine ignores late replies."
         if matches!(action, Late { .. }) {
@@ -364,7 +380,7 @@ impl Sim {
     }
 
     fn steps(&self) -> Vec<(Action, Self)> {
-        let mut actions = vec![Reset, Resize, Reconnect];
+        let mut actions = vec![Reset, Resize, Repeat, Reconnect];
         actions.extend(
             [At(0), At(1), Hidden]
                 .into_iter()
@@ -410,6 +426,7 @@ fn delivery_and_capture() {
         Reset,
         Resize,
         Detach,
+        Repeat,
         Reconnect,
         Press { candidate: false },
         Press { candidate: true },
@@ -423,10 +440,7 @@ fn delivery_and_capture() {
             .edges()
             .any(|(from, b, _)| from.press.is_some() && a == b)
     };
-    assert!(
-        [Adopt, Discard, Reset, Resize, Detach, Reconnect]
-            .into_iter()
-            .all(held)
-    );
+    let ways = [Adopt, Discard, Reset, Resize, Detach, Repeat, Reconnect];
+    assert!(ways.into_iter().all(held));
     println!("{} states", graph.len());
 }

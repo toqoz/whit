@@ -91,7 +91,8 @@ assert!(screen.adopt(b.revision).is_none());
 4. Implement `Model::cancel` to drop provisional state and `Model::stop` to
    also end transient animation. A change of scope or viewport stops input,
    and so does reconnecting. Adopting a scene without the captured slot
-   cancels its operation. So does discarding the frame it began on.
+   cancels its operation. So does discarding the frame it began on or
+   was first dragged on.
 
 The presenter retains hit regions and keys for at most two revisions.
 The host acknowledges UI adoption independently of display scanout.
