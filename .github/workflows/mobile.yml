@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
     paths:
+      - 'canvas/**'
       - 'cli/**'
       - 'tracing/**'
       - 'tools/test_symbolize_macos.py'
@@ -16,11 +17,14 @@ on:
       - 'restore/swift/**'
       - 'Package.swift'
       - 'examples/catalog/swift/ManualDirectory.swift'
+      - 'examples/catalog/swift/FieldsFixture.swift'
       - 'examples/catalog/kotlin/ManualDirectory.kt'
+      - 'examples/catalog/kotlin/FieldsFixture.kt'
       - 'tools/test_build.py'
       - '.github/workflows/mobile.yml'
   pull_request:
     paths:
+      - 'canvas/**'
       - 'cli/**'
       - 'tracing/**'
       - 'tools/test_symbolize_macos.py'
@@ -34,7 +38,9 @@ on:
       - 'restore/swift/**'
       - 'Package.swift'
       - 'examples/catalog/swift/ManualDirectory.swift'
+      - 'examples/catalog/swift/FieldsFixture.swift'
       - 'examples/catalog/kotlin/ManualDirectory.kt'
+      - 'examples/catalog/kotlin/FieldsFixture.kt'
       - 'tools/test_build.py'
       - '.github/workflows/mobile.yml'
   workflow_dispatch:
@@ -45,6 +51,29 @@ concurrency:
   group: mobile-${{ github.ref }}
   cancel-in-progress: true
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      canvas: ${{ steps.diff.outputs.canvas }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # Compare the checked-out merge result with the base. If the base
+          # is unavailable (e.g. a new branch), run the checks.
+          if git diff --quiet "$BASE" HEAD -- canvas examples/catalog/src/canvas examples/catalog/src/canvas.rs \
+              examples/catalog/mobile 'examples/catalog/Cargo.*' 'examples/catalog/*/FieldsFixture.*' \
+              .github/workflows/mobile.yml ':(exclude)examples/catalog/mobile/android/check-restore.py'; then
+            echo "canvas=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "canvas=true" >> "$GITHUB_OUTPUT"
+          fi
   android:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -103,6 +132,7 @@ jobs:
           done
           unzip -p "$archive" classes.jar > "$RUNNER_TEMP/catalog.jar"
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'uniffi/whit_catalog/SearchQueries.class'
+          jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'uniffi/whit_canvas/CanvasFrame.class'
           # A standalone AAR must still carry its Query runtime, not require an
           # unpublished adapter artifact from an included Gradle build.
           jar tf "$RUNNER_TEMP/catalog.jar" | grep -Fx 'whit/query/QueryDriver.class'
@@ -151,6 +181,27 @@ jobs:
           adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
           python3 examples/catalog/mobile/android/check-restore.py
           python3 examples/catalog/mobile/android/check-logbox.py "$RUNNER_TEMP/probe.apk"
+  android-canvas:
+    needs: changes
+    if: needs.changes.outputs.canvas == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - run: rustup target add x86_64-linux-android
+      - run: gradle -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
+      - name: Check Canvas composition and timing on Android
+        timeout-minutes: 12
+        run: bash examples/catalog/mobile/android/check-emulator.sh check-canvas.py check-timing.py
   android-direct:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -177,7 +228,7 @@ jobs:
   ios:
     # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
     # runner, so pushes and pull requests no longer start this job. Run
-    # `bash check-mac.sh catalog` on a Mac before pushing, or start this
+    # `bash check-mac.sh catalog canvas` on a Mac before pushing, or start this
     # workflow by hand.
     if: github.event_name == 'workflow_dispatch'
     # Apple silicon builds the Rust targets faster; x86_64-apple-ios is still
@@ -201,4 +252,4 @@ jobs:
         with:
           # Only main saves the cache, so pull requests cannot overwrite it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bash check-mac.sh catalog
+      - run: bash check-mac.sh catalog canvas

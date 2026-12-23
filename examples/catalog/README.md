@@ -2,6 +2,9 @@
 
 A small Rust prefix search with Swift and Kotlin clients. This standalone Cargo workspace keeps UniFFI and its generator out of the core dependency graph.
 
+The [mobile canvas experiment](mobile#try-ordered-canvas-layers) uses the same
+build to try a Rust draw list with native views between drawing commands.
+
 ## Run the contract checks
 
 For Swift, install Rust and Swift 6. For Kotlin with Compose, run `gradle -p query/kotlin build` from the repository root with Rust, Gradle 8.14.3 and JDK 17 or 21. This generates the bindings and executes both the JVM client and a headless Compose lifecycle check. The standalone Kotlin script uses the Kotlin CLI, JDK and [JNA](https://github.com/java-native-access/jna). From this directory run either check separately or omit the argument to run both.
@@ -78,3 +81,9 @@ On macOS, use Xcode 16 or later to compile the SwiftUI view. On Linux, the Swift
 [Device sample projects](mobile) use a searchable, editable fixture shared by both hosts. Run `WHIT_BENCH=1 bash check.sh both` with the dependencies above to compare direct manualWindow calls against observeAt, runOne, snapshot and unsubscribe. The script builds the Rust library in release mode and optimizes Swift. The Kotlin path runs on the JVM with JNA.
 
 Both paths call the same in-memory reader, alternate order and compare every returned row. After 20 warmups each path times 100 windows of 250 records. Reported microseconds include the binding and host conversion. Each path must perform exactly one source read per window. This microbenchmark excludes reactive dispatch, UI rendering and scrolling. The separate functional checks prepend ten rows, verify the anchor, confirm unchanged payload omission and search the updated collection.
+
+The same flag measures a Prism drag from each host through the generated
+bindings. A changed stop includes the projected mesh, frame decoding and
+the acknowledgement call. A second drag at the same coordinate returns no
+frame. Both paths report nanoseconds over 3,000 samples after 1,000 warmups.
+This measures CPU work on the host and excludes mobile UI and GPU timing.

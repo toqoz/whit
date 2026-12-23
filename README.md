@@ -37,6 +37,7 @@ that read `Products`.
 | [**Sync**](sync/README.md) | Save an edit and queue it for delivery in one transaction. |
 | [**Restore**](restore/README.md) | Choose which screens and fields survive app recreation. No Rust required. |
 | [**Tracing**](tracing/README.md) | Follow a tap from the native UI through Rust to SQL. |
+| [**Canvas**](canvas/README.md) | Place native views between drawing commands. Experimental. |
 | [**Stories**](stories/README.md) | Compare and use SwiftUI and Compose components side by side in a browser. |
 | [**Web**](web/README.md) | Observe local snapshots in TypeScript, with an optional Lit adapter (experimental). |
 | [**Build**](cli/README.md) | Build a Rust library and generate matching Swift or Kotlin bindings. |

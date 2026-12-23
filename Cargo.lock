@@ -1703,6 +1703,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "whit-canvas"
+version = "0.1.0"
+dependencies = [
+ "uniffi",
+ "whit-machine",
+]
+
+[[package]]
 name = "whit-machine"
 version = "0.1.0"
 

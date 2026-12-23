@@ -28,6 +28,18 @@ class MainActivity : ComponentActivity() {
         installDiagnostics(intent, fresh = savedInstanceState == null)
         setContent {
             MaterialTheme {
+                if (intent.getBooleanExtra("canvasTiming", false)) {
+                    CanvasTiming()
+                    return@MaterialTheme
+                }
+                if (intent.getBooleanExtra("fields", false)) {
+                    FieldsDemo()
+                    return@MaterialTheme
+                }
+                if (intent.getBooleanExtra("canvas", false)) {
+                    CanvasDemo()
+                    return@MaterialTheme
+                }
                 var catalog by remember { mutableStateOf<Catalog?>(null) }
                 LaunchedEffect(Unit) {
                     withContext(Dispatchers.IO) {

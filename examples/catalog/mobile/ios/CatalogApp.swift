@@ -102,8 +102,16 @@ struct CatalogApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RestorationHost(initial: CatalogNavigation()) { session in
-                DirectoryEntry().visitScope(session.navigation.directory, in: session)
+            Group {
+                if ProcessInfo.processInfo.arguments.contains("-fields") {
+                    FieldsDemo()
+                } else if ProcessInfo.processInfo.arguments.contains("-canvas") {
+                    CanvasDemo()
+                } else {
+                    RestorationHost(initial: CatalogNavigation()) { session in
+                        DirectoryEntry().visitScope(session.navigation.directory, in: session)
+                    }
+                }
             }
             #if DEBUG
             .whitLogBox(Self.logBox)

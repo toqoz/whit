@@ -31,7 +31,7 @@ that waited 15 minutes, so no push or pull request starts the checks that
 need one. Run them on a Mac before pushing a change they cover.
 
 ```sh
-bash check-mac.sh                 # all three
+bash check-mac.sh                 # all four
 bash check-mac.sh restore         # or name the ones to run
 bash check-mac.sh -v catalog      # print everything, as CI does
 ```
@@ -44,6 +44,7 @@ other's app.
 | Check | Run it after changing | It covers |
 | --- | --- | --- |
 | `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
+| `canvas` | `canvas`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone |
 | `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
 | `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup. Also needs the Android SDK and the Android CLI |
 
@@ -60,8 +61,8 @@ It last passed with Xcode 27.3 and iOS 27.2.
 | Needed | By | Notes |
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
-| Xcode with an iOS simulator runtime | All | `catalog` picks an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
-| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `restore` | CI pins 2.49.1 |
+| Xcode with an iOS simulator runtime | All | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `canvas`, `restore` | CI pins 2.49.1 |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36` and `build-tools;35.0.0` | `stories` | Set `ANDROID_HOME` |
 | `adb` and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download) as `android` on PATH | `stories` | The Android CLI must offer `apksim`. 1.1.17205650 does and 1.1.16919734 does not |
@@ -70,10 +71,10 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
-| `~/.rustup` | `catalog` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
-| The newest installed iPhone simulator | `catalog` | The Catalog app, left installed on a simulator left running |
-| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed on simulators left running |
-| `~/Library/Developer/Xcode/DerivedData` | `restore` | The RestoreLab build and test results |
+| `~/.rustup` | `catalog`, `canvas` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
+| The newest installed iPhone simulator | `catalog`, `canvas` | The Catalog app, and for `canvas` its UI test runner, left installed |
+| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed |
+| `~/Library/Developer/Xcode/DerivedData` | `canvas`, `restore` | The build and the test results |
 | `~/.android/cli/packs` | `stories` | The apksim pack, about 280 MB, downloaded by the Android CLI on first use |
 | `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
 | `~/.cargo` and `target/` | All | Cargo's registry and build output |
@@ -214,7 +215,7 @@ not observe the return value of a poll that starts no work.
 
 The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
 second command on Linux with stable Rust for PRs touching the Driver, its
-models, the Runner, the Query Store and its pagers, Whit Machine or that workflow. The
+models, the Runner, the Query Store and its pagers, the Canvas Presenter, Whit Machine or that workflow. The
 [Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
 interleavings for PRs touching the worker. TLC remains a local check.
 
@@ -298,6 +299,33 @@ even one a later write overtook, a settled window is a gap-free run of the
 current rows, rows stay ordered, the history stays bounded, a discard clears
 every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.
+
+## Check Canvas delivery
+
+```sh
+cargo test --locked -p whit-canvas --lib model -- --nocapture
+```
+
+The [Presenter model](canvas/src/model.rs) drives the real Presenter with one
+slot that is at one of two places or absent, two scopes, two viewport sizes
+and no viewport. The application moves the slot, the host adopts or discards
+the frame it holds, replies a second time, reconfigures, reports the same
+configuration again, detaches and reconnects, and one pointer goes down on the adopted frame or on the
+candidate and is released. Nothing is budgeted: revisions only grow, so the
+graph keeps their roles and closes at 586 states.
+
+The reference is what the host was handed and what it adopted. It checks that
+the host never holds two candidates, an unchanged slot is not offered again, a
+reply or a new scope, viewport or connection returns the frame that is due at
+once, every frame carries the current scope, a newer revision and the current
+slot, a late reply or an unchanged configuration changes nothing, input sees the layout of the adopted frame
+and of a current candidate and of no other, and a pointer lasts exactly until
+it is released, the scope or viewport changes, the host reconnects, a scene
+without its slot is adopted or the frame it went down on is discarded.
+
+It does not drag, cancel an operation or call `stop`, and it probes one
+decided frame at a time. The [contract tests](canvas/tests/contract.rs) cover
+the latched origin of a drag, overlapping slots and exact edges.
 
 ## Check restoration saves
 

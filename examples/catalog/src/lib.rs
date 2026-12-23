@@ -1,6 +1,8 @@
 //! Generated search and paging bindings for a sample catalog.
 uniffi::setup_scaffolding!();
+whit_canvas::uniffi_reexport_scaffolding!();
 whit_tracing::export!();
+pub mod canvas;
 mod diagnostics;
 pub mod directory;
 pub mod feed;

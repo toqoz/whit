@@ -32,7 +32,7 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
 
 kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    sourceSets.named("main") { kotlin.srcDir("../../../../restore/kotlin/src/main/kotlin") }
+    sourceSets.named("main") { kotlin.srcDirs("../../../../restore/kotlin/src/main/kotlin", "../../../../canvas/kotlin") }
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")
@@ -40,4 +40,6 @@ dependencies {
     implementation(platform("androidx.compose:compose-bom:2025.09.00"))
     implementation("androidx.activity:activity-compose:1.10.1")
     implementation("androidx.compose.material3:material3")
+    implementation("androidx.compose.ui:ui-tooling-preview")
+    debugImplementation("androidx.compose.ui:ui-tooling")
 }

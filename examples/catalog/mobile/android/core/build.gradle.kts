@@ -8,9 +8,10 @@ plugins {
 val catalog = rootProject.layout.projectDirectory.dir("../..")
 val repository = catalog.dir("../..")
 
-// The manual comparison shares one Kotlin file with the JVM contract tests.
+// The manual comparison and fixed preview share sources with the JVM contract tests.
 val manual by tasks.registering(Sync::class) {
     from(catalog.file("kotlin/ManualDirectory.kt"))
+    from(catalog.file("kotlin/FieldsFixture.kt"))
     into(layout.buildDirectory.dir("generated/manual"))
 }
 kotlin {

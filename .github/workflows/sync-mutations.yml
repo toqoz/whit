@@ -8,6 +8,7 @@ on:
       - 'sync/src/driver/**'
       - 'sync/model/**'
       - 'query/rust/whit-query/src/**'
+      - 'canvas/src/**'
       - 'machine/**'
       - '.github/workflows/sync-mutations.yml'
 
