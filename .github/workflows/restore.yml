@@ -1,23 +1,8 @@
 name: Whit Restore
+# GitHub's arm64 Macs often cancel a job that waited 15 minutes for a runner,
+# so nothing starts this workflow on its own. Run `bash check-mac.sh restore`
+# on a Mac before pushing, or start this workflow by hand.
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'examples/restore/ios/**'
-      - 'restore/swift/**'
-      - 'restore/tests/**'
-      - 'Package.swift'
-      - '.github/workflows/restore.yml'
-  pull_request:
-    paths:
-      - 'examples/restore/ios/**'
-      - 'restore/swift/**'
-      - 'restore/tests/**'
-      - 'Package.swift'
-      - '.github/workflows/restore.yml'
-  schedule:
-    # Nightly, so the iPad layout is checked even when main does not change.
-    - cron: '0 18 * * *'
   workflow_dispatch:
 permissions:
   contents: read
@@ -29,13 +14,13 @@ jobs:
       cancel-in-progress: true
     strategy:
       fail-fast: false
-      # Pull requests run the iPhone tests split across two jobs to keep each
-      # job near five minutes. main, the nightly run and manual runs also run
-      # the iPad tests in one job.
+      # The iPhone tests are split across two jobs to keep each one near
+      # five minutes. The iPad tests run in one job.
       matrix:
-        include: ${{ fromJSON(github.event_name == 'pull_request'
-          && '[{"device":"iphone","shard":"1"},{"device":"iphone","shard":"2"}]'
-          || '[{"device":"iphone","shard":"1"},{"device":"iphone","shard":"2"},{"device":"ipad","shard":"all"}]') }}
+        include:
+          - { device: iphone, shard: "1" }
+          - { device: iphone, shard: "2" }
+          - { device: ipad, shard: all }
     # Apple silicon: the iOS 26 simulator on the Intel image took 20-55 s per
     # launch and intermittently timed out UI queries.
     runs-on: macos-15
