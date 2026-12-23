@@ -72,10 +72,10 @@ The checks also write outside this checkout.
 | `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
 | `~/.cargo` and `target/` | All | Cargo's registry and build output |
 
-`catalog` crashes the Catalog app on purpose, 20 times in the Release
-fixture, to check that the panic survives. macOS reports each one in a
-"Catalog quit unexpectedly" window and a file in
-`~/Library/Logs/DiagnosticReports`. They are expected and safe to ignore.
+`catalog` ends the Catalog app on purpose, 20 times in the Release fixture,
+to check that the panic survives. The fixture detaches its crash port first,
+so macOS shows no "Catalog quit unexpectedly" window. Some of the reports
+still reach `/Library/Logs/DiagnosticReports`.
 
 ## Packages
 
