@@ -85,10 +85,8 @@ jobs:
           distribution: temurin
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "9.9.4"
-      - run: gradle -p query/kotlin build generatePomFileForJvmPublication
-      - run: gradle -p restore/kotlin check jar
+      - run: ./gradlew -p query/kotlin build generatePomFileForJvmPublication
+      - run: ./gradlew -p restore/kotlin check jar
       - name: Verify adapter licenses
         run: |
           for jar in query/kotlin/build/libs/*.jar restore/kotlin/build/libs/*.jar; do

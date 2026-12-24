@@ -129,8 +129,8 @@ session: the system ending the app restores, the user closing it starts over.
 Store only small, non-sensitive fields and identifiers. Use durable storage for documents and
 anything that must survive task removal.
 
-From the repository root run `gradle -p restore/kotlin check jar` with Java 17
-or 21 and Gradle 9.9. Add the main JAR from `restore/kotlin/build/libs` to
+From the repository root run `./gradlew -p restore/kotlin check jar` with Java 17
+or 21. Add the main JAR from `restore/kotlin/build/libs` to
 a Compose app, or include the Kotlin sources. Checks rebuild headless Compose
 trees from saved registries and use the real Navigation 3 decorator. They do
 not launch an Android device.

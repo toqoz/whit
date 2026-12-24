@@ -94,14 +94,14 @@ xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
 
 ### Android
 
-Use JDK 17 or 21, Gradle 9.9, Android SDK 36 and the NDK. Set
+Use JDK 17 or 21, Android SDK 36 and the NDK. Set
 `ANDROID_NDK_HOME` to your NDK root or install the NDK selected by the Android
 Gradle plugin. Open `android` in Android Studio and press Run after installing
 the Rust targets. Gradle runs Whit Build without a separate preparation step.
 
 ```sh
 rustup target add aarch64-linux-android x86_64-linux-android
-gradle -p android :assembleDebug :core:assembleRelease
+../../../gradlew -p android :assembleDebug :core:assembleRelease
 ```
 
 For a single ABI, add `-PwhitAbis=arm64-v8a` or `-PwhitAbis=x86_64`. The app

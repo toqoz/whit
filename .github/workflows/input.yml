@@ -9,6 +9,8 @@ on:
       - 'query/**/FieldText*'
       - 'query/**/RememberEdit.kt'
       - examples/catalog/mobile/android/check-emulator.sh
+      - gradlew
+      - 'gradle/**'
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,10 +30,8 @@ jobs:
           distribution: temurin
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
       - run: rustup target add x86_64-linux-android
-      - run: gradle -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
+      - run: ./gradlew -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
       - timeout-minutes: 12
         run: bash examples/catalog/mobile/android/check-emulator.sh check-japanese.py
   ios:
