@@ -7,7 +7,7 @@ import WhitQuery
 /// unconfirmed. The log has each step in order.
 struct NoteFieldDemo: View {
     struct Setup {
-        /// EditedText, or a plain binding to compare.
+        /// EditBinding, or a plain binding to compare.
         let edited: Bool
         /// A TextEditor instead of a TextField.
         let multiline: Bool
@@ -32,7 +32,7 @@ struct NoteFieldDemo: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             if setup.edited {
-                EditedText(draft.text, edit: draft.editText) { input($0) }
+                EditBinding(draft.text, edit: draft.editText) { input($0) }
             } else {
                 input($draft.text)
             }

@@ -240,11 +240,11 @@ A field can show older text than its model until it is drawn again. If
 another screen or a pull changes the text in that gap, the next input is
 typed over the old text and would erase the change. `FieldText` remembers
 what one field shows, so that each edit reaches the model with the text it
-was typed over. It needs no Whit query. `EditedText` and `rememberEdit` use
+was typed over. It needs no Whit query. `EditBinding` and `rememberEdit` use
 it for the platforms' own fields.
 
 ```swift
-EditedText(draft.title, edit: draft.editTitle) { TextField("Title", text: $0) }
+EditBinding(draft.title, edit: draft.editTitle) { TextField("Title", text: $0) }
 ```
 
 ```kotlin

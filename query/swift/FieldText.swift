@@ -2,7 +2,7 @@
 
 /// The text one field shows, which can be older than its model's text until
 /// the field is drawn again. Give each field its own. A field that draws
-/// itself uses this directly. EditedText wraps a SwiftUI field.
+/// itself uses this directly. EditBinding wraps a SwiftUI field.
 @_Concurrency.MainActor
 public final class FieldText {
     /// What the field shows now.
@@ -67,8 +67,8 @@ public final class FieldText {
 import SwiftUI
 
 /// Binds a SwiftUI field to a model's text and gives each edit the text it
-/// was typed over: `EditedText(draft.text, edit: draft.editText) { TextField("Title", text: $0) }`
-public struct EditedText<Content: SwiftUI.View>: SwiftUI.View {
+/// was typed over: `EditBinding(draft.text, edit: draft.editText) { TextField("Title", text: $0) }`
+public struct EditBinding<Content: SwiftUI.View>: SwiftUI.View {
     private let text: Swift.String
     private let edit: (Swift.String, Swift.String) -> Swift.Bool
     private let content: (SwiftUI.Binding<Swift.String>) -> Content
