@@ -305,9 +305,14 @@ before the edit: `draft.editTitle(new, from: old)`, in Kotlin
 A field bound to the property is not fully covered. After a change from
 outside reaches the model, the field shows the old text until the platform
 redraws it. Input in that gap is sent with the new text as its base, so it
-still replaces the change. An open IME composition may lengthen the gap. If
-losing that change matters, use a field that keeps its own text and calls
-`editTitle`.
+still replaces the change. The gap ends at the next redraw, also while a
+Japanese conversion is open: SwiftUI and Compose then drop the unconfirmed
+text and show the change. If losing the change matters, remember the text the
+field was drawn from and pass it to `editTitle`, as the Catalog's
+[SwiftUI](../examples/catalog/mobile/ios/NoteFieldDemo.swift) and
+[Compose](../examples/catalog/mobile/android/src/main/java/dev/whit/catalog/NoteFieldDemo.kt)
+fields do. Their tests type on real Japanese keyboards in a simulator and an
+emulator.
 
 ```swift
 let drafts = SharedPool<DraftID, DraftModel> { $0.reusable }

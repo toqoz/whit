@@ -2,6 +2,7 @@ package dev.whit.catalog
 
 import android.os.SystemClock
 import android.util.Log
+import android.view.inputmethod.EditorInfo
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material3.*
@@ -17,17 +18,19 @@ import uniffi.whit_catalog.*
 /**
  * A title field over the generated NoteModel. Another screen changes the title
  * one second after the field first ends with [after], which an IME test types
- * and leaves unconfirmed. The log has each step in order.
+ * and leaves unconfirmed. With [early], the conversion is also confirmed before
+ * Compose can redraw the field. The log has each step in order.
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-internal fun NoteFieldDemo(based: Boolean, after: String) {
+internal fun NoteFieldDemo(based: Boolean, after: String, early: Boolean) {
     val scope = rememberCoroutineScope()
     val notes = remember { Notes() }
     val outside = remember { notes.editor(1u).apply { edit(state().title, "", false) } }
     val model = remember { NoteModel(scope, { AutoCloseable {} }) { notes.editor(1u) } }
     val log = remember { mutableStateListOf<String>() }
     val focus = remember { FocusRequester() }
+    val view = LocalView.current
     var changed by remember { mutableStateOf(false) }
     val start = remember { SystemClock.uptimeMillis() }
     fun note(event: String) {
@@ -41,13 +44,20 @@ internal fun NoteFieldDemo(based: Boolean, after: String) {
     }
     LaunchedEffect(model.state != null) { if (model.state != null) focus.requestFocus() }
     fun typed(text: String) {
-        note("typed $text -> ${outside.state().title}")
+        note("typed $text saved ${outside.state().title}")
         if (!changed && text.endsWith(after)) {
             changed = true
             scope.launch {
                 delay(1_000)
                 outside.edit(outside.state().title, "Outside", false)
                 note("changed")
+                if (early) {
+                    // The listener posts to this scope. A frame cannot run
+                    // between its delivery and the next lines.
+                    while (model.title != "Outside") yield()
+                    note("early")
+                    view.onCreateInputConnection(EditorInfo())!!.commitText("東京", 1)
+                }
             }
         }
     }
@@ -66,7 +76,7 @@ internal fun NoteFieldDemo(based: Boolean, after: String) {
                 held[0] = it
             } else model.title = it
             typed(it)
-        }, Modifier.fillMaxWidth().testTag("note-title").focusRequester(focus),
+        }, Modifier.fillMaxWidth().testTag("note-title").focusRequester(focus), singleLine = true,
             onTextLayout = {
                 val text = it.layoutInput.text.text
                 if (text != drawn[0]) note("drawn $text")

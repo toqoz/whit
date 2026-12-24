@@ -29,7 +29,10 @@ class MainActivity : ComponentActivity() {
         setContent {
             MaterialTheme {
                 intent.getStringExtra("note")?.let { field ->
-                    NoteFieldDemo(based = field == "based", after = intent.getStringExtra("after") ?: "Late")
+                    NoteFieldDemo(
+                        based = field == "based", after = intent.getStringExtra("after") ?: "Late",
+                        early = intent.getBooleanExtra("early", false),
+                    )
                     return@MaterialTheme
                 }
                 if (intent.getBooleanExtra("canvasTiming", false)) {
