@@ -5,6 +5,8 @@ import subprocess
 import time
 from xml.etree import ElementTree
 
+from keyboard import keyboard_shown
+
 PACKAGE = "dev.whit.catalog"
 FRONT = "Move stripe behind"
 BACK = "Bring stripe forward"
@@ -117,7 +119,7 @@ def check_fields():
     assert point(ui["field-a"])[1] > point(ui["field-b"])[1]
     shell("input", "text", "5")  # No tap after the swap.
     fields("15", "3", "field-a")
-    if "mInputShown=true" in shell("dumpsys", "input_method"):
+    if keyboard_shown():
         shell("input", "keyevent", "KEYCODE_BACK")
 
     shell("input", "tap", *point(fields("15", "3")["Hide A"]))
@@ -142,7 +144,7 @@ if __name__ == "__main__":
     wait_for(answer="")
     shell("input", "text", "7")
     wait_for(answer="7")
-    if "mInputShown=true" in shell("dumpsys", "input_method"):
+    if keyboard_shown():
         shell("input", "keyevent", "KEYCODE_BACK")
 
     buttons, *_ = wait_for(FRONT, 1, "7")

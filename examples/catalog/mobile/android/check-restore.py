@@ -4,6 +4,8 @@ import subprocess
 import time
 from xml.etree import ElementTree
 
+from keyboard import keyboard_shown
+
 PACKAGE = "dev.whit.catalog"
 PRODUCT = "Product 100500"
 
@@ -65,7 +67,7 @@ def restart_in_background():
 
 
 def hide_keyboard():
-    if "mInputShown=true" in shell("dumpsys", "input_method"):
+    if keyboard_shown():
         shell("input", "keyevent", "KEYCODE_BACK")
 
 
@@ -136,7 +138,7 @@ if __name__ == "__main__":
     # The post dialog can leave the IME up. A swipe over a gesture keyboard
     # types into the search field instead of scrolling the list.
     for _ in range(10):
-        if "mInputShown=true" not in shell("dumpsys", "input_method"):
+        if not keyboard_shown():
             break
         shell("input", "keyevent", "KEYCODE_BACK")
         time.sleep(0.5)
