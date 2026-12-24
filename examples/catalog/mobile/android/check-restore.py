@@ -4,14 +4,10 @@ import subprocess
 import time
 from xml.etree import ElementTree
 
-from keyboard import keyboard_shown
+from device import keyboard_shown, shell
 
 PACKAGE = "dev.whit.catalog"
 PRODUCT = "Product 100500"
-
-
-def shell(*args):
-    return subprocess.check_output(["adb", "shell", *map(str, args)], text=True, timeout=35).strip()
 
 
 def launch():

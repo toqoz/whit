@@ -1,19 +1,14 @@
 """Exercise the composed screen on the API 35 emulator with Catalog installed."""
 import re
 import struct
-import subprocess
 import time
 from xml.etree import ElementTree
 
-from keyboard import keyboard_shown
+from device import adb, keyboard_shown, shell
 
 PACKAGE = "dev.whit.catalog"
 FRONT = "Move stripe behind"
 BACK = "Bring stripe forward"
-
-
-def shell(*args):
-    return subprocess.check_output(["adb", "shell", *map(str, args)], text=True, timeout=35).strip()
 
 
 def point(node, x=0.5, y=0.5):
@@ -55,7 +50,7 @@ def check_pixels(panel, front, previous=None):
     gold, blue = (255, 207, 101), (18, 48, 71)
     outside = inside = None
     for _ in range(8):
-        data = subprocess.check_output(["adb", "exec-out", "screencap"], timeout=20)
+        data = adb("exec-out", "screencap", text=False, timeout=20)
         width, height, fmt, _space = struct.unpack_from("<4I", data)
         assert fmt in (1, 2), (width, height, fmt, len(data))
         if len(data) != 16 + width * height * 4:
