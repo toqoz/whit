@@ -1,8 +1,9 @@
 # Whit for Android
 
 Apply the plugin to an Android application or library module. The mobile
-workflow covers the existing AGP 8.12.3/Kotlin Android library and a direct
-AGP 9.5.1/built-in Kotlin application. In the Android project's
+workflow builds a library and a direct application with AGP 9.5.1 and its
+built-in Kotlin. AGP 8 with the Kotlin Android plugin still has its own path in
+the plugin, but no workflow builds it. In the Android project's
 `settings.gradle.kts`, add the Whit checkout to `pluginManagement`.
 
 ```kotlin

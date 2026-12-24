@@ -87,7 +87,7 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.14.3"
+          gradle-version: "9.9.4"
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Check Studio ABI selection and release isolation
         working-directory: examples/catalog/mobile/android
@@ -196,7 +196,7 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.14.3"
+          gradle-version: "9.9.4"
       - run: rustup target add x86_64-linux-android
       - run: gradle -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
       - name: Check Canvas composition and timing on Android
@@ -215,7 +215,7 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "9.9.0"
+          gradle-version: "9.9.4"
       - run: rustup target add x86_64-linux-android
       - name: Build an AGP 9 application with built-in Kotlin
         working-directory: cli/gradle/tests/android-app
