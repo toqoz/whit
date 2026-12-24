@@ -65,7 +65,7 @@ It last passed with Xcode 27.3 and iOS 27.2.
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
 | Xcode with an iOS simulator runtime | All | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `canvas`, `input-ios`, `restore` | CI pins 2.49.1 |
-| Gradle 8.14.3, JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
+| JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `build-tools;36.0.0`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | [gradlew](gradlew) downloads Gradle. Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36` and `build-tools;35.0.0` | `stories` | Set `ANDROID_HOME` |
 | `adb` and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download) as `android` on PATH | `stories` | The Android CLI must offer `apksim`. 1.1.17205650 does and 1.1.16919734 does not |
@@ -74,6 +74,7 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
+| `~/.gradle` | `input-android` | Gradle itself and the libraries of the build |
 | `~/.rustup` | `catalog`, `canvas`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` and `aarch64-linux-android` targets, added on the first run |
 | The newest installed iPhone simulator | `catalog`, `canvas` | The Catalog app, and for `canvas` its UI test runner, left installed |
 | An iPhone simulator named Whit Japanese input | `input-ios` | Created with a Japanese keyboard and deleted afterwards |
@@ -96,9 +97,9 @@ still reach `/Library/Logs/DiagnosticReports`.
   uses [whit-query-bindgen](query/rust/whit-query-bindgen) to generate models.
 - **Swift** — Add the [root package](Package.swift) and select WhitQuery,
   WhitRestore or both. Run `swift test` to check restoration.
-- **Kotlin** — Run `gradle -p query/kotlin build` for the [JVM library](query/README.md#build-the-jvm-artifact).
+- **Kotlin** — Run `./gradlew -p query/kotlin build` for the [JVM library](query/README.md#build-the-jvm-artifact).
   The host supplies a compatible Compose runtime and foundation. Run
-  `gradle -p restore/kotlin check jar` for [standalone restoration](restore/kotlin/README.md).
+  `./gradlew -p restore/kotlin check jar` for [standalone restoration](restore/kotlin/README.md).
 
 ## Work on Stories
 
@@ -310,7 +311,7 @@ is notified, and every observer eventually settles.
 ## Check the shared pool
 
 ```sh
-gradle -p query/kotlin build
+./gradlew -p query/kotlin build
 ```
 
 The [pool check](examples/catalog/kotlin/Pool.kt) runs the real Kotlin
@@ -327,7 +328,7 @@ place of a recreated Activity. The Swift pool has examples only.
 ## Check the text a field shows
 
 ```sh
-gradle -p query/kotlin check
+./gradlew -p query/kotlin check
 bash examples/catalog/check.sh swift
 cargo test --manifest-path examples/catalog/Cargo.toml edits
 ```

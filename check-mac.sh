@@ -139,11 +139,10 @@ input-ios() {
 }
 
 input-android() {
-    need gradle input-android
     export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
     rustup target add aarch64-linux-android
     step "Build the Catalog for an arm64 emulator"
-    gradle -p examples/catalog/mobile/android -PwhitAbis=arm64-v8a :assembleDebug
+    ./gradlew -p examples/catalog/mobile/android -PwhitAbis=arm64-v8a :assembleDebug
     step "Convert Japanese text on an Android emulator of its own"
     bash examples/catalog/mobile/android/check-emulator.sh check-japanese.py
 }

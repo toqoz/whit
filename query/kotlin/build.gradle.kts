@@ -1,6 +1,6 @@
 plugins {
-    kotlin("jvm") version "2.2.21"
-    kotlin("plugin.compose") version "2.2.21"
+    kotlin("jvm") version "2.4.21"
+    kotlin("plugin.compose") version "2.4.21"
     `java-library`
     `maven-publish`
 }
@@ -76,6 +76,8 @@ dependencies {
         "net.java.dev.jna:jna:5.18.1"
     ).forEach { testImplementation(it) { isTransitive = false } }
 }
+// The checks are programs that run below, so the test task has nothing to find.
+tasks.test { failOnNoDiscoveredTests = false }
 listOf("MainKt", "LifecycleCheckKt").forEach { entry ->
     val runner = tasks.register<JavaExec>("run$entry") {
         dependsOn(tasks.testClasses)
