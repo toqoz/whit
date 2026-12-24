@@ -31,6 +31,49 @@ fun checkLiveModel() = runBlocking {
     check(model.title == "Te" && model.pinned && model.state?.title == "Te")
     until { window.title == "Te" && window.pinned }
 
+    // Every order of typing and redrawing in two fields that lag behind.
+    for (merge in listOf(false, true)) {
+        notes.mergeTitles(merge)
+        for (path in 0 until 1024) {
+            window.title = "m"
+            until { model.title == "m" }
+            val models = listOf(model, window)
+            val held = arrayOf("m", "m")
+            var typed = 0
+            for (step in generateSequence(path) { it / 4 }.take(5)) {
+                val field = step % 2
+                val shown = models[field]
+                if (step / 2 % 2 == 0) {
+                    held[field] = shown.title
+                    continue
+                }
+                val latest = models.maxBy { it.state!!.sequence }.title
+                val key = 'a' + typed++
+                val next = held[field] + key
+                shown.editTitle(next, from = held[field])
+                val got = shown.title
+                when {
+                    held[field] == latest -> check(got == next)
+                    merge -> check(got.toSet() == latest.toSet() + key && got.length == latest.length + 1)
+                    else -> check(got == latest)
+                }
+                held[field] = next
+            }
+            until { model.title == window.title }
+        }
+    }
+    notes.mergeTitles(false)
+    window.title = "Te"
+    until { model.title == "Te" }
+
+    // A model that has not heard the new title sets only the pin.
+    model.title = "Tea"
+    window.pinned = false
+    check(window.title == "Tea" && !window.pinned)
+    until { !model.pinned }
+    model.pinned = true
+    until { window.pinned }
+
     // An operation refuses input and other operations until it ends.
     model.title = " Tea "
     notes.holdWrites(true)

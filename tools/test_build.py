@@ -301,8 +301,8 @@ pub struct Source { listeners: whit_query::live::Listeners<Shown> }
 impl Source {
     #[uniffi::constructor]
     pub fn new() -> Arc<Self> { Arc::default() }
-    pub fn state(&self) -> Shown { self.edit(String::new(), false, false) }
-    pub fn edit(&self, guard: String, is_on: bool, object: bool) -> Shown { Shown { sequence: 1, guard, is_on, object } }
+    pub fn state(&self) -> Shown { self.edit(String::new(), false, false, false) }
+    pub fn edit(&self, guard: String, base_is_on: bool, is_on: bool, object: bool) -> Shown { let _ = base_is_on; Shown { sequence: 1, guard, is_on, object } }
     pub fn command(&self) -> Arc<SubmitCommand> { SubmitCommand::new() }
 }
 

@@ -1,4 +1,5 @@
 //! A note editor shared by the screens showing the same note.
+use crate::edits;
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use whit_query::{
@@ -32,6 +33,7 @@ pub struct Notes {
     /// Lets the host checks look at a write while it runs.
     held: Mutex<bool>,
     released: Condvar,
+    merge: Mutex<bool>,
 }
 
 #[uniffi::export]
@@ -84,9 +86,22 @@ impl Notes {
         *self.held.lock().unwrap() = held;
         self.released.notify_all();
     }
+
+    /// Merge titles typed at once instead of keeping the first.
+    pub fn merge_titles(&self, merge: bool) {
+        *self.merge.lock().unwrap() = merge;
+    }
 }
 
 impl Notes {
+    fn policy(&self) -> edits::Policy {
+        if *self.merge.lock().unwrap() {
+            edits::merge
+        } else {
+            edits::keep_outside
+        }
+    }
+
     fn wait(&self) {
         let held = self.held.lock().unwrap();
         drop(self.released.wait_while(held, |held| *held).unwrap());
@@ -170,10 +185,14 @@ impl NoteEditor {
         self.lock().state()
     }
 
-    pub fn edit(&self, title: String, pinned: bool) -> NoteState {
+    /// `base_title` is what the field held before this edit.
+    pub fn edit(&self, base_title: String, title: String, pinned: bool) -> NoteState {
         let mut fields = self.lock();
         if !fields.busy && !fields.closed {
-            fields.note = Note { title, pinned };
+            // Setting only the pin sends an equal pair, which leaves the title.
+            let decide = self.notes.policy();
+            fields.note.title = decide(&base_title, &title, &fields.note.title);
+            fields.note.pinned = pinned;
         }
         let state = fields.state();
         drop(fields);
@@ -250,14 +269,14 @@ mod tests {
             log.lock().unwrap().push(state);
             true
         });
-        let reply = editor.edit(" Tea ".into(), true);
+        let reply = editor.edit("First".into(), " Tea ".into(), true);
         let command = editor.clone().command();
         assert!(matches!(
             command.run_command(NoteOp::Tidy),
             NoteOutcome::Success
         ));
         editor.remove_model_listener(id);
-        editor.edit("Later".into(), true);
+        editor.edit("Tea".into(), "Later".into(), true);
         let seen = seen.lock().unwrap();
         assert!(seen.is_sorted_by(|a, b| a.sequence < b.sequence));
         assert_eq!(seen[0], reply);

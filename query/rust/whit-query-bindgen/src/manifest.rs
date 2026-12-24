@@ -172,7 +172,7 @@ pub(crate) fn reserved(
         b.fields(live.state, &["sequence"]);
         b.fields(live.state, &live.input_names());
         if !live.inputs.is_empty() {
-            b.call(source, "edit", &live.input_names());
+            b.call(source, "edit", &live.edit);
         }
         for (used, method) in [
             (live.flush, "flush"),

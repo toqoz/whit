@@ -35,6 +35,51 @@ func checkLiveModel() async throws {
     window.title = "T\u{e9}"
     await until { list!.title.utf8.elementsEqual("T\u{e9}".utf8) }
 
+    // Every order of typing and redrawing in two fields that lag behind.
+    for merge in [false, true] {
+        notes.mergeTitles(merge: merge)
+        for path in 0..<1024 {
+            window.title = "m"
+            await until { list!.title == "m" }
+            let models = [list!, window]
+            var held = ["m", "m"]
+            var typed: UInt8 = 0
+            for place in 0..<5 {
+                let step = (path >> (2 * place)) % 4
+                let field = step % 2
+                let shown = models[field]
+                if step < 2 {
+                    held[field] = shown.title
+                    continue
+                }
+                let latest = models.max { $0.state!.sequence < $1.state!.sequence }!.title
+                let key = Character(UnicodeScalar(UInt8(ascii: "a") + typed))
+                typed += 1
+                let next = held[field] + String(key)
+                shown.editTitle(next, from: held[field])
+                let got = shown.title
+                if held[field] == latest {
+                    precondition(got == next)
+                } else if merge {
+                    precondition(Set(got) == Set(latest).union([key]) && got.count == latest.count + 1)
+                } else {
+                    precondition(got == latest)
+                }
+                held[field] = next
+            }
+            await until { list!.title == window.title }
+        }
+    }
+    notes.mergeTitles(merge: false)
+
+    // A model that has not heard the new title sets only the pin.
+    list!.title = "Tea"
+    window.pinned = false
+    precondition(window.title == "Tea" && !window.pinned)
+    await until { !list!.pinned }
+    list!.pinned = true
+    await until { window.pinned }
+
     // An operation refuses input and other operations until it ends.
     list!.title = " Tea "
     notes.holdWrites(held: true)

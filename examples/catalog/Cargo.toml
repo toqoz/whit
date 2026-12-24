@@ -21,6 +21,7 @@ tracing = "0.1"
 
 [dev-dependencies]
 serde_json = "1"
+whit-machine = { path = "../../machine" }
 
 [features]
 bindgen = ["uniffi/cli"]

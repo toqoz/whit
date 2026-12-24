@@ -12,6 +12,9 @@ pub(crate) struct Live<'a> {
     pub(crate) state: &'a str,
     /// The fields `edit` takes. The model holds what is typed into them.
     pub(crate) inputs: Vec<(&'a str, Input)>,
+    /// Every argument of `edit` in order. `base_title` receives what the
+    /// field for `title` held before the edit.
+    pub(crate) edit: Vec<&'a str>,
     pub(crate) flush: bool,
     pub(crate) closed: bool,
     pub(crate) command: Option<Command<'a>>,
@@ -61,9 +64,11 @@ pub(crate) fn lives<'a>(group: &'a MetadataGroup, actions: &[Action<'a>]) -> Res
             }
             _ => bail!("{source}.state must return a record defined in this crate"),
         };
-        let inputs = method(source, "edit").map_or(&[][..], |m| &m.inputs);
-        let inputs = inputs
+        let args = method(source, "edit").map_or(&[][..], |m| &m.inputs);
+        let edit: Vec<_> = args.iter().map(|p| p.name.as_str()).collect();
+        let inputs = args
             .iter()
+            .filter(|p| based(&p.name, &edit).is_none())
             .map(|p| match p.ty {
                 Type::String => Ok((p.name.as_str(), Input::Text)),
                 Type::Boolean => Ok((p.name.as_str(), Input::Flag)),
@@ -101,6 +106,7 @@ pub(crate) fn lives<'a>(group: &'a MetadataGroup, actions: &[Action<'a>]) -> Res
             source,
             state,
             inputs,
+            edit,
             flush: method(source, "flush").is_some(),
             closed: method(source, "is_closed").is_some(),
             command,
@@ -108,6 +114,11 @@ pub(crate) fn lives<'a>(group: &'a MetadataGroup, actions: &[Action<'a>]) -> Res
     }
     lives.sort_by_key(|l| l.name);
     Ok(lives)
+}
+
+/// The input whose earlier value this argument receives.
+fn based<'n>(name: &'n str, args: &[&str]) -> Option<&'n str> {
+    name.strip_prefix("base_").filter(|n| args.contains(n))
 }
 
 fn local(krate: &str, module_path: &str) -> bool {
@@ -232,6 +243,31 @@ impl Live<'_> {
                 );
             }
         }
+        // A setter sends what the model held. A field that draws the text
+        // later than the model says what it held itself.
+        let bases: Vec<_> = self
+            .edit
+            .iter()
+            .filter_map(|a| based(a, &self.edit))
+            .map(|n| n.to_lower_camel_case())
+            .collect();
+        for name in &bases {
+            let kind = names.iter().find(|(n, _)| n == name).map(|(_, k)| *k);
+            let text = kind == Some(Input::Text);
+            let upper = name.to_upper_camel_case();
+            let new = edited(name, "value");
+            inputs += &if swift {
+                let ty = if text { "Swift.String" } else { "Swift.Bool" };
+                format!(
+                    "    /// For a field that calls this itself. Pass what it held before the edit.\n    public func edit{upper}(_ value: {ty}, from held: {ty}) {{\n        edit({new}, base_{name}: held)\n    }}\n"
+                )
+            } else {
+                let ty = if text { "String" } else { "Boolean" };
+                format!(
+                    "    /** For a field that calls this itself. Pass what it held before the edit. */\n    fun edit{upper}(value: {ty}, from: {ty}) = edit({new}, base_{name} = from)\n"
+                )
+            };
+        }
         if !names.is_empty() {
             let join = |f: &dyn Fn(&str, bool) -> String| {
                 names
@@ -239,7 +275,42 @@ impl Live<'_> {
                     .map(|(n, k)| f(n, *k == Input::Text))
                     .collect::<Vec<_>>()
             };
-            let assign = join(&|n, _| format!("        typed_{n} = new_{n}\n")).concat();
+            let bind = if swift { "let" } else { "val" };
+            let assign = bases
+                .iter()
+                .map(|n| {
+                    let or = if swift { "??" } else { "?:" };
+                    format!("        {bind} held_{n} = base_{n} {or} typed_{n}\n")
+                })
+                .chain(join(&|n, _| format!("        typed_{n} = new_{n}\n")))
+                .collect::<String>();
+            let optional = |params: Vec<String>, swift: bool| {
+                let bases = bases.iter().map(|n| {
+                    let text = names.iter().any(|(m, k)| m == n && *k == Input::Text);
+                    match (swift, text) {
+                        (true, true) => format!("base_{n}: Swift.String? = nil"),
+                        (true, false) => format!("base_{n}: Swift.Bool? = nil"),
+                        (false, true) => format!("base_{n}: String? = null"),
+                        (false, false) => format!("base_{n}: Boolean? = null"),
+                    }
+                });
+                params.into_iter().chain(bases).collect::<Vec<_>>()
+            };
+            let args: Vec<_> = self
+                .edit
+                .iter()
+                .map(|arg| {
+                    let value = match based(arg, &self.edit) {
+                        Some(n) => format!("held_{}", n.to_lower_camel_case()),
+                        None => format!("new_{}", arg.to_lower_camel_case()),
+                    };
+                    if swift {
+                        format!("⟨{}: ⟩{value}", arg.to_lower_camel_case())
+                    } else {
+                        value
+                    }
+                })
+                .collect();
             // The field keeps what was typed. A refusal comes back as the old state.
             inputs = if swift {
                 let params = join(&|n, text| {
@@ -248,20 +319,18 @@ impl Live<'_> {
                         if text { "Swift.String" } else { "Swift.Bool" }
                     )
                 });
-                let args = join(&|n, _| format!("⟨{n}: ⟩new_{n}"));
                 format!(
                     "\n    // The field keeps its text and selection. Rust's reply replaces it only if\n    // it differs, such as when Rust refuses the edit.\n{inputs}\n    private func edit({}) {{\n        guard let source, let snapshots else {{ return }}\n{assign}        snapshots.accept(source.edit({}))\n    }}\n",
-                    params.join(", "),
+                    optional(params, swift).join(", "),
                     args.join(", ")
                 )
             } else {
                 let params = join(&|n, text| {
                     format!("new_{n}: {}", if text { "String" } else { "Boolean" })
                 });
-                let args = join(&|n, _| format!("new_{n}"));
                 format!(
                     "\n    // The field keeps its text and selection. Rust's reply replaces it only if\n    // it differs, such as when Rust refuses the edit.\n{inputs}\n    private fun edit({}) {{\n        val source = source ?: return\n{assign}        snapshots.accept(source.edit({}))\n    }}\n",
-                    params.join(", "),
+                    optional(params, swift).join(", "),
                     args.join(", ")
                 )
             };

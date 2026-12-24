@@ -5,6 +5,7 @@ whit_tracing::export!();
 pub mod canvas;
 mod diagnostics;
 pub mod directory;
+pub mod edits;
 pub mod feed;
 pub mod notes;
 pub mod writes;

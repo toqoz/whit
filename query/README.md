@@ -265,7 +265,7 @@ required. The model has the parts whose methods exist.
 | In Rust | In `DraftModel` |
 | --- | --- |
 | `state` | `state`, null until opened. A state with a lower `sequence` than the one shown is dropped. |
-| `edit` | One settable property per argument, here `title` and `pinned`. Each must be `String` or `bool` and a field of the state with the same name. |
+| `edit` | One settable property per argument, here `title` and `pinned`. Each must be `String` or `bool` and a field of the state with the same name. `base_title` is not a property but [what `title` held before](#generate-the-model-for-each-platform). |
 | `flush` | `flush`, which runs on a worker and finishes after the last screen leaves. |
 | `is_closed` | `reusable` turns false, so the pool gives the next screen a new model. |
 | `command` | `submit`, which captures its input at once and runs to the end after the screen leaves. |
@@ -278,6 +278,36 @@ A text field binds to the property. Its own edits come back unchanged, so
 selection and IME composition stay. Rust's reply replaces the text only when
 it differs: another screen or a pull changed it, or `edit` refused the input
 and returned the old text. Do not tidy the text in `edit`.
+
+`edit` receives the whole text, so a field that has not shown another
+screen's change yet would erase it. Take `base_title` beside `title` to get
+what the field held before the edit. The model fills it in, and screens still
+bind to `title`. If it equals the current text, nothing changed in between.
+
+```rust
+pub fn edit(&self, base_title: String, title: String, pinned: bool) -> DraftState {
+    // ...
+    if base_title == fields.title {
+        fields.title = title;
+    } // else keep the other change, or apply only what was typed to it
+```
+
+What to do about a difference belongs to the app. The catalog has
+[both policies](../examples/catalog/src/edits.rs). Compare the text, not the
+`sequence`, which can rise without a change to the text. After a merge the
+field also holds text that no state ever had.
+
+A property can only send what the model held. A field that draws later than
+the model, such as a rich text view, calls `editTitle` with its own text from
+before the edit: `draft.editTitle(new, from: old)`, in Kotlin
+`draft.editTitle(new, from = old)`.
+
+A field bound to the property is not fully covered. After a change from
+outside reaches the model, the field shows the old text until the platform
+redraws it. Input in that gap is sent with the new text as its base, so it
+still replaces the change. An open IME composition may lengthen the gap. If
+losing that change matters, use a field that keeps its own text and calls
+`editTitle`.
 
 ```swift
 let drafts = SharedPool<DraftID, DraftModel> { $0.reusable }

@@ -108,8 +108,16 @@ pub fn expand(name: Ident, item: ItemImpl) -> syn::Result<TokenStream> {
                 "edit must return the same type as state, without waiting for a save",
             ));
         }
-        for arg in edit.sig.inputs.iter().skip(1) {
-            let FnArg::Typed(arg) = arg else { continue };
+        let typed: Vec<_> = edit
+            .sig
+            .inputs
+            .iter()
+            .filter_map(|arg| match arg {
+                FnArg::Typed(arg) => Some(arg),
+                FnArg::Receiver(_) => None,
+            })
+            .collect();
+        for arg in &typed {
             let Pat::Ident(field) = &*arg.pat else {
                 return Err(Error::new_spanned(&arg.pat, "expected a field name"));
             };
@@ -118,6 +126,22 @@ pub fn expand(name: Ident, item: ItemImpl) -> syn::Result<TokenStream> {
                     &arg.ty,
                     "an input must be String or bool. Change other values through a command",
                 ));
+            }
+            // `base_title` beside `title` receives what the field held before.
+            let base = field.ident.to_string();
+            let edited = base.strip_prefix("base_").and_then(|name| {
+                typed
+                    .iter()
+                    .find(|a| matches!(&*a.pat, Pat::Ident(f) if f.ident.unraw() == name))
+            });
+            if let Some(edited) = edited {
+                if !same(&edited.ty, &arg.ty) {
+                    return Err(Error::new_spanned(
+                        &arg.ty,
+                        format!("{base} must have the type of the input it belongs to"),
+                    ));
+                }
+                continue;
             }
             let native = field.ident.unraw().to_string().to_lower_camel_case();
             if TAKEN.contains(&native.as_str()) {
@@ -230,7 +254,7 @@ mod tests {
         assert_eq!(
             error(quote! {
                 #state
-                fn edit(&self, text: String, pinned: bool) -> NoteState { todo!() }
+                fn edit(&self, base_text: String, text: String, pinned: bool) -> NoteState { todo!() }
                 fn flush(&self) -> Result<NoteState, Failure> { todo!() }
                 fn is_closed(&self) -> bool { todo!() }
                 fn command(self: Arc<Self>) -> Arc<NoteCommand> { todo!() }
@@ -265,6 +289,10 @@ mod tests {
             (
                 quote!(#state fn edit(&self, open_error: String) -> NoteState {}),
                 "already has openError",
+            ),
+            (
+                quote!(#state fn edit(&self, base_text: bool, text: String) -> NoteState {}),
+                "type of the input",
             ),
             (quote!(#state fn flush(&self) -> NoteState {}), "Result"),
             (quote!(#state fn is_closed(&self) -> u8 {}), "bool"),
