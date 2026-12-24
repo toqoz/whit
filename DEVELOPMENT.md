@@ -302,6 +302,23 @@ current rows, rows stay ordered, the history stays bounded, a discard clears
 every window and a read begun before it never shows, a malformed page never replaces a window, every visible change
 is notified, and every observer eventually settles.
 
+## Check the shared pool
+
+```sh
+gradle -p query/kotlin build
+```
+
+The [pool check](examples/catalog/kotlin/Pool.kt) runs the real Kotlin
+`SharedPool` through every order of up to eight steps on one key: a screen
+opens or leaves, a save starts or ends, the instance becomes unusable and the
+account closes. A plain list of who uses what is the reference. It checks that
+an instance is released exactly once, as soon as nobody uses it, and that a
+screen gets the existing instance while it is reusable. It covers no second
+key, no failing callback and no other thread. The
+[Compose check](query/kotlin/src/retain/kotlin/RetainCheck.kt) runs
+`rememberUsing` in real compositions on Compose 1.10, with a retained store in
+place of a recreated Activity. The Swift pool has examples only.
+
 ## Check Canvas delivery
 
 ```sh

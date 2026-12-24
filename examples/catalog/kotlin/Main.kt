@@ -10,6 +10,7 @@ fun main() {
     checkRows()
     checkReactive()
     checkSnapshots()
+    checkPool()
     checkCommands()
     checkWorkers()
     checkStartup()

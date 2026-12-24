@@ -523,11 +523,12 @@ fn type_names(group: &MetadataGroup, view: &View) -> BTreeMap<String, String> {
 
 /// The Swift runtime, which apps build as the WhitQuery module or compile
 /// into the bindings' module.
-const SWIFT_RUNTIME: [&str; 6] = [
+const SWIFT_RUNTIME: [&str; 7] = [
     include_str!("../../../swift/ObservedQuery.swift"),
     include_str!("../../../swift/QueryDriver.swift"),
     include_str!("../../../swift/QueryModel.swift"),
     include_str!("../../../swift/QueryPosition.swift"),
+    include_str!("../../../swift/SharedPool.swift"),
     include_str!("../../../swift/SnapshotObserver.swift"),
     include_str!("../../../swift/SwiftUI.swift"),
 ];
