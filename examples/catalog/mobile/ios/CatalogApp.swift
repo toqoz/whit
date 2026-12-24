@@ -103,7 +103,9 @@ struct CatalogApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
-                if ProcessInfo.processInfo.arguments.contains("-fields") {
+                if let note = NoteFieldDemo.requested {
+                    NoteFieldDemo(based: note.based, after: note.after)
+                } else if ProcessInfo.processInfo.arguments.contains("-fields") {
                     FieldsDemo()
                 } else if ProcessInfo.processInfo.arguments.contains("-canvas") {
                     CanvasDemo()

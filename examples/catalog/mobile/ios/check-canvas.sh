@@ -21,4 +21,4 @@ print(max(choices)[2])
 
 xcodebuild -project Catalog.xcodeproj -scheme Catalog -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \
-    -only-testing:CanvasUITests test
+    -only-testing:CanvasUITests/CanvasUITests test
