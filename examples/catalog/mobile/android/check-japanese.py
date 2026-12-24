@@ -8,6 +8,7 @@ import time
 from xml.etree import ElementTree
 
 PACKAGE = "dev.whit.catalog"
+dumped = ""
 
 
 def adb(*args, timeout=60):
@@ -25,6 +26,10 @@ def wait(what, ready, seconds=120):
         if found:
             return found
         time.sleep(0.5)
+    print("DUMP", dumped, shell("cat", "/sdcard/w.xml")[:3000])
+    print("FOCUS", [l.strip() for l in shell("dumpsys", "window").splitlines() if "mCurrentFocus" in l])
+    print("LOG", *log(), sep="\n  ")
+    print(adb("logcat", "-d", "-b", "crash")[-3000:])
     raise RuntimeError(f"Timed out waiting for {what}")
 
 
@@ -34,7 +39,8 @@ def log():
 
 
 def nodes():
-    shell("uiautomator", "dump", "--windows", "/sdcard/w.xml")
+    global dumped
+    dumped = shell("uiautomator", "dump", "--windows", "/sdcard/w.xml")
     try:
         return list(ElementTree.fromstring(shell("cat", "/sdcard/w.xml")).iter("node"))
     except ElementTree.ParseError:

@@ -54,6 +54,7 @@ internal fun NoteFieldDemo(based: Boolean, after: String) {
     val shown = model.title
     LaunchedEffect(shown) { note("model $shown") }
     val held = remember { arrayOf("") }
+    val drawn = remember { arrayOf("") }
     SideEffect { held[0] = shown }
     Column(
         Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp).semantics { testTagsAsResourceId = true },
@@ -66,7 +67,11 @@ internal fun NoteFieldDemo(based: Boolean, after: String) {
             } else model.title = it
             typed(it)
         }, Modifier.fillMaxWidth().testTag("note-title").focusRequester(focus),
-            onTextLayout = { note("drawn ${it.layoutInput.text.text}") })
+            onTextLayout = {
+                val text = it.layoutInput.text.text
+                if (text != drawn[0]) note("drawn $text")
+                drawn[0] = text
+            })
         Text("Rust: ${model.state?.title}", Modifier.testTag("note-saved"))
         Text(log.takeLast(12).joinToString("\n"), Modifier.testTag("note-log"), style = MaterialTheme.typography.bodySmall)
     }
