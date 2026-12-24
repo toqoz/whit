@@ -5,6 +5,9 @@ import UIKit
 /// title one second after the field first ends with `after`, which an IME test
 /// types and leaves unconfirmed. The log has each step in order.
 struct NoteFieldDemo: View {
+    /// Also confirm the conversion before SwiftUI can redraw the field.
+    static let confirmsEarly = ProcessInfo.processInfo.arguments.contains("-note-confirm-early")
+
     static var requested: (based: Bool, after: String)? {
         let args = ProcessInfo.processInfo.arguments
         guard let at = args.firstIndex(of: "-note"), args.count > at + 2 else { return nil }
@@ -83,6 +86,14 @@ private final class NoteFieldScreen {
             try? await Task.sleep(for: .seconds(1))
             _ = outside.edit(baseTitle: outside.state().title, title: "Outside", pinned: false)
             note("changed")
+            if NoteFieldDemo.confirmsEarly {
+                // The listener posts to this actor. The next lines run before
+                // the main run loop draws again.
+                while model.title != "Outside" { await Task.yield() }
+                saw(field)
+                field?.insertText("東京")
+                saw(field)
+            }
             // Whether UIKit's field follows while the conversion is open.
             for wait in [50, 450, 1000] {
                 try? await Task.sleep(for: .milliseconds(wait))

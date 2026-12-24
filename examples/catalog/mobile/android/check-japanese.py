@@ -41,11 +41,22 @@ def nodes():
         return []
 
 
+def wait_ui():
+    # Android draws the launcher some time after it reports a boot.
+    wait("the launcher", lambda: "auncher" in shell("dumpsys", "window", "displays"), 180)
+    time.sleep(10)
+
+
 def explore(field):
     adb("logcat", "-c")
     shell("am", "start", "-W", "-S", "-n", PACKAGE + "/.MainActivity", "--es", "note", field, "--es", "after", "とうきょう")
-    wait("the keyboard", lambda: "mInputShown=true" in shell("dumpsys", "input_method"))
-    time.sleep(5)
+    title = wait("the field", lambda: next((n for n in nodes() if n.get("resource-id") == "note-title"), None))
+    left, top, right, bottom = map(int, re.findall(r"\d+", title.get("bounds")))
+    shell("input", "tap", (left + right) // 2, (top + bottom) // 2)
+    time.sleep(8)
+    print("IME", [l.strip() for l in shell("dumpsys", "input_method").splitlines()
+                  if re.search(r"mInputShown|mCurMethodId|mCurFocusedWindow|mSelectedMethodId|mCurrentSubtype|mImeWindowVis", l)])
+    print("FOCUS", [l.strip() for l in shell("dumpsys", "window").splitlines() if "mCurrentFocus" in l])
     print("KEYS", [(n.get("content-desc") or n.get("text"), n.get("bounds")) for n in nodes()
                    if n.get("package") != PACKAGE and (n.get("content-desc") or n.get("text"))])
     for key in "TOUKYOU":
@@ -68,7 +79,7 @@ shell("setprop", "sys.boot_completed", "0")
 shell("stop")
 shell("start")
 wait("Android", lambda: shell("getprop", "sys.boot_completed") == "1", 240)
-time.sleep(10)
+wait_ui()
 shell("input", "keyevent", "KEYCODE_WAKEUP")
 shell("wm", "dismiss-keyguard")
 shell("settings", "put", "secure", "show_ime_with_hard_keyboard", "1")
