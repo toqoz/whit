@@ -234,6 +234,57 @@ See the executable [Swift](../examples/catalog/swift/Pool.swift),
 [Kotlin](../examples/catalog/kotlin/Pool.kt) and
 [Compose](kotlin/src/retain/kotlin/RetainCheck.kt) examples.
 
+### Telling typed text from a change outside
+
+A field can show older text than its model until it is drawn again. If
+another screen or a pull changes the text in that gap, the next input is
+typed over the old text and would erase the change. `FieldText` remembers
+what one field shows, so that each edit reaches the model with the text it
+was typed over. It needs no Whit query. `EditBinding` and `rememberEdit` use
+it for the platforms' own fields.
+
+```swift
+EditBinding(draft.title, edit: draft.editTitle) { TextField("Title", text: $0) }
+```
+
+```kotlin
+TextField(draft.title, rememberEdit(draft.title, draft::editTitle))
+```
+
+The model decides what to do with the two texts and returns false if it
+refused the new one:
+
+```swift
+func editTitle(_ text: String, from shown: String) -> Bool {
+    guard !saving, shown == title else { return false }
+    title = text
+    return true
+}
+```
+
+This keeps the change from outside and drops the input that had not seen it.
+An app with shared editing merges instead: it applies only what was typed and
+returns true. The catalog has [both policies](../examples/catalog/src/edits.rs).
+Where Rust owns the text, make the decision there under the lock that
+protects it, and pass `shown` along.
+
+- Compare the texts, not a version number. A version can rise without a change
+  to the text, and after a merge the field holds text that no version had.
+- After a refusal the field shows the model's text again and takes the next
+  input. Compose puts the cursor where the refused text would have ended.
+- When the change is drawn while a Japanese conversion is open, SwiftUI and
+  Compose drop the unconfirmed text. The wrappers do not prevent that.
+
+A field that draws itself, such as a rich text view, uses `FieldText`
+directly. Give each field its own and use it on the main thread.
+
+| The field | Calls |
+| --- | --- |
+| The person typed | `typed(text, edit)` |
+| The model may have changed | `follow(text)`. If false, the change came from outside: replace the content, then call `drew(text)`. |
+| The field starts an operation that will put text in the model, such as an image upload | `expect(text, draw)`. `follow` then calls `draw` once, where the field can keep its cursor and undo history. |
+| That operation is over | `follow` the model's text if it succeeded, then `stopExpecting(text)`. The text and the result can arrive in either order. |
+
 ## Recovery events
 
 With the `tracing` feature enabled, `whit_query::events` exposes exact

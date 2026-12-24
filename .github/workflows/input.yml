@@ -1,0 +1,59 @@
+name: Japanese input
+# Real Japanese keyboards in a field whose model another screen changes.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/input.yml
+      - 'examples/catalog/mobile/**/NoteField*'
+      - 'examples/catalog/mobile/**/check-japanese.*'
+      - 'query/**/FieldText*'
+      - 'query/**/RememberEdit.kt'
+      - examples/catalog/mobile/android/check-emulator.sh
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: input-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.14.3"
+      - run: rustup target add x86_64-linux-android
+      - run: gradle -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
+      - timeout-minutes: 12
+        run: bash examples/catalog/mobile/android/check-emulator.sh check-japanese.py
+  ios:
+    # The Intel pool, as in check.yml. One simulator launch is slow there but
+    # the arm64 Macs often cancel a job that waited.
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install XcodeGen
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip
+          echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - run: rustup target add x86_64-apple-ios
+      - run: |
+          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
+          export DEVELOPER_DIR="$xcode/Contents/Developer"
+          cd examples/catalog/mobile/ios
+          xcodegen generate
+          bash check-japanese.sh

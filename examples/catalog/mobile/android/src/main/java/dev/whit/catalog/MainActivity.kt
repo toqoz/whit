@@ -28,6 +28,13 @@ class MainActivity : ComponentActivity() {
         installDiagnostics(intent, fresh = savedInstanceState == null)
         setContent {
             MaterialTheme {
+                intent.getStringExtra("note")?.let { field ->
+                    NoteFieldDemo(
+                        edited = field == "edited", step = intent.getStringExtra("step") ?: "late",
+                        after = intent.getStringExtra("after") ?: "Late",
+                    )
+                    return@MaterialTheme
+                }
                 if (intent.getBooleanExtra("canvasTiming", false)) {
                     CanvasTiming()
                     return@MaterialTheme

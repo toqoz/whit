@@ -107,3 +107,22 @@ val runRetainCheck by tasks.registering(JavaExec::class) {
     classpath = retain.runtimeClasspath
 }
 tasks.check { dependsOn(runRetainCheck) }
+
+// Types into a real Compose field, which needs Skia. Not in the jar either.
+val fields by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+dependencies {
+    val os = if (System.getProperty("os.name").startsWith("Mac")) "macos" else "linux"
+    val arch = if (System.getProperty("os.arch") == "aarch64") "arm64" else "x64"
+    "fieldsImplementation"("org.jetbrains.compose.foundation:foundation-desktop:1.8.2")
+    "fieldsImplementation"("org.jetbrains.compose.ui:ui-test-desktop:1.8.2")
+    "fieldsRuntimeOnly"("org.jetbrains.skiko:skiko-awt-runtime-$os-$arch:0.9.4.2")
+}
+val runFieldCheck by tasks.registering(JavaExec::class) {
+    mainClass.set("FieldCheckKt")
+    classpath = fields.runtimeClasspath
+    systemProperty("java.awt.headless", "true")
+}
+tasks.check { dependsOn(runFieldCheck) }

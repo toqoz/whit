@@ -11,6 +11,7 @@ fun main() {
     checkReactive()
     checkSnapshots()
     checkPool()
+    checkFieldText()
     checkCommands()
     checkWorkers()
     checkStartup()

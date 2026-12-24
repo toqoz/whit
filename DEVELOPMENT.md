@@ -31,7 +31,7 @@ that waited 15 minutes, so no push or pull request starts the checks that
 need one. Run them on a Mac before pushing a change they cover.
 
 ```sh
-bash check-mac.sh                 # all four
+bash check-mac.sh                 # all six
 bash check-mac.sh restore         # or name the ones to run
 bash check-mac.sh -v catalog      # print everything, as CI does
 ```
@@ -45,6 +45,8 @@ other's app.
 | --- | --- | --- |
 | `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
 | `canvas` | `canvas`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone |
+| `input-ios` | `EditBinding`, `FieldText.swift` or the iOS `NoteField` files | A field whose text another screen changes while Japanese is being converted. The Japanese input workflow also runs it on the Intel Mac |
+| `input-android` | `rememberEdit`, `FieldText.kt` or the Android `NoteField` files | The same with Gboard on an Android emulator. The workflow also runs it on Linux |
 | `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
 | `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup. Also needs the Android SDK and the Android CLI |
 
@@ -62,7 +64,8 @@ It last passed with Xcode 27.3 and iOS 27.2.
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
 | Xcode with an iOS simulator runtime | All | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
-| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `canvas`, `restore` | CI pins 2.49.1 |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `canvas`, `input-ios`, `restore` | CI pins 2.49.1 |
+| Gradle 8.14.3, JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36` and `build-tools;35.0.0` | `stories` | Set `ANDROID_HOME` |
 | `adb` and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download) as `android` on PATH | `stories` | The Android CLI must offer `apksim`. 1.1.17205650 does and 1.1.16919734 does not |
@@ -71,10 +74,12 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
-| `~/.rustup` | `catalog`, `canvas` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim` and `x86_64-apple-ios` targets, added on the first run |
+| `~/.rustup` | `catalog`, `canvas`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` and `aarch64-linux-android` targets, added on the first run |
 | The newest installed iPhone simulator | `catalog`, `canvas` | The Catalog app, and for `canvas` its UI test runner, left installed |
+| An iPhone simulator named Whit Japanese input | `input-ios` | Created with a Japanese keyboard and deleted afterwards |
+| A temporary Android emulator on port 5584 | `input-android` | Created and deleted by the check. Other emulators and devices are left alone |
 | The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed |
-| `~/Library/Developer/Xcode/DerivedData` | `canvas`, `restore` | The build and the test results |
+| `~/Library/Developer/Xcode/DerivedData` | `canvas`, `input-ios`, `restore` | The build and the test results |
 | `~/.android/cli/packs` | `stories` | The apksim pack, about 280 MB, downloaded by the Android CLI on first use |
 | `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
 | `~/.cargo` and `target/` | All | Cargo's registry and build output |
@@ -318,6 +323,28 @@ key, no failing callback and no other thread. The
 [Compose check](query/kotlin/src/retain/kotlin/RetainCheck.kt) runs
 `rememberUsing` in real compositions on Compose 1.10, with a retained store in
 place of a recreated Activity. The Swift pool has examples only.
+
+## Check the text a field shows
+
+```sh
+gradle -p query/kotlin check
+bash examples/catalog/check.sh swift
+cargo test --manifest-path examples/catalog/Cargo.toml edits
+```
+
+The [Kotlin](examples/catalog/kotlin/FieldTextCheck.kt) and
+[Swift](examples/catalog/swift/FieldTextCheck.swift) checks run `FieldText`
+through every order of a few steps: typing, an outside change, a refusal, a
+redraw, and an operation of the field whose text and completion arrive in
+either order. No outside change may be lost, no later input stay refused, and
+the field's own operation is drawn once. The first command also types into a
+[real Compose field](query/kotlin/src/fields/kotlin/FieldCheck.kt). The Rust
+test explores typing in two fields at once under both
+[policies](examples/catalog/src/edits.rs) for text typed over an old version.
+
+These use no keyboard. `bash check-mac.sh input-ios input-android` converts
+Japanese text on the platforms' own keyboards while another screen changes
+the text, which no other check covers.
 
 ## Check Canvas delivery
 
