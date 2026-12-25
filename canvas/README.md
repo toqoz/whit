@@ -1,6 +1,6 @@
 # Whit Canvas
 
-Arrange native controls between drawing commands on iOS and Android. The
+Arrange native controls between drawing commands on iOS, macOS and Android. The
 Rust crate is experimental. Its core has no default dependencies. The two
 small source adapters run in the app alongside its generated bindings.
 
@@ -117,8 +117,8 @@ provides mutable access to the presenter, as in [Fields](../examples/catalog/src
   files and FFI module maps. Make the generated screen conform to
   `CanvasScreen` or `CanvasHorizontalScreen`. Keep `CanvasHost` in SwiftUI
   state. `CanvasStage` owns measurement and adoption. Apply replies with
-  `host.apply`. See the [Fields screen](../examples/catalog/mobile/ios/FieldsDemo.swift)
-  and [Xcode project](../examples/catalog/mobile/ios/project.yml).
+  `host.apply`. See the [Fields screen](../examples/catalog/mobile/apple/FieldsDemo.swift)
+  and [build settings](../examples/catalog/mobile/apple/catalog.yml).
 - **Compose** — Include the [Kotlin sources](kotlin) and both generated
   packages. Call `rememberCanvasHost` with the generated method references.
   Put `Modifier.canvasViewport(host)` on one stage and pass the host's frame

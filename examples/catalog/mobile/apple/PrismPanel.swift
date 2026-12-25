@@ -28,18 +28,45 @@ struct PrismPanel: View {
     }
 }
 
-private struct MetalPanel: UIViewRepresentable {
+#if os(macOS)
+private typealias PanelRepresentable = NSViewRepresentable
+#else
+private typealias PanelRepresentable = UIViewRepresentable
+#endif
+
+private struct MetalPanel: PanelRepresentable {
     let gpu: PrismGPU
     let faces: [CanvasTriangle]
     let mounted: (String) -> Void
 
+    #if os(macOS)
+    func makeNSView(context: Context) -> PanelView {
+        let view = makePanel()
+        view.layerContentsRedrawPolicy = .duringViewResize
+        return view
+    }
+
+    func updateNSView(_ view: PanelView, context: Context) {
+        if view.show(faces) { view.needsDisplay = true }
+    }
+    #else
     func makeUIView(context: Context) -> PanelView {
-        let view = PanelView(frame: .zero, device: gpu.device)
+        let view = makePanel()
         view.isUserInteractionEnabled = false
-        view.isPaused = true
-        view.enableSetNeedsDisplay = true
         view.contentMode = .redraw
         view.isOpaque = true
+        return view
+    }
+
+    func updateUIView(_ view: PanelView, context: Context) {
+        if view.show(faces) { view.setNeedsDisplay() }
+    }
+    #endif
+
+    private func makePanel() -> PanelView {
+        let view = PanelView(frame: .zero, device: gpu.device)
+        view.isPaused = true
+        view.enableSetNeedsDisplay = true
         view.colorPixelFormat = .bgra8Unorm
         view.clearColor = MTLClearColorMake(18 / 255, 48 / 255, 71 / 255, 1)
         // Report the identity of the actual MTKView, not a SwiftUI state key.
@@ -49,18 +76,23 @@ private struct MetalPanel: UIViewRepresentable {
         }
         return view
     }
-
-    func updateUIView(_ view: PanelView, context: Context) {
-        if view.faces != faces {
-            view.faces = faces
-            view.setNeedsDisplay()
-        }
-    }
 }
 
 private final class PanelView: MTKView {
     let token = UUID().uuidString.prefix(6)
-    var faces: [CanvasTriangle] = []
+    private var faces: [CanvasTriangle] = []
+
+    /// Whether the panel must be drawn again.
+    func show(_ next: [CanvasTriangle]) -> Bool {
+        guard faces != next else { return false }
+        faces = next
+        return true
+    }
+
+    #if os(macOS)
+    // SwiftUI handles the pointer on the slot, as on iOS.
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    #endif
 
     override func draw(_ rect: CGRect) {
         guard drawableSize.width > 0, drawableSize.height > 0,

@@ -31,7 +31,7 @@ that waited 15 minutes, so no push or pull request starts the checks that
 need one. Run them on a Mac before pushing a change they cover.
 
 ```sh
-bash check-mac.sh                 # all six
+bash check-mac.sh                 # all seven
 bash check-mac.sh restore         # or name the ones to run
 bash check-mac.sh -v catalog      # print everything, as CI does
 ```
@@ -44,7 +44,8 @@ other's app.
 | Check | Run it after changing | It covers |
 | --- | --- | --- |
 | `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
-| `canvas` | `canvas`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone |
+| `macos` | The CLI, `query/swift`, `canvas/swift`, `tracing/swift`, or the Catalog component and its app | A universal Release build of the Catalog for macOS and its UI tests in a Mac window. They use the Mac's pointer and keyboard for about a minute. macOS can ask whether `testmanagerd` may enable the ABC input source. That is Xcode's test runner typing text. The Whit Build workflow repeats the build on the Intel Mac |
+| `canvas` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor and stays there after a sync |
 | `input-ios` | `EditBinding`, `FieldText.swift` or the iOS `NoteField` files | A field whose text another screen changes while Japanese is being converted. The Japanese input workflow also runs it on the Intel Mac |
 | `input-android` | `rememberEdit`, `FieldText.kt` or the Android `NoteField` files | The same with Gboard on an Android emulator. The workflow also runs it on Linux |
 | `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
@@ -63,8 +64,8 @@ It last passed with Xcode 27.3 and iOS 27.2.
 | Needed | By | Notes |
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
-| Xcode with an iOS simulator runtime | All | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
-| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `canvas`, `input-ios`, `restore` | CI pins 2.49.1 |
+| Xcode with an iOS simulator runtime | All but `macos` | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `macos`, `canvas`, `input-ios`, `restore` | CI pins 2.49.1 |
 | JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `build-tools;36.0.0`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | [gradlew](gradlew) downloads Gradle. Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36` and `build-tools;36.0.0` | `stories` | Set `ANDROID_HOME` |
@@ -74,8 +75,9 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
+| `~/Library/Containers/dev.whit.catalog` and `dev.whit.catalog.macuitests.xctrunner` | `macos` | The sandboxed files of the Mac app and its test runner |
 | `~/.gradle` | `input-android` | Gradle itself and the libraries of the build |
-| `~/.rustup` | `catalog`, `canvas`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` and `aarch64-linux-android` targets, added on the first run |
+| `~/.rustup` | `catalog`, `macos`, `canvas`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `x86_64-apple-darwin` and `aarch64-linux-android` targets, added on the first run |
 | The newest installed iPhone simulator | `catalog`, `canvas` | The Catalog app, and for `canvas` its UI test runner, left installed |
 | An iPhone simulator named Whit Japanese input | `input-ios` | Created with a Japanese keyboard and deleted afterwards |
 | A temporary Android emulator on port 5584 | `input-android` | Created and deleted by the check. Other emulators and devices are left alone |

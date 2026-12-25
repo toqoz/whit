@@ -10,6 +10,7 @@ target/
 /cli/gradle/build/
 /examples/catalog/mobile/generated/
 /examples/catalog/mobile/ios/*.xcodeproj/
+/examples/catalog/mobile/macos/*.xcodeproj/
 /examples/catalog/mobile/android/.gradle/
 /examples/catalog/mobile/android/.kotlin/
 /examples/catalog/mobile/android/.idea/

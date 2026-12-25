@@ -2,15 +2,16 @@
 
 In a Debug build, show recoverable Rust panics and explicit app warnings or
 errors without interrupting the current screen. The overlay requires iOS 17
-or later. Add the `WhitLogBox` Swift package product to the app.
+or macOS 14. Add the `WhitLogBox` Swift package product to the app.
 
 ## Try it
 
-Run the [Catalog app](../../examples/catalog/mobile/ios/CatalogApp.swift) in
-Debug with the Xcode launch argument `-whit-logbox-demo`. The example catches
+Run the Catalog on [iOS](../../examples/catalog/mobile/ios) or
+[macOS](../../examples/catalog/mobile/macos) in Debug with the Xcode launch argument `-whit-logbox-demo`. The example catches
 a Rust panic. Tap the banner, expand the backtrace, and copy the report to
 keep the frame identifiers for offline symbolication. The copy stays on
-the device and expires after five minutes. The close button hides the banner
+the device and expires after five minutes. On a Mac it stays off Universal
+Clipboard but does not expire. The close button hides the banner
 until another report arrives. **Clear all** removes the history.
 
 Add `-whit-logbox-off` in Catalog to keep OSLog output without feeding the

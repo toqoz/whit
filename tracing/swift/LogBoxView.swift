@@ -1,6 +1,10 @@
-#if DEBUG && os(iOS)
+#if DEBUG && (os(iOS) || os(macOS))
 import SwiftUI
+#if os(iOS)
 import UIKit
+#else
+import AppKit
+#endif
 
 public extension View {
     /// Attach to a scene root, and to any sheet where reports should be visible.
@@ -76,7 +80,9 @@ private struct Reports: View {
                 }
             }
             .navigationTitle("Whit LogBox")
+            #if os(iOS)
             .navigationBarTitleDisplayMode(.inline)
+            #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Clear all", role: .destructive) {
@@ -89,6 +95,10 @@ private struct Reports: View {
                 }
             }
         }
+        #if os(macOS)
+        // A Mac sheet takes the size of its content, and a list has none.
+        .frame(minWidth: 560, minHeight: 420)
+        #endif
     }
 }
 
@@ -126,10 +136,7 @@ private struct ReportSection: View {
                 }
             }
             Button {
-                // Keep the explicit copy local and expire it after five minutes.
-                UIPasteboard.general.setItems([["public.utf8-plain-text": entry.report]], options: [
-                    .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
-                ])
+                copy(entry.report)
                 copiedFrames = entry.frames.count
             } label: {
                 if copiedFrames == entry.frames.count {
@@ -145,6 +152,19 @@ private struct ReportSection: View {
                 Image(systemName: entry.kind.icon).foregroundStyle(entry.kind.tint)
             }
         }
+    }
+
+    private func copy(_ report: String) {
+        #if os(iOS)
+        // Keep the explicit copy local and expire it after five minutes.
+        UIPasteboard.general.setItems([["public.utf8-plain-text": report]], options: [
+            .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
+        ])
+        #else
+        // Keep the copy off Universal Clipboard. A Mac pasteboard cannot expire.
+        NSPasteboard.general.prepareForNewContents(with: .currentHostOnly)
+        NSPasteboard.general.setString(report, forType: .string)
+        #endif
     }
 }
 #endif
