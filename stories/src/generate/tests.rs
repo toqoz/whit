@@ -180,6 +180,65 @@ fn a_missing_or_ambiguous_component_is_reported_before_the_build() {
     tools.write("ui/Copy.kt", "package copy\nfun Plain() {}");
     let error = write(vec![story("Plain", Plain)]).unwrap_err().to_string();
     assert!(error.contains("copy, kit.other"), "{error}");
+
+    tools.write("ui/Copy.kt", "fun Rating() {}");
+    let mut loose = story("Plain", Plain);
+    loose.component = "Rating".into();
+    let error = write(vec![loose]).unwrap_err().to_string();
+    assert!(error.contains("Rating has no `package` line"), "{error}");
+}
+
+#[test]
+fn tests_beside_the_components_do_not_declare_them() {
+    let tools = app();
+    let write = || {
+        let stories = entries(vec![story("Plain", Plain)]);
+        kotlin(&stories, &tools.path("ui"), &tools.path("stories"))
+    };
+    for set in [
+        "test",
+        "testDebug",
+        "androidTest",
+        "commonTest",
+        "testFixtures",
+    ] {
+        tools.write(
+            &format!("ui/src/{set}/kotlin/Fake.kt"),
+            "package fake\nfun Plain() {}",
+        );
+    }
+    assert!(write().unwrap().contains("import kit.other.Plain\n"));
+    // A flavor can have a name that only begins in the same way.
+    tools.write(
+        "ui/src/testing/kotlin/Fake.kt",
+        "package flavor\nfun Plain() {}",
+    );
+    let error = write().unwrap_err().to_string();
+    assert!(error.contains("flavor, kit.other"), "{error}");
+}
+
+#[test]
+fn the_lowest_long_is_named() {
+    #[derive(Component)]
+    struct Plain {
+        low: i32,
+        lowest: i64,
+        near: i64,
+    }
+    let tools = app();
+    let low = Plain {
+        low: i32::MIN,
+        lowest: i64::MIN,
+        near: i64::MIN + 1,
+    };
+    let text = kotlin(
+        &entries(vec![story("Low", low)]),
+        &tools.path("ui"),
+        &tools.path("stories"),
+    );
+    let text = text.unwrap();
+    let call = "Plain(low = -2147483648, lowest = Long.MIN_VALUE, near = -9223372036854775807L)";
+    assert!(text.contains(call), "{text}");
 }
 
 /// Each number, enum and record takes the type that the component wants.

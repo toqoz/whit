@@ -27,7 +27,7 @@ impl Session<'_> {
         // Both apps start on the pad, where the host can recognize them. It is
         // of no interest beside your own components.
         if self.sources.project.is_some() {
-            stories.retain(|story| story.id != "position-pad");
+            stories.retain(|story| story.id != crate::definitions::PAD);
             ensure!(!stories.is_empty(), "no story is for this platform");
             for story in &mut stories {
                 let mut entries = self.sources.stories.iter();

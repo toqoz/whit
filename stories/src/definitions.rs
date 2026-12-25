@@ -4,7 +4,7 @@ use crate::{
     project::Project,
     report::Platform,
 };
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use heck::ToKebabCase;
 use sha2::{Digest, Sha256};
 use std::process::Stdio;
@@ -74,12 +74,16 @@ fn read(text: &str) -> Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = vec![];
     for story in stories {
         let id = id(&story);
-        ensure!(
-            entries.iter().all(|other| other.id != id),
-            "two stories of {} have the title {:?}",
-            story.component,
-            story.title
-        );
+        if let Some(Entry { story: other, .. }) = entries.iter().find(|other| other.id == id) {
+            bail!(
+                "the stories {:?} of {} and {:?} of {} would have the same address #{id}. \
+                 Change one title",
+                other.title,
+                other.component,
+                story.title,
+                story.component
+            );
+        }
         ensure!(
             !story.title.trim().is_empty() && story.title.chars().count() <= 48,
             "the title {:?} is empty or longer than 48 characters",
@@ -89,6 +93,9 @@ fn read(text: &str) -> Result<Vec<Entry>> {
     }
     Ok(entries)
 }
+
+/// The screen that both apps start on. No story can have its ID.
+pub const PAD: &str = "position-pad";
 
 /// Readable where possible, and always valid. It stays the same when other
 /// stories come and go.
@@ -105,7 +112,7 @@ fn id(story: &Story) -> String {
         .title
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || " -'.,".contains(c));
-    if plain && !title.is_empty() && crate::bridge::is_id(&id) {
+    if plain && !title.is_empty() && id != PAD && crate::bridge::is_id(&id) {
         return id;
     }
     let hash = format!(
@@ -154,10 +161,11 @@ mod tests {
             ("Rating", long),
             ("評価", "Empty"),
             ("AComponentWithAnExtremelyLongNameThatGoesOn", "Empty"),
+            ("Position", "Pad"),
         ]
         .map(|(component, title)| id(&story(component, title)));
         for (i, id) in ids.iter().enumerate() {
-            assert!(crate::bridge::is_id(id), "{id}");
+            assert!(crate::bridge::is_id(id) && id != PAD, "{id}");
             assert!(!ids[..i].contains(id), "{id}");
         }
     }
@@ -170,7 +178,18 @@ mod tests {
             (print(VERSION, vec![]), "no stories"),
             (
                 print(VERSION, vec![story("A", "One"), story("A", "one")]),
-                "two stories",
+                "\"One\" of A and \"one\" of A",
+            ),
+            (
+                print(VERSION, vec![story("A", "Don't"), story("A", "Don t")]),
+                "\"Don't\" of A and \"Don t\" of A",
+            ),
+            (
+                print(
+                    VERSION,
+                    vec![story("Chip", "Big one"), story("ChipBig", "One")],
+                ),
+                "\"Big one\" of Chip and \"One\" of ChipBig",
             ),
             (print(VERSION, vec![story("A", " ")]), "title"),
         ] {

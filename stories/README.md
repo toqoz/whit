@@ -207,7 +207,10 @@ update can break this until Stories catches up.
   `WHIT_STORIES_IOS_CACHE` to an absolute directory to use another one.
 - **Sources and builds** — The CLI unpacks the viewer in
   `~/Library/Caches/whit/stories` (`~/.cache/whit/stories` on Linux) and
-  keeps build products there. You can delete it at any time. Your Gradle
+  keeps build products there, for each app in its own directory under
+  `projects`. Nothing removes the directory of an app that you no longer have,
+  so delete it when you need the space. You can delete all of it whenever
+  Stories is not running. Your Gradle
   modules build in their own directories, as they do for your app.
 
 If a forced exit leaves the saved iPhone running, shut it down in Xcode or
