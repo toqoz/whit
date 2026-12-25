@@ -1,30 +1,35 @@
 plugins {
     id("com.android.library")
     id("dev.whit.build")
-    kotlin("android")
-    kotlin("plugin.compose")
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 val catalog = rootProject.layout.projectDirectory.dir("../..")
 val repository = catalog.dir("../..")
 
 // The manual comparison and fixed preview share sources with the JVM contract tests.
-val manual by tasks.registering(Sync::class) {
+abstract class ManualSources : Sync() {
+    @get:OutputDirectory abstract val output: DirectoryProperty
+}
+val manual = tasks.register<ManualSources>("manual") {
     from(catalog.file("kotlin/ManualDirectory.kt"))
     from(catalog.file("kotlin/FieldsFixture.kt"))
-    into(layout.buildDirectory.dir("generated/manual"))
+    output.set(layout.buildDirectory.dir("generated/manual"))
+    into(output)
 }
-kotlin {
-    compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    sourceSets.named("main") {
-        kotlin.srcDirs(repository.dir("query/kotlin/src/main/kotlin/whit/query"), repository.dir("query/kotlin/src/main/compose/whit/query"), manual)
-    }
-}
+androidComponents.onVariants { it.sources.kotlin!!.addGeneratedSourceDirectory(manual, ManualSources::output) }
+kotlin { compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) }
 android {
     namespace = "dev.whit.catalog.core"
     compileSdk = 36
     defaultConfig { minSdk = 26 }
     buildFeatures { compose = true }
+    sourceSets.named("main") {
+        kotlin.directories += listOf(
+            repository.dir("query/kotlin/src/main/kotlin/whit/query").asFile.path,
+            repository.dir("query/kotlin/src/main/compose/whit/query").asFile.path,
+        )
+    }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17

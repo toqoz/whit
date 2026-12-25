@@ -1,13 +1,10 @@
 """Report Compose frame-clock intervals on a dedicated API 35 emulator."""
 import re
-import subprocess
 import time
 
+from device import adb
+
 PACKAGE = "dev.whit.catalog"
-
-
-def adb(*args):
-    return subprocess.check_output(["adb", *args], text=True, timeout=30).strip()
 
 
 if __name__ == "__main__":

@@ -162,6 +162,129 @@ unsubscribes on deinitialization. See the executable
 [Swift](../examples/catalog/swift/Snapshots.swift) and
 [Kotlin](../examples/catalog/kotlin/Snapshots.kt) examples.
 
+### Sharing an instance between screens
+
+`SharedPool` keeps one instance per key and releases it when its last user
+leaves. Unlike a usual pool, every screen using a key gets the same instance,
+and nothing stays behind for later. Give two screens on the same document one
+model this way. The pool in [Swift](swift/SharedPool.swift) and
+[Kotlin](kotlin/src/main/kotlin/whit/query/SharedPool.kt) follows the same
+rules and counts users differently. Keep one pool per account and use it on
+the UI thread.
+
+- A key returns the existing instance while it is reusable. Otherwise it gets
+  a new one, and screens on the old one keep it until they leave.
+- An instance is released once, after its last screen leaves and work that
+  outlives the screen finishes. Reopening it before then returns the same one.
+- To keep an instance longer, for example with its undo history, the app takes
+  a use of its own: a `Lease` from `acquire` in Kotlin, a strong reference in
+  Swift.
+
+```swift
+let drafts = SharedPool<DraftID, DraftModel> { $0.reusable }
+
+_draft = State(initialValue: account.drafts.using(id) { DraftModel(id) })
+```
+
+Swift holds instances weakly, because SwiftUI can run a view's `init` and
+discard the result. Keep `DraftModel(id)` cheap and start its work in `.task`.
+A running task that captures the model keeps it alive. Release resources in
+`deinit`, which can run on any thread. There is no `close()`, because references cannot
+be taken back. When the account ends, drop the pool and open later screens
+through the next account's. A model still lives until every screen, save and app
+reference drops it. If its work must stop at sign-out, stop it in the model or
+the source below it.
+
+```kotlin
+val drafts = SharedPool<DraftId, DraftModel>({ it.reusable }) { it.close() }
+
+val draft = rememberUsing(account.drafts, id) { DraftModel(id) } ?: return
+DisposableEffect(draft) {
+    draft.open()
+    onDispose { draft.flush() }
+}
+```
+
+Kotlin counts uses, so a save must count too. `flush` takes a hold before the
+screen leaves:
+
+```kotlin
+fun flush() {
+    val hold = drafts.hold(this) ?: return
+    scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        hold.use { withContext(Dispatchers.IO) { save() } }
+    }
+}
+```
+
+Use a main-thread scope that outlives the screen. `UNDISPATCHED` matters: a
+coroutine cancelled before it starts would never return the hold. When the
+account ends, call `close()`.
+It refuses new uses with null and ends every `Lease`, the app's included, so
+each instance is released at once or, while a `hold` is open, when that closes.
+
+[rememberUsing](kotlin/src/main/retain/whit/query/RememberUsing.kt) keeps the
+instance while the Activity is recreated. It uses `retain`, so it needs
+Compose 1.10 and `androidx.compose.runtime:runtime-retain`. It is not in the
+JVM artifact. Add `kotlin/src/main/retain` to the Android source directories.
+If Compose discards the first render after a recreation, the instance is
+released once and the next render creates a new one.
+
+See the executable [Swift](../examples/catalog/swift/Pool.swift),
+[Kotlin](../examples/catalog/kotlin/Pool.kt) and
+[Compose](kotlin/src/retain/kotlin/RetainCheck.kt) examples.
+
+### Telling typed text from a change outside
+
+A field can show older text than its model until it is drawn again. If
+another screen or a pull changes the text in that gap, the next input is
+typed over the old text and would erase the change. `FieldText` remembers
+what one field shows, so that each edit reaches the model with the text it
+was typed over. It needs no Whit query. `EditBinding` and `rememberEdit` use
+it for the platforms' own fields.
+
+```swift
+EditBinding(draft.title, edit: draft.editTitle) { TextField("Title", text: $0) }
+```
+
+```kotlin
+TextField(draft.title, rememberEdit(draft.title, draft::editTitle))
+```
+
+The model decides what to do with the two texts and returns false if it
+refused the new one:
+
+```swift
+func editTitle(_ text: String, from shown: String) -> Bool {
+    guard !saving, shown == title else { return false }
+    title = text
+    return true
+}
+```
+
+This keeps the change from outside and drops the input that had not seen it.
+An app with shared editing merges instead: it applies only what was typed and
+returns true. The catalog has [both policies](../examples/catalog/src/edits.rs).
+Where Rust owns the text, make the decision there under the lock that
+protects it, and pass `shown` along.
+
+- Compare the texts, not a version number. A version can rise without a change
+  to the text, and after a merge the field holds text that no version had.
+- After a refusal the field shows the model's text again and takes the next
+  input. Compose puts the cursor where the refused text would have ended.
+- When the change is drawn while a Japanese conversion is open, SwiftUI and
+  Compose drop the unconfirmed text. The wrappers do not prevent that.
+
+A field that draws itself, such as a rich text view, uses `FieldText`
+directly. Give each field its own and use it on the main thread.
+
+| The field | Calls |
+| --- | --- |
+| The person typed | `typed(text, edit)` |
+| The model may have changed | `follow(text)`. If false, the change came from outside: replace the content, then call `drew(text)`. |
+| The field starts an operation that will put text in the model, such as an image upload | `expect(text, draw)`. `follow` then calls `draw` once, where the field can keep its cursor and undo history. |
+| That operation is over | `follow` the model's text if it succeeded, then `stopExpecting(text)`. The text and the result can arrive in either order. |
+
 ## Recovery events
 
 With the `tracing` feature enabled, `whit_query::events` exposes exact
@@ -290,7 +413,7 @@ search restoration on both platforms.
 
 ## Build the JVM artifact
 
-Use Gradle 8.14.3 and JDK 17 or 21. Run `gradle -p query/kotlin build` from the repository root to create the binary and sources jars under query/kotlin/build/libs. For a local consumer, `gradle -p query/kotlin publishToMavenLocal` installs dev.whit.query:whit-query:0.1.0-SNAPSHOT. The host supplies Compose runtime and foundation. The build compiles against JetBrains Compose Desktop 1.8.2 and does not bundle a UI toolkit. For Android builds that need to compile against a particular Compose BOM, include the `kotlin/src/main/kotlin` and `kotlin/src/main/compose` source directories in the Android module instead.
+Use JDK 17 or 21. Run `./gradlew -p query/kotlin build` from the repository root to create the binary and sources jars under query/kotlin/build/libs. For a local consumer, `./gradlew -p query/kotlin publishToMavenLocal` installs dev.whit.query:whit-query:0.1.0-SNAPSHOT. The host supplies Compose runtime and foundation. The build compiles against JetBrains Compose Desktop 1.8.2 and does not bundle a UI toolkit. For Android builds that need to compile against a particular Compose BOM, include the `kotlin/src/main/kotlin` and `kotlin/src/main/compose` source directories in the Android module instead.
 
 ## UniFFI settings
 

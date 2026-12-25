@@ -1,8 +1,7 @@
 plugins {
-    id("com.android.application") version "8.12.3"
-    id("com.android.library") version "8.12.3" apply false
-    kotlin("android") version "2.2.21"
-    kotlin("plugin.compose") version "2.2.21"
+    id("com.android.application") version "9.5.1"
+    id("com.android.library") version "9.5.1" apply false
+    id("org.jetbrains.kotlin.plugin.compose") version "2.4.21"
 }
 
 android {
@@ -18,7 +17,10 @@ android {
         versionName = "1.0"
     }
     buildFeatures { compose = true }
-    sourceSets.getByName("debug").java.srcDir("../../../../tracing/android/src")
+    sourceSets.named("main") {
+        kotlin.directories += listOf("../../../../restore/kotlin/src/main/kotlin", "../../../../canvas/kotlin")
+    }
+    sourceSets.named("debug") { kotlin.directories += "../../../../tracing/android/src" }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
@@ -32,7 +34,6 @@ androidComponents.onVariants(androidComponents.selector().withBuildType("debug")
 
 kotlin {
     compilerOptions.jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
-    sourceSets.named("main") { kotlin.srcDirs("../../../../restore/kotlin/src/main/kotlin", "../../../../canvas/kotlin") }
 }
 dependencies {
     testImplementation("junit:junit:4.13.2")

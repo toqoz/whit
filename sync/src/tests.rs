@@ -524,7 +524,7 @@ fn async_reply_settles_the_frozen_request_before_a_new_revision() {
     db.write(|tx| STATUS.schedule(tx, "a".into(), "user"))
         .unwrap();
     let ready = Cell::new(false);
-    let mut task = Box::pin(async {
+    let mut task = std::pin::pin!(async {
         let mut run = runner.start();
         while let Some(batch) = run.next_push() {
             let mut work = STATUS.deliveries(&db, &sink, batch);
@@ -653,7 +653,7 @@ fn asynchronous_pull_drains_concurrent_wakes_once_even_after_failure() {
     let attempts = Cell::new(0);
     let reads = Cell::new(0);
     let ready = Cell::new(false);
-    let mut task = Box::pin(async {
+    let mut task = std::pin::pin!(async {
         let mut run = runner.start();
         let mut result = Ok(());
         while let Some(step) = run.next_step() {

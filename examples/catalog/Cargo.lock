@@ -952,11 +952,16 @@ dependencies = [
  "serde_json",
  "tracing",
  "whit-canvas",
+ "whit-machine",
  "whit-query",
  "whit-query-uniffi",
  "whit-tracing",
  "whit-uniffi-runtime",
 ]
+
+[[package]]
+name = "whit-machine"
+version = "0.1.0"
 
 [[package]]
 name = "whit-query"

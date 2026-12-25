@@ -1,6 +1,6 @@
 plugins {
-    kotlin("jvm") version "2.2.21"
-    kotlin("plugin.compose") version "2.2.21"
+    kotlin("jvm") version "2.4.21"
+    kotlin("plugin.compose") version "2.4.21"
     `java-library`
     `maven-publish`
 }
@@ -76,6 +76,8 @@ dependencies {
         "net.java.dev.jna:jna:5.18.1"
     ).forEach { testImplementation(it) { isTransitive = false } }
 }
+// The checks are programs that run below, so the test task has nothing to find.
+tasks.test { failOnNoDiscoveredTests = false }
 listOf("MainKt", "LifecycleCheckKt").forEach { entry ->
     val runner = tasks.register<JavaExec>("run$entry") {
         dependsOn(tasks.testClasses)
@@ -86,3 +88,41 @@ listOf("MainKt", "LifecycleCheckKt").forEach { entry ->
     }
     tasks.check { dependsOn(runner) }
 }
+
+// rememberUsing needs Compose 1.10 for retain, newer than the rest of the
+// adapter, so it is compiled and checked apart and is not in the jar.
+val retain by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+kotlin.sourceSets.named("retain") { kotlin.srcDirs("src/main/retain", "src/retain/kotlin") }
+dependencies {
+    listOf("runtime", "runtime-retain").forEach {
+        "retainImplementation"("androidx.compose.runtime:$it-desktop:1.10.0")
+    }
+    "retainImplementation"("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:1.10.2")
+}
+val runRetainCheck by tasks.registering(JavaExec::class) {
+    mainClass.set("RetainCheckKt")
+    classpath = retain.runtimeClasspath
+}
+tasks.check { dependsOn(runRetainCheck) }
+
+// Types into a real Compose field, which needs Skia. Not in the jar either.
+val fields by sourceSets.creating {
+    compileClasspath += sourceSets.main.get().output
+    runtimeClasspath += sourceSets.main.get().output
+}
+dependencies {
+    val os = if (System.getProperty("os.name").startsWith("Mac")) "macos" else "linux"
+    val arch = if (System.getProperty("os.arch") == "aarch64") "arm64" else "x64"
+    "fieldsImplementation"("org.jetbrains.compose.foundation:foundation-desktop:1.8.2")
+    "fieldsImplementation"("org.jetbrains.compose.ui:ui-test-desktop:1.8.2")
+    "fieldsRuntimeOnly"("org.jetbrains.skiko:skiko-awt-runtime-$os-$arch:0.9.4.2")
+}
+val runFieldCheck by tasks.registering(JavaExec::class) {
+    mainClass.set("FieldCheckKt")
+    classpath = fields.runtimeClasspath
+    systemProperty("java.awt.headless", "true")
+}
+tasks.check { dependsOn(runFieldCheck) }

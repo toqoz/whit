@@ -11,6 +11,7 @@ targets:
       - CatalogApp.swift
       - CanvasDemo.swift
       - FieldsDemo.swift
+      - NoteFieldDemo.swift
       - ../../swift/FieldsFixture.swift
       - ../../../../canvas/swift/WhitCanvas.swift
       - ../../../../canvas/swift/CanvasHost.swift
@@ -87,6 +88,7 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - CanvasUITests.swift
+      - NoteFieldUITests.swift
     dependencies:
       - target: Catalog
     settings:
