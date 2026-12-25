@@ -9,7 +9,8 @@ second tab. There is no router package or Rust dependency.
 With Xcode and XcodeGen installed, run these commands in this directory.
 
 ```sh
-xcodegen generate
+# Through a link, as in a Nix profile, XcodeGen cannot find its presets.
+"$(realpath "$(which xcodegen)")" generate
 open RestoreLab.xcodeproj
 ```
 
