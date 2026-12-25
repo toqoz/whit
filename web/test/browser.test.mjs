@@ -81,6 +81,15 @@ test('Lit in Chromium', { timeout: 30000 }, async t => {
     assert.deepEqual((await run('duringRelease', true)).counts, [0, 0, 0])
     assert.deepEqual(await run('duringRelease', false), { value: '4', counts: [0, 0, 1] })
   })
+  await t.test('a host that skips its update keeps the earlier subscription until it leaves', async () => {
+    assert.deepEqual(await run('skippedUpdate'), [[1, 0], [0, 0]])
+  })
+  await t.test('a selector without a source fails with its reason', async () => {
+    const message = 'observe must select a source; the selector returned none'
+    assert.deepEqual(await run('missingSource'), {
+      failure: message, read: message
+    })
+  })
   assert.deepEqual(errors, [])
 })
 

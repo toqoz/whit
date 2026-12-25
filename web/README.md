@@ -14,7 +14,7 @@ From the repository root, with Node.js 24, npm and Rust installed:
 ```sh
 rustup target add wasm32-unknown-unknown
 cd web
-npm ci
+npm ci --ignore-scripts
 npm run dev
 ```
 
@@ -71,7 +71,11 @@ override render() {
 The controller subscribes before render, switches subscriptions on host
 updates and detaches on disconnect. Reconnecting reads the latest value.
 Use a stable source for each instance. The selector must be pure and
-return the same instance until its input changes.
+return the same instance until its input changes. It must always return a
+source, so create the host only once there is one.
+
+A host whose `shouldUpdate` returns false keeps its earlier subscription until
+it next updates or disconnects.
 
 ## Observe from Solid
 
@@ -120,6 +124,9 @@ const { source, accept } = snapshotSource(initial, s => s.sequence)
 ```
 
 The owner passes each reply to `accept` and gives the view only `source`.
+An exception thrown by a listener does not reach the caller of `accept`. The
+browser reports it as an uncaught error, and the other listeners still run.
+
 Use a strictly increasing bigint per instance, including changes to status
 alone. Create a fresh source when switching instances. A notification
 sequence does not establish which input was accepted or saved.
@@ -132,7 +139,7 @@ the snapshot type. Read-only previews cannot authorize edits.
 
 ## Run the tests
 
-From this directory after `npm ci`:
+From this directory after `npm ci --ignore-scripts`:
 
 ```sh
 npx playwright-core install --only-shell chromium

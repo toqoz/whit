@@ -10,6 +10,9 @@ class Counter extends LitElement {
   renders = 0
   afterRead?: () => void
   derived = 0
+  skip = false
+
+  protected override shouldUpdate() { return !this.skip }
 
   protected override willUpdate() {
     this.derived = this.observed.value * 2
@@ -109,6 +112,37 @@ export async function duringSubscription() {
   const count = a.listeners.size
   el.remove()
   return [value, count, a.listeners.size]
+}
+
+export async function skippedUpdate() {
+  const [a, b] = [counter(1), counter(2)]
+  const el = new Counter()
+  el.source = a
+  document.body.append(el)
+  await el.read()
+  el.skip = true
+  el.source = b
+  await el.read()
+  const skipped = [a.listeners.size, b.listeners.size]
+  el.remove()
+  return [skipped, [a.listeners.size, b.listeners.size]]
+}
+
+class Empty extends LitElement {
+  // A plain JavaScript host can return nothing here.
+  readonly observed = observe<number>(this, () => undefined!)
+  protected override render() { return html`${this.observed.value}` }
+}
+customElements.define('test-empty', Empty)
+
+export async function missingSource() {
+  const el = new Empty()
+  document.body.append(el)
+  const failure = await el.updateComplete.then(() => 'none', (error: Error) => error.message)
+  let read = ''
+  try { void el.observed.value } catch (error) { read = (error as Error).message }
+  el.remove()
+  return { failure, read }
 }
 
 export async function duringRelease(remove: boolean) {
