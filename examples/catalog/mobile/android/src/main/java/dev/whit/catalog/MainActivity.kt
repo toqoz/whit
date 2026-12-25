@@ -28,46 +28,42 @@ class MainActivity : ComponentActivity() {
         installDiagnostics(intent, fresh = savedInstanceState == null)
         setContent {
             MaterialTheme {
-                intent.getStringExtra("note")?.let { field ->
-                    NoteFieldDemo(
-                        edited = field == "edited", step = intent.getStringExtra("step") ?: "late",
-                        after = intent.getStringExtra("after") ?: "Late",
-                    )
-                    return@MaterialTheme
-                }
-                if (intent.getBooleanExtra("canvasTiming", false)) {
-                    CanvasTiming()
-                    return@MaterialTheme
-                }
-                if (intent.getBooleanExtra("fields", false)) {
-                    FieldsDemo()
-                    return@MaterialTheme
-                }
-                if (intent.getBooleanExtra("canvas", false)) {
-                    CanvasDemo()
-                    return@MaterialTheme
-                }
-                var catalog by remember { mutableStateOf<Catalog?>(null) }
-                LaunchedEffect(Unit) {
-                    withContext(Dispatchers.IO) {
-                        val instance = Catalog(this, intent.getBooleanExtra("manual", false))
-                        try {
-                            withContext(Dispatchers.Main) { catalog = instance }
-                            awaitCancellation()
-                        } finally {
-                            withContext(NonCancellable) { instance.stop() }
-                        }
-                    }
-                }
-                val file = remember { AtomicFile(File(cacheDir, "demo-directory-v1")) }
-                val resume = intent.getBooleanExtra("restore", false)
                 Box(Modifier.fillMaxSize()) {
-                    RestorationHost(if (resume) "catalog-demo" else "catalog-transient") {
-                        DirectoryScreen(catalog, file, resume)
+                    val note = intent.getStringExtra("note")
+                    when {
+                        note != null -> NoteFieldDemo(
+                            edited = note == "edited", step = intent.getStringExtra("step") ?: "late",
+                            after = intent.getStringExtra("after") ?: "Late",
+                        )
+                        intent.getBooleanExtra("canvasTiming", false) -> CanvasTiming()
+                        intent.getBooleanExtra("fields", false) -> FieldsDemo()
+                        intent.getBooleanExtra("canvas", false) -> CanvasDemo()
+                        else -> Directory()
                     }
                     CatalogLogBox()
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun Directory() {
+        var catalog by remember { mutableStateOf<Catalog?>(null) }
+        LaunchedEffect(Unit) {
+            withContext(Dispatchers.IO) {
+                val instance = Catalog(this, intent.getBooleanExtra("manual", false))
+                try {
+                    withContext(Dispatchers.Main) { catalog = instance }
+                    awaitCancellation()
+                } finally {
+                    withContext(NonCancellable) { instance.stop() }
+                }
+            }
+        }
+        val file = remember { AtomicFile(File(cacheDir, "demo-directory-v1")) }
+        val resume = intent.getBooleanExtra("restore", false)
+        RestorationHost(if (resume) "catalog-demo" else "catalog-transient") {
+            DirectoryScreen(catalog, file, resume)
         }
     }
 }

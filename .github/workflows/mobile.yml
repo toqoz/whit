@@ -6,6 +6,7 @@ on:
       - 'canvas/**'
       - 'cli/**'
       - 'tracing/**'
+      - 'uniffi/**'
       - 'tools/test_symbolize_macos.py'
       - 'query/**'
       - 'Cargo.toml'
@@ -29,6 +30,7 @@ on:
       - 'canvas/**'
       - 'cli/**'
       - 'tracing/**'
+      - 'uniffi/**'
       - 'tools/test_symbolize_macos.py'
       - 'query/**'
       - 'Cargo.toml'
@@ -71,9 +73,15 @@ jobs:
         run: |
           # Compare the checked-out merge result with the base. If the base
           # is unavailable (e.g. a new branch), run the checks.
-          if git diff --quiet "$BASE" HEAD -- canvas examples/catalog/src/canvas examples/catalog/src/canvas.rs \
-              examples/catalog/mobile 'examples/catalog/Cargo.*' 'examples/catalog/*/FieldsFixture.*' \
-              .github/workflows/mobile.yml ':(exclude)examples/catalog/mobile/android/check-restore.py'; then
+          # The android job builds the whole app, so a change to the Query
+          # adapters alone does not need the Canvas screens.
+          if git diff --quiet "$BASE" HEAD -- canvas cli tracing uniffi Cargo.toml Cargo.lock \
+              examples/catalog/src/canvas examples/catalog/src/canvas.rs examples/catalog/src/lib.rs \
+              examples/catalog/mobile/android 'examples/catalog/Cargo.*' 'examples/catalog/*/FieldsFixture.*' \
+              .github/workflows/mobile.yml \
+              ':(exclude)examples/catalog/mobile/android/check-restore.py' \
+              ':(exclude)examples/catalog/mobile/android/check-logbox.py' \
+              ':(exclude)examples/catalog/mobile/android/check-japanese.py'; then
             echo "canvas=false" >> "$GITHUB_OUTPUT"
           else
             echo "canvas=true" >> "$GITHUB_OUTPUT"
@@ -154,7 +162,8 @@ jobs:
           cargo build --locked -p whit-build
           manager=$(find -L "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)
           test -x "$manager"
-          export PATH="$(dirname "$manager"):$sdk/platform-tools:$PATH"
+          tools=$(dirname "$manager")
+          export PATH="$tools:$sdk/platform-tools:$PATH"
           image="system-images;android-35;google_apis;x86_64"
           sdkmanager "emulator" "$image" >/dev/null
           export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
