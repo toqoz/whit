@@ -245,6 +245,15 @@ async function gallery() {
     await page.waitForTimeout(400);
     await capture('story-'+id+'.png');
   }
+  // The address keeps the choice. An app that already shows the story draws
+  // nothing new for a page that connects again.
+  const last = ids.at(-1);
+  await page.reload();
+  for (const name of live.filter(name => lists[name].some(story => story.id === last))) {
+    await card(name).getByText('Live',{exact:true}).waitFor();
+    assert.ok(await canvas(name).isVisible(), name+' hides '+last+' after a reload');
+    console.log('['+name+'] OK  '+last+' after a reload');
+  }
 }
 
 async function isolatedStory(name, having, action) {
