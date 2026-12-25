@@ -2,12 +2,13 @@
   "compilerOptions": {
     "target": "ES2022",
     "module": "NodeNext",
+    "jsx": "preserve",
+    "jsxImportSource": "@solidjs/web",
     "strict": true,
     "noImplicitOverride": true,
     "verbatimModuleSyntax": true,
-    "noEmitOnError": true,
-    "declaration": true,
-    "outDir": "dist"
+    "noEmit": true,
+    "types": ["vite/client"]
   },
-  "include": ["*.ts", "example/*.ts", "test/*.ts"]
+  "include": ["*.ts", "example", "test"]
 }

@@ -4,13 +4,17 @@
   "license": "MIT OR Apache-2.0",
   "type": "module",
   "scripts": {
-    "build": "tsc && rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -O -C strip=symbols example/product.rs -o dist/product.wasm",
-    "test": "npm run build && node --test test/*.test.mjs"
+    "wasm": "rustc --edition 2021 --target wasm32-unknown-unknown --crate-type cdylib -O -C strip=symbols example/product.rs -o example/product.wasm",
+    "dev": "npm run wasm && vite --open /example/",
+    "test": "tsc && npm run wasm && node --test test/*.test.mjs"
   },
   "devDependencies": {
+    "@solidjs/vite-plugin": "3.0.1",
+    "@solidjs/web": "2.0.6",
     "lit": "3.3.3",
     "playwright-core": "1.66.1",
     "solid-js": "2.0.6",
-    "typescript": "5.9.3"
+    "typescript": "5.9.3",
+    "vite": "8.4.5"
   }
 }

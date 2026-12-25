@@ -15,15 +15,24 @@ From the repository root, with Node.js 24, npm and Rust installed:
 rustup target add wasm32-unknown-unknown
 cd web
 npm ci
-npm run build
-python3 -m http.server --bind 127.0.0.1
+npm run dev
 ```
 
-Open [the product](http://127.0.0.1:8000/example/). Expand Details and add
-a unit of tea. [Rust](example/product.rs) owns quantity and pricing.
-[The view](example/product.ts) owns the disclosure. The total is a template
-function with no subscription of its own. The example uses an in-memory
-Wasm instance and hand-written bindings. Reloading resets it.
+The page shows one product in Lit and in Solid. Add a unit of tea in one view
+and the other follows. Expand Details and only that view opens.
+
+- [Rust](example/product.rs) owns quantity and pricing.
+- [The product](example/product.ts) binds it by hand and publishes snapshots.
+  It imports no view library.
+- [The Lit view](example/lit.ts) and [the Solid view](example/solid.tsx) each
+  own their disclosure. In both the total has no subscription of its own.
+
+The example uses an in-memory Wasm instance. Reloading resets it.
+
+Vite serves the example and the tests. The contract and the adapters do not
+depend on it. Saving the Solid view updates it in place and keeps the
+quantity, which lives in Rust. Saving the Lit view reloads the page. After a
+change to the Rust file, run `npm run wasm` and reload.
 
 ## Implement a source
 
@@ -67,24 +76,19 @@ return the same instance until its input changes.
 ## Observe from Solid
 
 Call `observe` once in a component. It returns an accessor, like a signal.
-The view of the example product becomes:
 
 ```tsx
-import { createSignal, Show } from 'solid-js'
-import { observe } from './whit-solid.js'
+const item = observe(() => props.product)
 
-function ProductView(props: { product: Product }) {
-  const item = observe(() => props.product)
-  const [expanded, setExpanded] = createSignal(false)
-
-  return <>
-    Tea × {item().quantity}
-    <button onClick={() => props.product.adjust(1)}>Add</button>
-    <button onClick={() => setExpanded(on => !on)}>Details</button>
-    <Show when={expanded()}>{total(item().subtotal)}</Show>
-  </>
-}
+return <>
+  Tea × {item().quantity}
+  <Show when={expanded()}><Total cents={item().subtotal} /></Show>
+</>
 ```
+
+Call Solid's `render` in a file other than the view, as
+[the example](example/main.tsx) does. With both in one file, saving it during
+development removes the view from the page (`@solidjs/vite-plugin` 3.0.1).
 
 The component runs once. A publication runs again only the expressions that
 call `item()`. Put costly work derived from one field in a `createMemo`. The
@@ -136,5 +140,4 @@ npm test
 ```
 
 Alternatively set `CHROMIUM` to a local Chromium executable and skip the
-browser download. The browser test serves the example from local files
-through Playwright. It needs no running HTTP server.
+browser download. The tests start their own Vite server.
