@@ -84,13 +84,30 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
 
     private func report(_ ids: [ID], page: ListPage<Row>) {
         guard let revision = page.revision, !ids.isEmpty, pending == nil,
-              tracking.initialSession == page.session else { return }
+              tracking.page == page.identity, tracking.initialSession == page.session else { return }
         let visible = Swift.Set(ids)
         let indices = page.items.indices.filter { visible.contains(page.items[$0][keyPath: id]) }
         guard let first = indices.first, let last = indices.last,
               indices.count == visible.count else { return }
+        if let target = tracking.settling {
+            // Until the scroll takes effect these can be the rows at the old
+            // offset, alone or together with the new ones. Reporting them
+            // would load rows around the wrong place.
+            guard visible.contains(target), last - first + 1 == indices.count else { return }
+            tracking.settling = nil
+        }
         tracking.reportedPage = page.identity
         reportRange(revision, first..<(last + 1))
+    }
+
+    // When rows above change during a scroll, iOS keeps the visible rows in
+    // place. macOS keeps the offset, so the list has to follow its rows.
+    private var followsRows: Swift.Bool {
+        #if os(macOS)
+        true
+        #else
+        !interacting
+        #endif
     }
 
     private var layout: Swift.String { "\(typeSize)/\(width)" }
@@ -128,16 +145,23 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                         } action: { geometry in
                             guard geometry.revision == tracking.page else { return }
                             if pending == key {
+                                // The placeholder for a row out of view, from
+                                // before this row was the target, has no position.
+                                // Nor has a row that is still where the last page had it.
+                                guard geometry.bottom > geometry.y, geometry.contentY != tracking.staleY else { return }
+                                tracking.staleY = nil
                                 // Apply the clipped-row offset only to an exact match,
                                 // and clamp it to the current row height.
                                 tracking.offset = max(tracking.offset, -max(0, geometry.bottom - geometry.y - 1))
                                 pending = nil
-                                if !interacting && abs(geometry.y - tracking.offset) > 0.5 {
+                                if followsRows && abs(geometry.y - tracking.offset) > 0.5 {
                                     position.scrollTo(y: max(0, geometry.contentY - tracking.offset))
                                 }
-                            } else if pending == nil && (geometry.y <= 0 || atHead) && geometry.bottom > 0 && geometry.bottom > geometry.y {
+                                report(visibleIDs, page: page)
+                            } else if pending == nil && (tracking.settling == nil || tracking.settling == key) && (geometry.y <= 0 || atHead) && geometry.bottom > 0 && geometry.bottom > geometry.y {
                                 tracking.first = key
                                 tracking.offset = geometry.y
+                                tracking.contentY = geometry.contentY
                                 tracking.observedFirst = key
                                 tracking.observedOffset = geometry.y
                                 if tracking.reportedPage != page.identity, visibleIDs.contains(key) {
@@ -159,7 +183,11 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
             idle = phase == .idle
             interacting = phase != .idle && phase != .animating
             if interacting {
-                pending = nil
+                // The end of a scroll must not drop a position it still follows.
+                if !followsRows || phase == .interacting {
+                    pending = nil
+                    tracking.settling = nil
+                }
                 if phase != .tracking { tracking.userMoved = true }
             } else if phase == .idle {
                 savePosition(read())
@@ -174,14 +202,18 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
             tracking.page = identity
             tracking.observedFirst = nil
             pending = nil
+            let before = tracking.first.flatMap { tracking.ids.firstIndex(of: $0) }
+            tracking.ids = page.items.map { $0[keyPath: id] }
+            tracking.staleY = nil
             if page.previous { report(visibleIDs, page: page); return }
+            tracking.settling = nil
             let initial = page.session != nil && tracking.initialSession != page.session
             tracking.initialSession = page.session
             if page.revision == nil {
                 position.scrollTo(edge: .top)
                 tracking.first = nil
                 tracking.offset = 0
-            } else if !interacting, let index = page.anchorIndex, page.items.indices.contains(index) {
+            } else if followsRows, let index = page.anchorIndex, page.items.indices.contains(index) {
                 let fallback = page.items[index][keyPath: id]
                 let retained = tracking.first.flatMap { first in
                     page.items.contains { $0[keyPath: id] == first } ? first : nil
@@ -191,12 +223,18 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                     tracking.offset = -SwiftUI.CGFloat(saved.offset(in: layout, exact: page.anchorExact))
                     tracking.first = fallback
                     pending = fallback
+                    tracking.settling = fallback
                     position.scrollTo(id: fallback, anchor: .top)
                 } else if (old.revision == nil && index > 0) || (old.revision != nil && tracking.first != nil) {
                     let target = retained ?? fallback
-                    if retained == nil { tracking.offset = 0 }
+                    if retained == nil {
+                        tracking.offset = 0
+                    } else if let before, tracking.ids.firstIndex(of: target) != before {
+                        tracking.staleY = tracking.contentY
+                    }
                     tracking.first = target
                     pending = target
+                    tracking.settling = target
                     position.scrollTo(id: target, anchor: .top)
                 }
             }
@@ -242,6 +280,13 @@ private final class RowTracking<ID> {
     var page: PageIdentity?
     var reportedPage: PageIdentity?
     var initialSession: Swift.UInt64?
+    // The row a scroll was requested to, until it is seen in place.
+    var settling: ID?
+    var ids: [ID] = []
+    // Where the first visible row was in the content, on this page and, until
+    // the layout of a page that moves it arrives, on the last one.
+    var contentY: SwiftUI.CGFloat = 0
+    var staleY: SwiftUI.CGFloat?
     var userMoved = false
     var observedFirst: ID?
     var observedOffset: SwiftUI.CGFloat = 0

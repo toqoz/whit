@@ -88,6 +88,7 @@ targets:
     deploymentTarget: "18.0"
     sources:
       - CanvasUITests.swift
+      - DirectoryUITests.swift
       - NoteFieldUITests.swift
     dependencies:
       - target: Catalog
