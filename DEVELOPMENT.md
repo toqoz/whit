@@ -357,22 +357,26 @@ The [Presenter model](canvas/src/model.rs) drives the real Presenter with one
 slot that is at one of two places or absent, two scopes, two viewport sizes
 and no viewport. The application moves the slot, the host adopts or discards
 the frame it holds, replies a second time, reconfigures, reports the same
-configuration again, detaches and reconnects, and one pointer goes down on the adopted frame or on the
-candidate and is released. Nothing is budgeted: revisions only grow, so the
-graph keeps their roles and closes at 586 states.
+configuration again, detaches and reconnects, and one pointer goes down on the
+adopted frame or on the candidate and is released or cancelled. The
+application can also stop all input, and it can name an operation that is not
+the held one. Nothing is budgeted: revisions only grow, so the graph keeps
+their roles and closes at 1,082 states.
 
 The reference is what the host was handed and what it adopted. It checks that
 the host never holds two candidates, an unchanged slot is not offered again, a
 reply or a new scope, viewport or connection returns the frame that is due at
 once, every frame carries the current scope, a newer revision and the current
-slot, a late reply or an unchanged configuration changes nothing, input sees the layout of the adopted frame
-and of a current candidate and of no other, and a pointer lasts exactly until
-it is released, the scope or viewport changes, the host reconnects, a scene
-without its slot is adopted or the frame it went down on is discarded.
+slot, a late reply or an unchanged configuration changes nothing, input sees
+the layout of the adopted frame and of a current candidate and of no other,
+and a pointer lasts exactly until it is released, cancelled or stopped, the
+scope or viewport changes, the host reconnects, a scene without its slot is
+adopted or the frame it went down on is discarded.
 
-It does not drag, cancel an operation or call `stop`, and it probes one
-decided frame at a time. The [contract tests](canvas/tests/contract.rs) cover
-the latched origin of a drag, overlapping slots and exact edges.
+It does not drag. Of the frames that input must no longer see, it probes the
+last one decided and the last one replaced. The [contract
+tests](canvas/tests/contract.rs) cover the latched origin of a drag,
+overlapping slots and exact edges.
 
 ## Check restoration saves
 
