@@ -62,13 +62,13 @@ impl Virtual {
             "x86_64"
         };
         let device = Self {
-            api: env.get("WHIT_ANDROID_API").unwrap_or("35").to_owned(),
+            api: env.get("WHIT_ANDROID_API").unwrap_or("36").to_owned(),
             abi: env.get("WHIT_ABI").unwrap_or(arch).to_owned(),
             gpu: env.get("WHIT_GPU").unwrap_or("swiftshader").to_owned(),
         };
         let mut errors = vec![];
-        if !["34", "35"].contains(&&*device.api) {
-            errors.push("WHIT_ANDROID_API=34 or 35");
+        if !["34", "35", "36"].contains(&&*device.api) {
+            errors.push("WHIT_ANDROID_API=34, 35 or 36");
         }
         if !["arm64-v8a", "x86_64"].contains(&&*device.abi) {
             errors.push("WHIT_ABI=arm64-v8a or x86_64");
@@ -225,10 +225,10 @@ pub async fn check(env: &mut Env, sources: &Sources, runtime: Android, report: &
             sdk.join("platforms/android-36/android.jar").is_file(),
             platform,
         );
-        let build_tools = "build-tools;35.0.0";
+        let build_tools = "build-tools;36.0.0";
         package(
             build_tools,
-            executable(&sdk.join("build-tools/35.0.0/aapt2")),
+            executable(&sdk.join("build-tools/36.0.0/aapt2")),
             build_tools,
         );
     }
@@ -292,10 +292,10 @@ mod tests {
             "Android SDK/cmdline-tools/12.0/bin/avdmanager",
             "Android SDK/cmdline-tools/9.0/bin/avdmanager",
             "Android SDK/cmdline-tools/12.0/bin/sdkmanager",
-            "Android SDK/system-images/android-35/default/x86_64/system.img",
+            "Android SDK/system-images/android-36/default/x86_64/system.img",
             "Android SDK/platform-tools/adb",
             "Android SDK/platforms/android-36/android.jar",
-            "Android SDK/build-tools/35.0.0/aapt2",
+            "Android SDK/build-tools/36.0.0/aapt2",
             "Java Home/bin/javac",
         ] {
             tools.script(name, "exit 1");
@@ -341,7 +341,7 @@ mod tests {
             report.fix("Java 25.0.5.1"),
             "Set JAVA_HOME to a JDK 17–25 installation"
         );
-        report.fix("system-images;android-35;default;x86_64");
+        report.fix("system-images;android-36;default;x86_64");
     }
 
     #[tokio::test]

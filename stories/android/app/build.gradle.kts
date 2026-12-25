@@ -31,10 +31,12 @@ android {
     defaultConfig {
         applicationId = "dev.whit.stories"
         minSdk = maxOf(29, library?.defaultConfig?.minSdk ?: 0)
-        targetSdk = 35
+        targetSdk = 36
         versionCode = 1
         versionName = "1"
     }
+    // Your own build chooses its build tools.
+    if (componentModule == null) buildToolsVersion = "36.0.0"
     buildFeatures { compose = true }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17

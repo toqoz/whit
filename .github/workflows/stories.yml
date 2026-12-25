@@ -68,7 +68,7 @@ jobs:
         run: |
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           if [[ "$RUNNER_OS" == macOS ]]; then sdkmanager=sdkmanager; fi
-          "$sdkmanager" "platforms;android-36" "build-tools;35.0.0" > /dev/null
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
       - name: Install Mesa for Linux apksim
         if: matrix.mode == 'android'
         run: |
@@ -86,12 +86,12 @@ jobs:
           "$RUNNER_TEMP/android" --no-metrics --version
           "$RUNNER_TEMP/android" --no-metrics apksim -- version
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Prepare the Android 15 emulator
+      - name: Prepare the Android 16 emulator
         if: matrix.mode == 'emulator'
         run: |
           sudo chgrp "$(id -gn)" /dev/kvm
           sudo chmod g+rw /dev/kvm
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-35;default;x86_64" > /dev/null
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "emulator" "system-images;android-36;default;x86_64" > /dev/null
       - name: Check Android
         if: matrix.mode == 'android' || matrix.mode == 'emulator'
         env:

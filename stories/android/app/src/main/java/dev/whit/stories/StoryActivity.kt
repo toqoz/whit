@@ -422,8 +422,8 @@ class StoryActivity : ComponentActivity() {
         }, worker)
     }
 
-    // Android 15 returns a hardware bitmap from the layer. Only read the
-    // pixels on the worker. Never read a RenderNode from that thread.
+    // Android 15 and newer return a hardware bitmap from the layer. Only read
+    // the pixels on the worker. Never read a RenderNode from that thread.
     private fun readLayer(bitmap: Bitmap, id: Int, start: Double) {
         if (closed) {
             bitmap.recycle()
