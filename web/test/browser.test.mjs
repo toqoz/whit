@@ -1,25 +1,51 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { after, before, test } from 'node:test'
 import { chromium } from 'playwright-core'
+import { createServer } from 'vite'
 
-/** Open a page on local files, without a server or network access. */
+let server
+before(async () => {
+  server = await createServer({ logLevel: 'error', server: { host: '127.0.0.1', port: 0, hmr: false } })
+  await server.listen()
+})
+after(() => server.close())
+
+/** Open the example on Vite's development server. */
 async function open(t) {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   t.after(() => browser.close())
   const page = await browser.newPage()
   const errors = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.route('http://whit.test/**', route => {
-    const path = new URL(route.request().url()).pathname
-    return route.fulfill({ path: fileURLToPath(new URL('..' + path, import.meta.url)) })
-  })
+  await page.goto(server.resolvedUrls.local[0] + 'example/')
   return { page, errors }
 }
 
+test('Lit and Solid views of one Rust product', { timeout: 30000 }, async t => {
+  const { page, errors } = await open(t)
+  const [lit, solid] = [page.locator('#lit'), page.locator('#solid')]
+  const click = (view, name) => view.getByRole('button', { name }).click()
+  // The Lit view keeps its text in a shadow root.
+  const text = view => view.evaluate(el =>
+    (el.querySelector('product-view')?.shadowRoot ?? el).textContent)
+  await click(solid, 'Details')
+  assert.equal(await solid.locator('output').innerText(), 'Total: $3.00')
+  assert.equal(await lit.locator('output').count(), 0)
+  await click(solid, 'Add')
+  await click(lit, 'Add')
+  await click(lit, 'Details')
+  for (const view of [lit, solid]) {
+    assert.match(await text(view), /Tea × 3/)
+    assert.equal(await view.locator('output').innerText(), 'Total: $9.00')
+  }
+  await click(solid, 'Details')
+  assert.equal(await solid.locator('output').count(), 0)
+  assert.equal(await lit.locator('output').count(), 1)
+  assert.deepEqual(errors, [])
+})
+
 test('Lit in Chromium', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t)
-  await page.goto('http://whit.test/example/index.html')
   await t.test('Rust quantity and a local disclosure update together', async () => {
     const product = page.locator('product-view')
     const click = name => product.getByRole('button', { name }).click()
@@ -34,7 +60,7 @@ test('Lit in Chromium', { timeout: 30000 }, async t => {
     assert.equal(await product.locator('output').innerText(), 'Total: $3.00')
   })
   const run = (name, arg) => page.evaluate(async ([name, arg]) => {
-    const cases = await import('../dist/test/controller.js')
+    const cases = await import('/test/controller.ts')
     return cases[name](arg)
   }, [name, arg])
   await t.test('reconnect, ignore old callbacks, switch source and batch notifications', async () => {
@@ -61,18 +87,11 @@ test('Lit in Chromium', { timeout: 30000 }, async t => {
 test('Solid in Chromium', { timeout: 30000 }, async t => {
   const { page, errors } = await open(t)
   // The development build reports misuse of the graph on the console.
-  page.on('console', message => errors.push(message.text()))
-  const imports = {
-    'solid-js': '/node_modules/solid-js/dist/solid.dev.js',
-    '@solidjs/signals': '/node_modules/@solidjs/signals/dist/dev.js'
-  }
-  await page.route('http://whit.test/solid', route => route.fulfill({
-    contentType: 'text/html',
-    body: `<!doctype html><script type="importmap">${JSON.stringify({ imports })}</script>`
-  }))
-  await page.goto('http://whit.test/solid')
+  page.on('console', message => {
+    if (['warning', 'error'].includes(message.type())) errors.push(message.text())
+  })
   const run = name => page.evaluate(async name => {
-    const cases = await import('/dist/test/solid.js')
+    const cases = await import('/test/solid.ts')
     return cases[name]()
   }, name)
   await t.test('keep a reselected source, switch, batch notifications and dispose', async () => {

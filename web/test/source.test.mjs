@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { snapshotSource } from '../dist/whit-web.js'
+import { snapshotSource } from '../whit-web.ts'
 
 test('complete snapshots from one instance, including orders above Number.MAX_SAFE_INTEGER', () => {
   const start = 2n ** 60n
