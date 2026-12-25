@@ -10,6 +10,12 @@ export function observe<T>(host: ReactiveControllerHost, select: () => Source<T>
   let active: { source: Source<T>; stop?: () => void } | undefined
   let dirty = false
 
+  function selected() {
+    const source = select()
+    if (!source) throw new Error('observe must select a source; the selector returned none')
+    return source
+  }
+
   function release() {
     const prior = active
     active = undefined
@@ -28,7 +34,7 @@ export function observe<T>(host: ReactiveControllerHost, select: () => Source<T>
     hostUpdate() {
       dirty = false
       if (!connected) return
-      const source = select()
+      const source = selected()
       if (source === active?.source) return
       release()
       if (!connected) return
@@ -54,13 +60,13 @@ export function observe<T>(host: ReactiveControllerHost, select: () => Source<T>
       // Lit absorbs requestUpdate during render. A late invalidation or a
       // disconnect/reconnect during subscription needs one more update.
       if (!connected) return
-      const selected = select()
-      if (active?.source !== selected && selected !== select()) {
+      const source = selected()
+      if (active?.source !== source && source !== select()) {
         throw new Error('observe must select a stable source')
       }
-      if (dirty || active?.source !== selected) host.requestUpdate()
+      if (dirty || active?.source !== source) host.requestUpdate()
     }
   })
 
-  return { get value() { return select().getSnapshot() } }
+  return { get value() { return selected().getSnapshot() } }
 }

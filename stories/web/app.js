@@ -112,8 +112,9 @@
       sync();
     }
 
-    // The app ignores a request for the story it already shows. A page that
-    // reconnects can therefore always ask, without resetting the component.
+    // The app ignores a request for the story it already shows, and the
+    // launcher sends its last frame again. A page that reconnects can
+    // therefore always ask, without resetting the component.
     function sync() {
       if (frames && !stopped && stories.has(selected.id)) transmit('story ' + selected.id);
     }

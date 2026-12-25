@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::Tools;
+use crate::testing::{APKSIM_HELP, Tools};
 use clap::Parser;
 use process::cancellation;
 use std::time::Duration;
@@ -57,7 +57,8 @@ fn tools() -> Tools {
     for name in ["xcodebuild", "xcode-select", "xcrun"] {
         tools.script(name, "exit 1");
     }
-    tools.script("android", "touch \"$TEST/started\"; exec sleep 30");
+    let app = "touch \"$TEST/started\"; exec sleep 30";
+    tools.script("android", &format!("{APKSIM_HELP}\n{app}"));
     tools.script("lsof", "");
     android::apk::tests::fake_build(&tools);
     tools

@@ -95,6 +95,16 @@ fn quote(text: &str) -> String {
     }
 }
 
+/// Ask for the help of the command, which does not download the apksim pack. A
+/// CLI without the command prints its general help and succeeds as well.
+async fn offers_apksim(env: &Env) -> bool {
+    let mut env = env.clone();
+    env.set("ANDROID_CLI_APKSIM", "1");
+    env.probe("android", &["--no-metrics", "apksim", "--help"])
+        .await
+        .is_some_and(|help| help.contains("android apksim"))
+}
+
 pub async fn check(env: &mut Env, sources: &Sources, runtime: Android, report: &mut Report) {
     if runtime == Android::Apksim {
         let supported = cfg!(any(
@@ -111,6 +121,14 @@ pub async fn check(env: &mut Env, sources: &Sources, runtime: Android, report: &
             "Android CLI on PATH",
             "Install Android CLI (https://github.com/toqoz/whit/tree/main/stories#setup) or pass --emulator",
         );
+        // This takes most of a second. A launch reports the CLI's own error.
+        if report.verbose && env.which("android").is_some() {
+            report.check(
+                offers_apksim(env).await,
+                "Android CLI with apksim",
+                "Update Android CLI (https://github.com/toqoz/whit/tree/main/stories#setup) or pass --emulator",
+            );
+        }
         if cfg!(target_os = "macos") {
             report.check(
                 env.which("lsof").is_some(),
@@ -265,7 +283,7 @@ fn report_conflict(legacy: &Path, sdk: &Path, report: &mut Report) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::Tools;
+    use crate::testing::{APKSIM_HELP, Tools};
 
     fn setup() -> (Tools, PathBuf) {
         let mut tools = Tools::new();
@@ -299,7 +317,7 @@ mod tests {
     }
 
     async fn results(tools: &Tools, runtime: Android) -> Report {
-        let mut report = Report::new("test", false);
+        let mut report = Report::new("test", true);
         check(
             &mut tools.env.clone(),
             &tools.sources(),
@@ -398,7 +416,12 @@ mod tests {
         let report = results(&tools, Android::Apksim).await;
         assert_eq!(report.failures(), ["Android CLI on PATH"]);
         assert!(report.fix("Android CLI on PATH").contains("--emulator"));
-        tools.script("android", "exit 1");
+        // A CLI without the command answers with its general help.
+        tools.script("android", "echo 'Usage: android [COMMAND]'");
+        let report = results(&tools, Android::Apksim).await;
+        assert_eq!(report.failures(), ["Android CLI with apksim"]);
+        assert!(report.fix("Android CLI with apksim").contains("--emulator"));
+        tools.script("android", APKSIM_HELP);
         let report = results(&tools, Android::Apksim).await;
         assert!(report.ok(), "{:?}", report.failures());
         report.fix("platforms;android-36");

@@ -49,12 +49,19 @@ def check_pixels(panel, front, previous=None):
     # Raw Android 15 screencap has four uint32 fields followed by packed rows.
     gold, blue = (255, 207, 101), (18, 48, 71)
     outside = inside = None
+    cut = []
     for _ in range(8):
         data = adb("exec-out", "screencap", text=False, timeout=20)
+        # adb can cut a capture short on a busy runner. Take another one.
+        if len(data) < 16:
+            cut.append(f"{len(data)} bytes")
+            time.sleep(0.2)
+            continue
         width, height, fmt, _space = struct.unpack_from("<4I", data)
         assert fmt in (1, 2), (width, height, fmt, len(data))
-        if len(data) != 16 + width * height * 4:
-            # adb can cut a capture short on a busy runner. Take another one.
+        size = 16 + width * height * 4
+        if len(data) != size:
+            cut.append(f"{len(data)} of {size} bytes")
             time.sleep(0.2)
             continue
 
@@ -72,7 +79,10 @@ def check_pixels(panel, front, previous=None):
             if prism != previous:
                 return prism
         time.sleep(0.2)
-    raise AssertionError(f"Expected stripe in front={front} and updated prism, outside={outside}, inside={inside}")
+    if len(cut) == 8:
+        raise AssertionError(f"Every screen capture was cut short: {cut}")
+    raise AssertionError(f"Expected stripe in front={front} and updated prism, outside={outside}, "
+                         f"inside={inside}, cut captures={cut}")
 
 
 def fields(a, b, focus=None):

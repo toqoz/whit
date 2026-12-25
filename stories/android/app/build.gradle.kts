@@ -44,6 +44,9 @@ android {
 }
 tasks.withType<KotlinCompilationTask<*>>().configureEach {
     (compilerOptions as? KotlinJvmCompilerOptions)?.jvmTarget = JvmTarget.JVM_17
+    // The stories are also a Rust package, whose build products are not
+    // sources. The launcher skips the same directories.
+    (this as? PatternFilterable)?.exclude("**/target/**", "**/build/**", "**/.*/**")
 }
 
 dependencies {

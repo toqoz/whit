@@ -65,7 +65,8 @@ simulator targets you intend to build. This example uses iOS 18 or later.
 
 ```sh
 rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-(cd ios && xcodegen generate)
+# Through a link, as in a Nix profile, XcodeGen cannot find its presets.
+(cd ios && "$(realpath "$(which xcodegen)")" generate)
 open ios/Catalog.xcodeproj
 ```
 

@@ -36,6 +36,24 @@ test('two views may register the same callback and detach independently', () => 
   assert.equal(calls, 3)
 })
 
+test('a listener that throws does not stop the others or reach the owner', () => {
+  const { source, accept } = snapshotSource(0n, v => v)
+  const uncaught = []
+  const caught = error => uncaught.push(error.message)
+  process.setUncaughtExceptionCaptureCallback(caught)
+  const seen = []
+  source.subscribe(() => { throw new Error('view failed') })
+  source.subscribe(() => seen.push(source.getSnapshot()))
+  accept(1n)
+  accept(2n)
+  assert.deepEqual(seen, [1n, 2n])
+  return new Promise(resolve => setImmediate(() => {
+    process.setUncaughtExceptionCaptureCallback(null)
+    assert.deepEqual(uncaught, ['view failed', 'view failed'])
+    resolve()
+  }))
+})
+
 test('reentrant replies wake the reader again with only the latest value', () => {
   const { source, accept } = snapshotSource(0n, v => v)
   const seen = []

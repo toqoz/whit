@@ -2,7 +2,7 @@
 use crate::{definitions::Entry, project, report::Platform};
 use anyhow::{Result, bail, ensure};
 use heck::{ToLowerCamelCase, ToShoutySnakeCase, ToUpperCamelCase};
-use std::{collections::BTreeSet, fmt::Write, fs, path::Path};
+use std::{collections::BTreeSet, ffi::OsStr, fmt::Write, fs, path::Path};
 use whit_story::wire::{Field, Type, Value};
 
 /// Wraps every story, if the stories have a native file for it.
@@ -145,7 +145,10 @@ impl Kotlin {
     fn read(dirs: &[&Path]) -> Self {
         let paths: BTreeSet<_> = dirs
             .iter()
-            .flat_map(|dir| project::files(dir, "kt"))
+            .flat_map(|dir| {
+                let files = project::files(dir, "kt").into_iter();
+                files.filter(move |file| !is_test(file.strip_prefix(dir).unwrap()))
+            })
             .collect();
         let names: Vec<_> = dirs.iter().map(|dir| dir.display().to_string()).collect();
         Self {
@@ -191,7 +194,12 @@ impl Kotlin {
         let Some(package) = self.package(keywords, name)? else {
             bail!("found no Kotlin `{} {name}` in {}", keywords[0], self.dirs);
         };
-        if !package.is_empty() && package != "stories" {
+        ensure!(
+            !package.is_empty(),
+            "the Kotlin file that declares {name} has no `package` line. \
+             Add one, because no other package can import {name} without it"
+        );
+        if package != "stories" {
             self.imports.insert(format!("{package}.{name}"));
         }
         Ok(())
@@ -222,6 +230,11 @@ impl Kotlin {
             (Value::None, _) => "null".into(),
             (value, Type::Option(kind)) => self.value(value, kind)?,
             (Value::Bool(value), _) => value.to_string(),
+            // Kotlin reads the digits first, and without their sign they are out
+            // of range.
+            (Value::Number(literal), Type::I64) if *literal == i64::MIN.to_string() => {
+                "Long.MIN_VALUE".into()
+            }
             (Value::Number(literal), kind) => {
                 let suffix = match kind {
                     Type::U32 => "u",
@@ -264,6 +277,18 @@ impl Kotlin {
             (value, kind) => bail!("{value:?} is no {kind:?}"),
         })
     }
+}
+
+/// Whether the file is in a Gradle source set for tests, such as `src/test`,
+/// `src/androidTest` or `src/commonTest`. The app does not compile those.
+fn is_test(file: &Path) -> bool {
+    let mut dirs = file.iter().filter_map(OsStr::to_str);
+    let Some(set) = dirs.find(|dir| *dir == "src").and_then(|_| dirs.next()) else {
+        return false;
+    };
+    let variant = set.strip_prefix("test").or(set.strip_prefix("androidTest"));
+    let starts = |rest: &str| !rest.starts_with(|c: char| c.is_lowercase());
+    set.ends_with("Test") || variant.is_some_and(starts)
 }
 
 fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {

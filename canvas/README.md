@@ -75,15 +75,20 @@ assert!(screen.adopt(b.revision).is_none());
 
 1. Call `offer()` after changing application state. An unchanged key or
    an outstanding candidate skips scene construction. Apply only complete
-   frames. A missing reply leaves the mounted tree intact.
+   frames. A missing reply leaves the mounted tree intact. Within one
+   presenter each frame has a higher revision than the one before.
 2. Acknowledge an applied frame with `adopt`, or use `discard` if it will
    never be applied. Both return any required correction immediately.
+   After a discard that includes the same content under a new revision.
    The [delivery state machine](src/delivery.rs) ignores late replies.
    Reconnect if the host lost a candidate. Use a new scope for a new visit.
    A new scope, viewport or connection drops the layout of every earlier
-   frame, including a candidate the host still holds.
+   frame, including a candidate the host still holds. `configure` and
+   `reconnect` return the frame that is due at once, unless the host still
+   holds a candidate. Its decision then returns that frame.
 3. Capture one pointer with `begin` using the displayed revision and stage
-   coordinates. The first `drag` latches the visual key of the revision
+   coordinates. A candidate that is mounted but not yet acknowledged counts
+   as displayed, so a pointer can go down on it. The first `drag` latches the visual key of the revision
    mounted at recognition. The touch-down point and rectangle stay fixed.
    Later moves keep that basis even when a preview moves the slot. On
    release get the basis from `drag` even if no move arrived, apply the
@@ -92,7 +97,8 @@ assert!(screen.adopt(b.revision).is_none());
    also end transient animation. A change of scope or viewport stops input,
    and so does reconnecting. Adopting a scene without the captured slot
    cancels its operation. So does discarding the frame it began on or
-   was first dragged on.
+   was first dragged on. `cancel` and `stop` on the presenter do the same at
+   the application's request and return the frame that is due.
 
 The presenter retains hit regions and keys for at most two revisions.
 The host acknowledges UI adoption independently of display scanout.

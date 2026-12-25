@@ -210,7 +210,9 @@ async function gallery() {
   const frames = name => card(name).locator('[data-field=frames]').innerText().then(Number);
   for (const [i, id] of ids.entries()) {
     const having = live.filter(name => lists[name].some(story => story.id === id));
-    const before = await Promise.all(having.map(frames));
+    // Each app starts on the pad and sends that picture first, so the first
+    // story shows only from the second frame on.
+    const before = i ? await Promise.all(having.map(frames)) : having.map(() => 1);
     // The page has already selected the first one.
     if (i) {
       const {component} = having.map(name => lists[name].find(story => story.id === id))[0];
@@ -224,14 +226,14 @@ async function gallery() {
     for (const [k, name] of having.entries()) {
       const started = Date.now();
       let drawn = 0;
-      while (!drawn || i && await frames(name) === before[k]) {
+      while (!drawn || await frames(name) <= before[k]) {
         if (Date.now() - started > patience) {
-          if (drawn) {
+          if (drawn && i) {
             console.log(name,id,'looks exactly like the story before it');
             break;
           }
           await capture('failed.png');
-          throw Error(name+' drew nothing for '+id);
+          throw Error(name+(drawn ? ' never replaced its start screen with ' : ' drew nothing for ')+id);
         }
         await page.waitForTimeout(100);
         drawn = await canvas(name).evaluate(c => {
@@ -244,6 +246,15 @@ async function gallery() {
     }
     await page.waitForTimeout(400);
     await capture('story-'+id+'.png');
+  }
+  // The address keeps the choice. An app that already shows the story draws
+  // nothing new for a page that connects again.
+  const last = ids.at(-1);
+  await page.reload();
+  for (const name of live.filter(name => lists[name].some(story => story.id === last))) {
+    await card(name).getByText('Live',{exact:true}).waitFor();
+    assert.ok(await canvas(name).isVisible(), name+' hides '+last+' after a reload');
+    console.log('['+name+'] OK  '+last+' after a reload');
   }
 }
 

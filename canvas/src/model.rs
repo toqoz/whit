@@ -45,8 +45,18 @@ impl Knob {
 #[derive(Clone)]
 struct App {
     knob: Knob,
+    /// Where the knob goes when its provisional change is abandoned.
+    undo: Option<Knob>,
     cancelled: bool,
     stopped: bool,
+}
+
+impl App {
+    fn revert(&mut self) {
+        if let Some(knob) = self.undo.take() {
+            self.knob = knob;
+        }
+    }
 }
 
 impl Model for App {
@@ -65,9 +75,11 @@ impl Model for App {
     }
     fn cancel(&mut self) {
         self.cancelled = true;
+        self.revert();
     }
     fn stop(&mut self) {
         self.stopped = true;
+        self.revert();
     }
 }
 
@@ -94,6 +106,12 @@ enum Action {
         candidate: bool,
     },
     Release,
+    /// The application abandons the pointer's operation, which moves the knob.
+    Cancel(Knob),
+    /// The application ends all transient work, which moves the knob.
+    Stop(Knob),
+    /// `end` and `cancel` with an operation that is not the held one.
+    Foreign,
 }
 
 /// A frame in the host's hands. It stops being current when the scope or
@@ -121,7 +139,10 @@ struct Sim {
     candidate: Option<Candidate>,
     /// The frame the host adopted under the current scope and viewport.
     shown: Option<(i64, Knob)>,
+    /// The last frame the host decided or lost.
     late: Option<i64>,
+    /// The last adopted frame that another one replaced.
+    replaced: Option<i64>,
     press: Option<Held>,
     newest: i64,
     path: Vec<Action>,
@@ -137,6 +158,7 @@ struct Key {
     shown: Option<Knob>,
     /// Whether a late reply is possible, and whether it names the shown frame.
     late: Option<bool>,
+    replaced: bool,
     /// Whether the pointer went down on the candidate.
     press: Option<bool>,
 }
@@ -145,6 +167,7 @@ impl Sim {
     fn new() -> Self {
         let app = App {
             knob: At(0),
+            undo: None,
             cancelled: false,
             stopped: false,
         };
@@ -156,6 +179,7 @@ impl Sim {
             candidate: None,
             shown: None,
             late: None,
+            replaced: None,
             press: None,
             newest: 0,
             path: Vec::new(),
@@ -172,6 +196,7 @@ impl Sim {
             late: self
                 .late
                 .map(|late| self.shown.is_some_and(|s| s.0 == late)),
+            replaced: self.replaced.is_some(),
             press: self
                 .press
                 .map(|p| self.candidate.is_some_and(|c| c.revision == p.revision)),
@@ -196,6 +221,7 @@ impl Sim {
             self.candidate.map(|c| c.revision),
             self.shown.map(|s| s.0),
             self.late,
+            self.replaced,
         ];
         let hits = revisions.into_iter().flatten().map(|r| self.hits(r));
         let app = &self.presenter.model;
@@ -233,6 +259,7 @@ impl Sim {
                 s.late = Some(candidate.revision);
                 if action == Adopt {
                     if candidate.current {
+                        s.replaced = s.shown.map(|shown| shown.0).or(s.replaced);
                         s.shown = Some((candidate.revision, candidate.knob));
                         if candidate.knob == Hidden {
                             s.press = None;
@@ -294,6 +321,31 @@ impl Sim {
                 check!("CaptureLifetime", !s.presenter.captured(), s.path);
                 return s;
             }
+            Cancel(knob) => {
+                s.knob = knob;
+                s.presenter.model.undo = Some(knob);
+                s.presenter.cancel(s.press.take().unwrap().operation)
+            }
+            Stop(knob) => {
+                s.knob = knob;
+                s.presenter.model.undo = Some(knob);
+                s.press = None;
+                stops = true;
+                s.presenter.stop()
+            }
+            Foreign => {
+                // Revisions and operations share one sequence, so a revision
+                // never names an operation.
+                let other = s.press.map_or(0, |p| p.revision);
+                let ended = s.presenter.end(other).is_some();
+                let reply = s.presenter.cancel(other);
+                check!(
+                    "CaptureLifetime",
+                    !ended && reply.is_none() && s.observed() == before,
+                    s.path
+                );
+                return s;
+            }
         };
 
         // "A change of scope or viewport stops input", so the same ones
@@ -344,6 +396,9 @@ impl Sim {
 
         // Input uses the layout of the frame the host adopted, and of a
         // candidate it still holds, until the scope or the viewport changes.
+        // Without a viewport nothing is hit, whatever layout remains, and the
+        // next viewport drops it again. So these checks tell something only
+        // with one.
         let mounted = |knob: Knob| [knob == At(0), knob == At(1)];
         if let Some((revision, knob)) = s.shown {
             check!("AdoptedIsHit", s.hits(revision) == mounted(knob), s.path);
@@ -362,10 +417,14 @@ impl Sim {
         if let Some(late) = s.late.filter(|late| s.shown.is_none_or(|s| s.0 != *late)) {
             check!("StaleNotHit", s.hits(late) == [false; 2], s.path);
         }
+        if let Some(replaced) = s.replaced {
+            check!("StaleNotHit", s.hits(replaced) == [false; 2], s.path);
+        }
 
         // "A change of scope or viewport stops input. Adopting a scene
         // without the captured slot cancels its operation." Discarding the
-        // frame a pointer went down on cancels it as well.
+        // frame a pointer went down on cancels it as well, and so does the
+        // application itself.
         let app = &s.presenter.model;
         let lost = pressed && s.press.is_none();
         check!(
@@ -380,7 +439,8 @@ impl Sim {
     }
 
     fn steps(&self) -> Vec<(Action, Self)> {
-        let mut actions = vec![Reset, Resize, Repeat, Reconnect];
+        let mut actions = vec![Reset, Resize, Repeat, Reconnect, Foreign];
+        actions.extend([At(0), At(1), Hidden].map(Stop));
         actions.extend(
             [At(0), At(1), Hidden]
                 .into_iter()
@@ -398,6 +458,7 @@ impl Sim {
         }
         if self.press.is_some() {
             actions.push(Release);
+            actions.extend([At(0), At(1), Hidden].map(Cancel));
         } else {
             if self.shown.is_some_and(|s| s.1 != Hidden) {
                 actions.push(Press { candidate: false });
@@ -431,6 +492,9 @@ fn delivery_and_capture() {
         Press { candidate: false },
         Press { candidate: true },
         Release,
+        Cancel(Hidden),
+        Stop(Hidden),
+        Foreign,
     ] {
         assert!(graph.edges().any(|(_, a, _)| a == action), "{action:?}");
     }
@@ -440,7 +504,18 @@ fn delivery_and_capture() {
             .edges()
             .any(|(from, b, _)| from.press.is_some() && a == b)
     };
-    let ways = [Adopt, Discard, Reset, Resize, Detach, Repeat, Reconnect];
+    let ways = [
+        Adopt, Discard, Reset, Resize, Detach, Repeat, Reconnect, Foreign,
+    ];
     assert!(ways.into_iter().all(held));
+    // Frames of each stale kind were probed while a viewport let input through.
+    let probed = |stale: fn(&Key) -> bool| {
+        graph
+            .edges()
+            .any(|(_, _, to)| to.wide.is_some() && stale(to))
+    };
+    assert!(probed(|k| k.candidate.is_some_and(|c| !c.1)));
+    assert!(probed(|k| k.late == Some(false)));
+    assert!(probed(|k| k.replaced && k.shown.is_some()));
     println!("{} states", graph.len());
 }

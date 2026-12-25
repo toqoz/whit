@@ -169,6 +169,15 @@ pub struct Source {
     frames: watch::Receiver<Frame>,
     input: mpsc::Sender<Action>,
     history: History,
+    selected: Mutex<Option<Selected>>,
+}
+
+/// The story that a page asked for last.
+struct Selected {
+    id: String,
+    /// The newest frame when a page first asked for any story. Up to here the
+    /// app may only have shown what it starts with.
+    before: u64,
 }
 
 /// Resolves once the component can no longer send or receive.
@@ -238,6 +247,7 @@ pub fn connect(
             frames,
             input,
             history,
+            selected: Mutex::new(None),
         }),
         Ended(end),
     )
@@ -263,6 +273,22 @@ impl Source {
         let id = event.3;
         self.history.lock().unwrap()[id as usize % 256] = (id, now());
         self.input.try_send(Action::Touch(event)).is_ok()
+    }
+
+    /// Ask for a story. The app ignores the one it already shows, so report
+    /// whether its picture is here and can be sent again instead.
+    fn select(&self, id: &str) -> Result<bool, mpsc::error::TrySendError<Action>> {
+        let mut selected = self.selected.lock().unwrap();
+        self.input.try_send(Action::Story(id.to_owned()))?;
+        let newest = self.frames.borrow().seq;
+        let (repeated, before) = selected
+            .as_ref()
+            .map_or((false, newest), |last| (last.id == id, last.before));
+        *selected = Some(Selected {
+            id: id.to_owned(),
+            before,
+        });
+        Ok(repeated && newest > before)
     }
 
     async fn stream(&self, upgraded: hyper::upgrade::Upgraded) {
@@ -295,7 +321,13 @@ impl Source {
                     }
                     Some(Ok(Message::Text(line))) if line.as_str().starts_with("story ") => {
                         let Some(id) = story(line.as_str()) else { break; };
-                        if down.is_none() && self.input.try_send(Action::Story(id.to_owned())).is_err() { break; }
+                        if down.is_none() {
+                            match self.select(id) {
+                                Ok(true) => frames.mark_changed(),
+                                Ok(false) => {}
+                                Err(_) => break,
+                            }
+                        }
                     }
                     Some(Ok(Message::Text(line))) => {
                         let Some(event) = touch(line.as_str()) else { break; };
@@ -420,6 +452,28 @@ mod tests {
             data.extend([1, 2, 3]);
             assert!(read_frame(&mut data.as_slice()).is_err());
         }
+    }
+
+    #[tokio::test]
+    async fn only_a_story_drawn_before_is_sent_again() {
+        let (pixels, mut app) = io::pipe().unwrap();
+        let (_commands, controls) = io::pipe().unwrap();
+        let (source, _ended) = connect(pixels, controls, None);
+        let mut frame = [960_u32, 576, 1, 0].map(u32::to_le_bytes).concat();
+        frame.extend([0; 25]);
+        let mut frames = source.frames.clone();
+        // The app starts with the pad and has not drawn the story yet.
+        app.write_all(&frame).unwrap();
+        frames.changed().await.unwrap();
+        assert!(!source.select("a").unwrap());
+        assert!(!source.select("a").unwrap());
+        app.write_all(&frame).unwrap();
+        frames.changed().await.unwrap();
+        assert!(source.select("a").unwrap());
+        // Another one is drawn anew, unless it looks the same. Then a page
+        // that connects later still needs the last frame.
+        assert!(!source.select("b").unwrap());
+        assert!(source.select("b").unwrap());
     }
 
     #[tokio::test]
