@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 /// Collects all problems instead of stopping at the first.
 pub struct Report {
     group: &'static str,
-    verbose: bool,
+    /// Set for the doctor command, which also has time for slower checks.
+    pub verbose: bool,
     results: BTreeMap<String, (bool, String)>,
 }
 

@@ -17,6 +17,15 @@ use std::{
 };
 use tokio::time::sleep;
 
+/// An Android CLI that offers apksim answers this way. Put it before anything
+/// else the fake one does.
+pub const APKSIM_HELP: &str = r#"
+if [[ "$*" == "--no-metrics apksim --help" ]]; then
+    [[ $ANDROID_CLI_APKSIM == 1 ]] || exit 1
+    echo "Usage: android apksim [-h]"
+    exit
+fi"#;
+
 pub struct Tools {
     dir: tempfile::TempDir,
     pub env: Env,
