@@ -100,8 +100,8 @@ impl Project {
             cargo
                 .current_dir(self.manifest.parent().unwrap())
                 .arg(subcommand);
-            if args.platform == Platform::Ios && env::var_os("XCODE_VERSION_ACTUAL").is_some() {
-                crate::xcode::clean_environment(&mut cargo);
+            if args.platform.is_apple() && env::var_os("XCODE_VERSION_ACTUAL").is_some() {
+                crate::xcode::clean_environment(&mut cargo, args.platform);
             }
             slice.configure(&mut cargo);
             cargo
@@ -114,7 +114,7 @@ impl Project {
                 "--manifest-path",
             ])
             .arg(&self.manifest)
-            .arg(if args.platform == Platform::Ios {
+            .arg(if args.platform.is_apple() {
                 "--crate-type=staticlib"
             } else {
                 "--crate-type=cdylib"

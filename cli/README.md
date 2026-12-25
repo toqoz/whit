@@ -57,7 +57,7 @@ before another build or a CI cleanup replaces them.
 | Release build | Keep with the release |
 | --- | --- |
 | Android | The output's `symbols/<abi>/*.so` for every ABI. With the Catalog Gradle setup this is `core/build/generated/whit/release/symbols/`. Only the stripped copies in `jniLibs/` ship. |
-| iOS | The final app's matching dSYM from the Xcode archive's `dSYMs/` directory. Enable **DWARF with dSYM File** for Release. The Rust static library or XCFramework alone has no final image UUID. |
+| iOS and macOS | The final app's matching dSYM from the Xcode archive's `dSYMs/` directory. Enable **DWARF with dSYM File** for Release. The Rust static library or XCFramework alone has no final image UUID. |
 | Linux host | The output's `symbols/host/*.so`. |
 
 Whit requests line tables when the release profile disables debug info.
@@ -90,7 +90,7 @@ contents differ, the CLI lists the conflicting files and refuses to choose.
 
 - `component` identifies the binary containing the panic reporter. For
   example, this is often the Rust shared library on Android and the app
-  executable on iOS. Every component build in the log must have matching
+  executable on iOS and macOS. Every component build in the log must have matching
   symbols and at least one resolved frame. Some executable code, such as
   linker stubs, may have neither a function name nor a source line. The
   CLI reports these gaps and checks that the PC is within a code section.
@@ -154,6 +154,25 @@ Xcode owns the app build, signing and distribution. Add the `WhitQuery`
 and `WhitRestore` products of [Whit’s Swift package](../Package.swift) when
 needed; generated Query models already import `WhitQuery` when available.
 
+## macOS
+
+A Mac app links a static library like an iOS app. `whit build host` builds a
+dynamic library for tests on the development machine instead.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+whit build macos --release
+whit build macos --release --target aarch64-apple-darwin,x86_64-apple-darwin
+```
+
+The default target is Apple silicon. Two targets make one universal archive
+under `lib/`. In a Run Script phase `whit build xcode` follows the selected
+destination, so one Xcode target can build for iOS and macOS, as the
+[Catalog project](../examples/catalog/mobile/ios/project.yml) does. That
+phase passes on `MACOSX_DEPLOYMENT_TARGET`. Set it yourself when you build
+from a shell, or C code in a dependency can require a newer macOS than your
+app. `--xcframework` covers iOS only.
+
 ## Native build ownership and revision alignment
 
 Use the native toolchain as the entry point for an app: Gradle/Android Studio
@@ -201,6 +220,9 @@ min-sdk = 26
 
 [package.metadata.whit.ios]
 targets = ["aarch64-apple-ios-sim"]
+
+[package.metadata.whit.macos]
+targets = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 ```
 
 CLI targets take precedence over these lists. In XCFramework mode a configured

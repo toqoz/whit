@@ -107,6 +107,8 @@ fn android(abi: &str) -> Result<(&'static str, &'static str)> {
 const DEVICE: &str = "aarch64-apple-ios";
 const SIM: &str = "aarch64-apple-ios-sim";
 const INTEL_SIM: &str = "x86_64-apple-ios";
+const MAC: &str = "aarch64-apple-darwin";
+const INTEL_MAC: &str = "x86_64-apple-darwin";
 
 pub fn plan(args: &Build, config: &Settings) -> Result<Vec<Slice>> {
     ensure!(
@@ -115,13 +117,17 @@ pub fn plan(args: &Build, config: &Settings) -> Result<Vec<Slice>> {
         "--abi, --min-sdk and --ndk require 'whit build android'"
     );
     ensure!(
-        args.platform == Platform::Ios || (args.target.is_empty() && !args.xcframework),
-        "--target and --xcframework require 'whit build ios'"
+        args.platform.is_apple() || args.target.is_empty(),
+        "--target requires 'whit build ios' or 'whit build macos'"
+    );
+    ensure!(
+        args.platform == Platform::Ios || !args.xcframework,
+        "--xcframework requires 'whit build ios'"
     );
     let mut unique = HashSet::new();
     match args.platform {
         Platform::Host => Ok(vec![Slice::Host]),
-        Platform::Xcode => unreachable!("Xcode resolves to iOS before planning"),
+        Platform::Xcode => unreachable!("Xcode resolves to iOS or macOS before planning"),
         Platform::Ios => {
             let mut targets = if args.target.is_empty() {
                 config.ios.targets.clone()
@@ -152,6 +158,24 @@ pub fn plan(args: &Build, config: &Settings) -> Result<Vec<Slice>> {
                     !device || targets.len() == 1,
                     "use --xcframework to combine iOS device and simulator libraries"
                 );
+            }
+            Ok(targets.into_iter().map(Slice::Apple).collect())
+        }
+        Platform::Macos => {
+            let mut targets = if args.target.is_empty() {
+                config.macos.targets.clone()
+            } else {
+                args.target.clone()
+            };
+            if targets.is_empty() {
+                targets.push(MAC.into());
+            }
+            for target in &targets {
+                ensure!(
+                    matches!(target.as_str(), MAC | INTEL_MAC),
+                    "unsupported macOS target: {target}"
+                );
+                ensure!(unique.insert(target.clone()), "duplicate target: {target}");
             }
             Ok(targets.into_iter().map(Slice::Apple).collect())
         }
@@ -366,6 +390,11 @@ mod tests {
             &["ios", "--target", SIM, "--target", SIM],
             &["ios", "--target", SIM, "--target", DEVICE],
             &["ios", "--xcframework", "--target", DEVICE],
+            &["ios", "--target", MAC],
+            &["macos", "--target", SIM],
+            &["macos", "--target", MAC, "--target", MAC],
+            &["macos", "--xcframework"],
+            &["host", "--target", MAC],
         ] {
             assert!(plan(&build(args), &config).is_err(), "{args:?}");
         }
@@ -392,6 +421,27 @@ mod tests {
             slices.iter().map(Slice::label).collect::<Vec<_>>(),
             [DEVICE, SIM]
         );
+        let config: Settings =
+            serde_json::from_str(r#"{"macos":{"targets":["x86_64-apple-darwin"]}}"#).unwrap();
+        for (args, config, expected) in [
+            (&["macos"][..], &Settings::default(), &[MAC][..]),
+            (&["macos"], &config, &[INTEL_MAC]),
+            (
+                &[
+                    "macos",
+                    "--target",
+                    "aarch64-apple-darwin,x86_64-apple-darwin",
+                ],
+                &config,
+                &[MAC, INTEL_MAC],
+            ),
+        ] {
+            let slices = plan(&build(args), config).unwrap();
+            assert_eq!(
+                slices.iter().map(Slice::label).collect::<Vec<_>>(),
+                expected
+            );
+        }
         assert_eq!(framework_name("liblibrary.a").unwrap(), "library");
     }
 }

@@ -54,9 +54,17 @@ enum Platform {
     #[default]
     Host,
     Ios,
-    /// Build for the active Xcode iOS destination in a Run Script phase.
+    Macos,
+    /// Build for the active Xcode iOS or macOS destination in a Run Script phase.
     Xcode,
     Android,
+}
+
+impl Platform {
+    /// Xcode links these static libraries into the app.
+    fn is_apple(self) -> bool {
+        matches!(self, Self::Ios | Self::Macos)
+    }
 }
 
 #[derive(Args, Default)]
@@ -119,7 +127,8 @@ struct Settings {
     query: bool,
     component: Option<String>,
     android: Android,
-    ios: Ios,
+    ios: Apple,
+    macos: Apple,
 }
 
 #[derive(Default, Deserialize)]
@@ -131,7 +140,7 @@ struct Android {
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct Ios {
+struct Apple {
     targets: Vec<String>,
 }
 
@@ -169,7 +178,7 @@ fn build(mut args: Build) -> Result<()> {
     if args.release {
         if slices.iter().any(platform::Slice::elf) {
             println!("Archive {target}/symbols before the next build for 'whit symbolize'");
-        } else if args.platform == Platform::Ios {
+        } else if args.platform.is_apple() {
             println!("Archive the final app's Xcode dSYM for 'whit symbolize'");
         }
     }

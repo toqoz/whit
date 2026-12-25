@@ -8,6 +8,7 @@ use std::{env, fs, process::Command};
 enum Destination {
     Host,
     Ios,
+    Macos,
     Android,
 }
 
@@ -40,6 +41,7 @@ pub fn check(options: Options) -> Result<()> {
         platform: match options.destination {
             Destination::Host => Platform::Host,
             Destination::Ios => Platform::Ios,
+            Destination::Macos => Platform::Macos,
             Destination::Android => Platform::Android,
         },
         manifest_path: options.manifest_path,
@@ -63,10 +65,10 @@ pub fn check(options: Options) -> Result<()> {
         let target = match slice {
             Slice::Host => None,
             Slice::Apple(triple) => {
-                let sdk = if triple == "aarch64-apple-ios" {
-                    "iphoneos"
-                } else {
-                    "iphonesimulator"
+                let sdk = match triple.as_str() {
+                    "aarch64-apple-ios" => "iphoneos",
+                    _ if args.platform == Platform::Macos => "macosx",
+                    _ => "iphonesimulator",
                 };
                 probe(Command::new("xcrun").args(["--sdk", sdk, "--show-sdk-path"]))?;
                 Some(triple.as_str())

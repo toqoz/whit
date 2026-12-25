@@ -6,6 +6,7 @@ From the component directory, run one of the following commands.
 whit doctor
 whit doctor android --abi arm64-v8a,x86_64 --release
 whit doctor ios --xcframework
+whit doctor macos --target aarch64-apple-darwin,x86_64-apple-darwin
 ```
 
 Use --manifest-path and -p as for build. Doctor resolves Cargo metadata and

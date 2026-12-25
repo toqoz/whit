@@ -77,7 +77,7 @@ pub fn generate(
     query: bool,
 ) -> Result<()> {
     let languages: &[Language] = match platform {
-        Platform::Ios => &[Language::Swift],
+        Platform::Ios | Platform::Macos => &[Language::Swift],
         Platform::Android => &[Language::Kotlin],
         _ => &[Language::Swift, Language::Kotlin],
     };
