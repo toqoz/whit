@@ -2,8 +2,8 @@
 
 **Native everywhere.**
 
-Build local-first apps with a shared Rust core, SwiftUI on iOS, and
-Jetpack Compose on Android.
+Build local-first apps with a shared Rust core, SwiftUI on iOS and
+macOS, and Jetpack Compose on Android.
 
 ## Write once. Stay in sync.
 
@@ -45,7 +45,7 @@ that read `Products`.
 ## Get started
 
 [First build](cli/README.md#first-build) ·
-[iOS and Android samples](examples/catalog/mobile/README.md) ·
+[iOS, macOS and Android samples](examples/catalog/mobile/README.md) ·
 [Development](DEVELOPMENT.md)
 
 ## License

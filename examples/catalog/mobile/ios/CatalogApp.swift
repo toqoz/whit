@@ -103,21 +103,35 @@ struct CatalogApp: App {
     var body: some Scene {
         WindowGroup {
             Group {
+                #if os(iOS)
                 if let note = NoteFieldDemo.requested {
                     NoteFieldDemo(setup: note)
-                } else if ProcessInfo.processInfo.arguments.contains("-fields") {
-                    FieldsDemo()
-                } else if ProcessInfo.processInfo.arguments.contains("-canvas") {
-                    CanvasDemo()
                 } else {
-                    RestorationHost(initial: CatalogNavigation()) { session in
-                        DirectoryEntry().visitScope(session.navigation.directory, in: session)
-                    }
+                    screen
                 }
+                #else
+                screen
+                #endif
             }
             #if DEBUG
             .whitLogBox(Self.logBox)
             #endif
+        }
+        #if os(macOS)
+        .defaultSize(width: 480, height: 720)
+        #endif
+    }
+
+    @ViewBuilder
+    private var screen: some View {
+        if ProcessInfo.processInfo.arguments.contains("-fields") {
+            FieldsDemo()
+        } else if ProcessInfo.processInfo.arguments.contains("-canvas") {
+            CanvasDemo()
+        } else {
+            RestorationHost(initial: CatalogNavigation()) { session in
+                DirectoryEntry().visitScope(session.navigation.directory, in: session)
+            }
         }
     }
 }
@@ -269,7 +283,16 @@ private struct Editor: View {
                     } catch { return }
                 }
             }.disabled(rename.isRunning)
+            #if os(macOS)
+            // A Mac sheet has no swipe to dismiss it.
+            Button("Cancel", role: .cancel) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            #endif
         }
+        #if os(macOS)
+        .formStyle(.grouped)
+        .frame(width: 360)
+        #endif
         .task { await detail.run() }
     }
 }

@@ -1,6 +1,6 @@
 # Whit Canvas
 
-Arrange native controls between drawing commands on iOS and Android. The
+Arrange native controls between drawing commands on iOS, macOS and Android. The
 Rust crate is experimental. Its core has no default dependencies. The two
 small source adapters run in the app alongside its generated bindings.
 

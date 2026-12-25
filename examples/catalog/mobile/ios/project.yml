@@ -1,12 +1,16 @@
 name: Catalog
+options:
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
 packages:
   Whit:
     path: ../../../..
 targets:
   Catalog:
     type: application
-    platform: iOS
-    deploymentTarget: "18.0"
+    platform: auto
+    supportedDestinations: [iOS, macOS]
     sources:
       - CatalogApp.swift
       - CanvasDemo.swift
@@ -70,6 +74,10 @@ targets:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG"
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.whit.catalog
+        # The Mac app runs in the App Sandbox, so it keeps its files in a
+        # container as on iOS. Local builds need no development team.
+        "CODE_SIGN_ENTITLEMENTS[sdk=macosx*]": CatalogMac.entitlements
+        "CODE_SIGN_IDENTITY[sdk=macosx*]": "-"
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
@@ -85,7 +93,6 @@ targets:
   CanvasUITests:
     type: bundle.ui-testing
     platform: iOS
-    deploymentTarget: "18.0"
     sources:
       - CanvasUITests.swift
       - DirectoryUITests.swift
@@ -98,3 +105,25 @@ targets:
         SWIFT_VERSION: "6.0"
         GENERATE_INFOPLIST_FILE: YES
         TEST_TARGET_NAME: Catalog
+  CatalogMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - CatalogMacUITests.swift
+    dependencies:
+      - target: Catalog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.whit.catalog.macuitests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Catalog
+schemes:
+  # The Catalog scheme tests on an iPhone, this one on the Mac itself.
+  CatalogMac:
+    build:
+      targets:
+        Catalog: all
+    test:
+      targets:
+        - CatalogMacUITests

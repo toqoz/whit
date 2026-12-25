@@ -1,3 +1,4 @@
+#if os(iOS)
 import SwiftUI
 import UIKit
 import WhitQuery
@@ -126,3 +127,4 @@ private final class NoteDraft {
         log.append(event)
     }
 }
+#endif

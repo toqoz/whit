@@ -3,8 +3,8 @@
 # GitHub's arm64 Macs are too short of capacity to run them on every push,
 # so run them here before pushing a change they cover. Run from any directory.
 #
-# Usage: bash check-mac.sh [-v] [catalog|canvas|input-ios|input-android|restore|stories]...
-# No name runs all six. DEVELOPMENT.md lists what each one covers.
+# Usage: bash check-mac.sh [-v] [catalog|macos|canvas|input-ios|input-android|restore|stories]...
+# No name runs all seven. DEVELOPMENT.md lists what each one covers.
 #
 # Only the steps and the result are printed. The rest goes to a log, which is
 # kept and shown from its end when a check fails. -v, or CI, prints everything.
@@ -18,11 +18,11 @@ checks=()
 for arg in "$@"; do
     case "$arg" in
         -v) verbose=1 ;;
-        catalog|canvas|input-ios|input-android|restore|stories) checks+=("$arg") ;;
-        *) echo "Usage: bash check-mac.sh [-v] [catalog|canvas|input-ios|input-android|restore|stories]..." >&2; exit 2 ;;
+        catalog|macos|canvas|input-ios|input-android|restore|stories) checks+=("$arg") ;;
+        *) echo "Usage: bash check-mac.sh [-v] [catalog|macos|canvas|input-ios|input-android|restore|stories]..." >&2; exit 2 ;;
     esac
 done
-[[ ${#checks[@]} -gt 0 ]] || checks=(catalog canvas input-ios input-android restore stories)
+[[ ${#checks[@]} -gt 0 ]] || checks=(catalog macos canvas input-ios input-android restore stories)
 
 # One run at a time on a Mac. Every run uses the same simulators, and a
 # second one replaces the app the first is testing. A CI runner has one job.
@@ -122,10 +122,19 @@ catalog() {
     python3 examples/catalog/mobile/ios/check-logbox.py "$products" --release --fatal-trials 20
 }
 
+macos() {
+    need xcodegen macos
+    (cd examples/catalog/mobile/ios && xcodegen generate)
+    step "Build a universal Release app for the Mac"
+    bash examples/catalog/mobile/ios/check-macos.sh build "$work/macos"
+    step "Use the Catalog in a Mac window. Leave the pointer and keyboard alone"
+    bash examples/catalog/mobile/ios/check-macos.sh test "$work/macos"
+}
+
 canvas() {
     need xcodegen canvas
     rustup target add aarch64-apple-ios-sim
-    step "Check Canvas composition on an iPhone simulator"
+    step "Check Canvas composition and the list on an iPhone simulator"
     (cd examples/catalog/mobile/ios && xcodegen generate)
     bash examples/catalog/mobile/ios/check-canvas.sh
 }

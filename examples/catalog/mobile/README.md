@@ -1,6 +1,6 @@
 # Mobile catalog
 
-The two app targets use the same Rust session with 10,000 in-memory records. They start near ID 100500, fetch windows of 250 rows and shift within 15 rows of an edge. Search, open a row, rename it, or simulate synchronization with **Sync +10**. Relaunching resets the fixture. These are device samples, separate from the desktop checks.
+The apps use the same Rust session with 10,000 in-memory records. They start near ID 100500, fetch windows of 250 rows and shift within 15 rows of an edge. Search, open a row, rename it, or simulate synchronization with **Sync +10**. Relaunching resets the fixture. These are device samples, separate from the desktop checks.
 
 On a subsequent launch the apps can display up to 40 cached IDs from the initial public fixture while the session opens. Labels are reconstructed from the IDs. Search strings and edited names stay out of this cache. The sample uses a single demo account. Applications with multiple accounts must scope the cache and the model to their session.
 
@@ -14,7 +14,7 @@ the backtrace, copy the report or clear it and keep using Catalog.
 | Platform | Trigger the demo | Keep only the system log |
 | --- | --- | --- |
 | [Android](../../../tracing/android/) | `adb shell am start -S -n dev.whit.catalog/.MainActivity --ez logbox true` | Append `--ez logboxOff true` |
-| [iOS](../../../tracing/swift/) | Add the Xcode launch argument `-whit-logbox-demo` | Add `-whit-logbox-off` |
+| [iOS and macOS](../../../tracing/swift/) | Add the Xcode launch argument `-whit-logbox-demo` | Add `-whit-logbox-off` |
 
 LogBox starts at the first frame matching the panic location.
 **Show earlier frames** reveals the calls before it. Copying always
@@ -91,6 +91,27 @@ For a simulator build from the command line after project generation:
 xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
   -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
   ARCHS="$(uname -m)" CODE_SIGNING_ALLOWED=NO build
+```
+
+### macOS
+
+The same Xcode target builds a Mac app for macOS 15 or later. Install the Mac
+targets, select **My Mac** as the destination and press Run.
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+```
+
+The screens and launch arguments are those of iOS, except the Japanese input
+test screen `-note`. The app is signed to run locally and uses the App Sandbox,
+so its files stay in `~/Library/Containers/dev.whit.catalog`. A window starts
+over after you close it, and after you quit if macOS is set to close windows
+when quitting an application. From the repository root, the following check
+builds a universal Release app and uses the screens with the Mac's own pointer
+and keyboard.
+
+```sh
+bash check-mac.sh macos
 ```
 
 ### Android
