@@ -100,8 +100,9 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
         reportRange(revision, first..<(last + 1))
     }
 
-    // When rows above change during a scroll, iOS keeps the visible rows in
-    // place. macOS keeps the offset, so the list has to follow its rows.
+    // A scroll view keeps its offset, not its rows, when rows above change, so
+    // the list follows its rows. iOS ignores a new position during a gesture:
+    // there, a window that moves while the person scrolls still skips rows.
     private var followsRows: Swift.Bool {
         #if os(macOS)
         true
