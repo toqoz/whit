@@ -241,7 +241,7 @@ panic header at error level, including a validated Rust source basename,
 line and column. The message and unrecognized locations stay private. Validated
 Mach-O markers are public at notice level, with any symbol text private.
 Ordinary `writeLine` output stays private at info level. Use that path if
-you also want to hide the markers. See the [Catalog sink](../examples/catalog/mobile/apple/CatalogLog.swift).
+you also want to hide the markers. See the [Catalog sink](../examples/catalog/apps/apple/CatalogLog.swift).
 
 System logs have retention limits. A caught panic does not automatically
 produce a TestFlight crash report. If a marker is redacted as `<private>`,
@@ -303,7 +303,7 @@ overlay to inspect a caught panic without leaving the app. The newest report
 appears in a banner. Tap to inspect its location and stack, copy a report,
 or clear the in-memory history. A box accepts explicit app warnings and errors
 and ignores ordinary trace lines. Keep one box per reporter and forward the
-lines in order. The [Catalog demo](../examples/catalog/mobile/#debug-logbox)
+lines in order. The [Catalog demo](../examples/catalog/apps/#debug-logbox)
 shows how to turn off the overlay independently of the system log.
 LogBox starts at the first frame matching the panic's source basename and
 line, even when recursive calls repeat that location. Without a match it

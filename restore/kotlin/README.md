@@ -108,7 +108,7 @@ post?.let { visit ->
 Place this inside the session scope. Here `PostEditor` calls `onSent` on
 the main thread only after a successful send. Keep the same visit on failure.
 The ID checks prevent a delayed callback from clearing a newer post.
-The [Catalog sample](../../examples/catalog/mobile#try-android-restoration)
+The [Catalog sample](../../examples/catalog/apps#try-android-restoration)
 simulates sending and immediately opens the next blank editor.
 
 ## Field identity

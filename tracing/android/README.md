@@ -24,7 +24,7 @@ on the build machine.
 
 Create one box per process-wide [panic reporter](../native.md#local-panic-details).
 Forward the reporter's lines, in order, from the generated `WhitLogSink`.
-The [Catalog sample](../../examples/catalog/mobile/android/src/debug/java/dev/whit/catalog/CatalogLogBox.kt)
+The [Catalog sample](../../examples/catalog/apps/android/src/debug/java/dev/whit/catalog/CatalogLogBox.kt)
 uses a Rust export that installs the app's hook once. A sink must never retain
 the activity or call back into Rust.
 

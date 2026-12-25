@@ -6,8 +6,8 @@ or macOS 14. Add the `WhitLogBox` Swift package product to the app.
 
 ## Try it
 
-Run the Catalog on [iOS](../../examples/catalog/mobile/ios) or
-[macOS](../../examples/catalog/mobile/macos) in Debug with the Xcode launch argument `-whit-logbox-demo`. The example catches
+Run the Catalog on [iOS](../../examples/catalog/apps/ios) or
+[macOS](../../examples/catalog/apps/macos) in Debug with the Xcode launch argument `-whit-logbox-demo`. The example catches
 a Rust panic. Tap the banner, expand the backtrace, and copy the report to
 keep the frame identifiers for offline symbolication. The copy stays on
 the device and expires after five minutes. On a Mac it stays off Universal

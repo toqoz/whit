@@ -80,7 +80,7 @@ matching JNA, Compose, lifecycle and coroutine dependencies. If distributing
 a raw AAR, compile the required adapters into the library module so
 consumers do not need to resolve an unpublished Whit adapter artifact.
 
-See [Catalog](../../examples/catalog/mobile/android/core/build.gradle.kts)
+See [Catalog](../../examples/catalog/apps/android/core/build.gradle.kts)
 for library integration and [the AGP 9 application check](tests/android-app/build.gradle.kts)
 for direct integration. Neither copies adapter sources into the project.
 Use the same pinned checkout for Rust path dependencies, adapter sources,

@@ -292,4 +292,4 @@ Here 3 is the number of pages retained per active observer. Earlier pages are di
 
 [Seek](https://github.com/toqoz/whit/blob/main/query/rust/whit-query/src/window.rs) builds a window around a stable, unique sort key. Provide two lazy iterators from the same consistent read, one in reverse order before the key and one in forward order from the key. The helper consumes at most the requested count plus two boundary probes. When the anchor disappears, its successor takes its place, falling back to the last predecessor.
 
-The source owns ordering, uniqueness, and snapshot consistency. The helper bounds iterator consumption. Database scan cost depends on the query and indexes. The [mobile samples](https://github.com/toqoz/whit/tree/main/examples/catalog/mobile) include a device checklist for scroll restoration.
+The source owns ordering, uniqueness, and snapshot consistency. The helper bounds iterator consumption. Database scan cost depends on the query and indexes. The [mobile samples](https://github.com/toqoz/whit/tree/main/examples/catalog/apps) include a device checklist for scroll restoration.

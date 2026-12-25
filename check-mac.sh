@@ -81,9 +81,9 @@ catalog() {
     rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
 
     step "Build the catalog from a clean project"
-    (cd examples/catalog/mobile/ios && xcodegen generate)
-    grep -q 'WhitModels.swift in Sources' examples/catalog/mobile/ios/Catalog.xcodeproj/project.pbxproj
-    project=(-project examples/catalog/mobile/ios/Catalog.xcodeproj -scheme Catalog
+    (cd examples/catalog/apps/ios && xcodegen generate)
+    grep -q 'WhitModels.swift in Sources' examples/catalog/apps/ios/Catalog.xcodeproj/project.pbxproj
+    project=(-project examples/catalog/apps/ios/Catalog.xcodeproj -scheme Catalog
         -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' ARCHS=arm64
         DEBUG_INFORMATION_FORMAT=dwarf-with-dsym)
     CARGO_PROFILE_DEV_SPLIT_DEBUGINFO=off xcodebuild "${project[@]}" -configuration Debug \
@@ -94,7 +94,7 @@ catalog() {
     python3 tools/test_symbolize_macos.py
 
     step "Recover a Rust panic from the Catalog simulator log"
-    python3 examples/catalog/mobile/ios/check-logbox.py "$work/debug/Build/Products/Debug-iphonesimulator"
+    python3 examples/catalog/apps/ios/check-logbox.py "$work/debug/Build/Products/Debug-iphonesimulator"
 
     step "Package release device and universal simulator libraries"
     cargo run --locked -p whit-build -- build ios --locked --release --xcframework \
@@ -118,42 +118,42 @@ catalog() {
     xcrun dwarfdump --debug-line "$products/Catalog.app.dSYM" | grep -F '.rs"' | sed -n '1,5p'
 
     step "Recover the Release panic and measure OSLog after Swift try! exits"
-    python3 -B examples/catalog/mobile/ios/test_panic_metrics.py
-    python3 examples/catalog/mobile/ios/check-logbox.py "$products" --release --fatal-trials 20
+    python3 -B examples/catalog/apps/ios/test_panic_metrics.py
+    python3 examples/catalog/apps/ios/check-logbox.py "$products" --release --fatal-trials 20
 }
 
 macos() {
     need xcodegen macos
-    (cd examples/catalog/mobile/macos && xcodegen generate)
+    (cd examples/catalog/apps/macos && xcodegen generate)
     step "Build a universal Release app for the Mac"
-    bash examples/catalog/mobile/macos/check.sh build "$work/macos"
+    bash examples/catalog/apps/macos/check.sh build "$work/macos"
     step "Use the Catalog in a Mac window. Leave the pointer and keyboard alone"
-    bash examples/catalog/mobile/macos/check.sh test "$work/macos"
+    bash examples/catalog/apps/macos/check.sh test "$work/macos"
 }
 
 canvas() {
     need xcodegen canvas
     rustup target add aarch64-apple-ios-sim
     step "Check Canvas composition and the list on an iPhone simulator"
-    (cd examples/catalog/mobile/ios && xcodegen generate)
-    bash examples/catalog/mobile/ios/check-canvas.sh
+    (cd examples/catalog/apps/ios && xcodegen generate)
+    bash examples/catalog/apps/ios/check-canvas.sh
 }
 
 input-ios() {
     need xcodegen input-ios
     rustup target add aarch64-apple-ios-sim
     step "Convert Japanese text on an iPhone simulator of its own"
-    (cd examples/catalog/mobile/ios && xcodegen generate)
-    bash examples/catalog/mobile/ios/check-japanese.sh
+    (cd examples/catalog/apps/ios && xcodegen generate)
+    bash examples/catalog/apps/ios/check-japanese.sh
 }
 
 input-android() {
     export ANDROID_HOME="${ANDROID_HOME:-$HOME/Library/Android/sdk}"
     rustup target add aarch64-linux-android
     step "Build the Catalog for an arm64 emulator"
-    ./gradlew -p examples/catalog/mobile/android -PwhitAbis=arm64-v8a :assembleDebug
+    ./gradlew -p examples/catalog/apps/android -PwhitAbis=arm64-v8a :assembleDebug
     step "Convert Japanese text on an Android emulator of its own"
-    bash examples/catalog/mobile/android/check-emulator.sh check-japanese.py
+    bash examples/catalog/apps/android/check-emulator.sh check-japanese.py
 }
 
 restore() {
