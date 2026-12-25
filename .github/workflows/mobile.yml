@@ -11,7 +11,7 @@ on:
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'examples/catalog/mobile/**'
+      - 'examples/catalog/apps/**'
       - 'examples/catalog/src/**'
       - 'examples/catalog/Cargo.*'
       - 'restore/kotlin/**'
@@ -35,7 +35,7 @@ on:
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
-      - 'examples/catalog/mobile/**'
+      - 'examples/catalog/apps/**'
       - 'examples/catalog/src/**'
       - 'examples/catalog/Cargo.*'
       - 'restore/kotlin/**'
@@ -77,11 +77,11 @@ jobs:
           # adapters alone does not need the Canvas screens.
           if git diff --quiet "$BASE" HEAD -- canvas cli tracing uniffi Cargo.toml Cargo.lock \
               examples/catalog/src/canvas examples/catalog/src/canvas.rs examples/catalog/src/lib.rs \
-              examples/catalog/mobile/android 'examples/catalog/Cargo.*' 'examples/catalog/*/FieldsFixture.*' \
+              examples/catalog/apps/android 'examples/catalog/Cargo.*' 'examples/catalog/*/FieldsFixture.*' \
               .github/workflows/mobile.yml \
-              ':(exclude)examples/catalog/mobile/android/check-restore.py' \
-              ':(exclude)examples/catalog/mobile/android/check-logbox.py' \
-              ':(exclude)examples/catalog/mobile/android/check-japanese.py'; then
+              ':(exclude)examples/catalog/apps/android/check-restore.py' \
+              ':(exclude)examples/catalog/apps/android/check-logbox.py' \
+              ':(exclude)examples/catalog/apps/android/check-japanese.py'; then
             echo "canvas=false" >> "$GITHUB_OUTPUT"
           else
             echo "canvas=true" >> "$GITHUB_OUTPUT"
@@ -100,7 +100,7 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: rustup target add aarch64-linux-android x86_64-linux-android
       - name: Check Studio ABI selection and release isolation
-        working-directory: examples/catalog/mobile/android
+        working-directory: examples/catalog/apps/android
         run: |
           ../../../../gradlew -Pandroid.injected.build.abi=x86_64 :assembleDebug :core:buildWhitRelease
           generated=core/build/generated/whit
@@ -129,9 +129,9 @@ jobs:
       - name: Restore the full ABI list without cleaning
         env:
           WHIT_CATALOG_CI_PANIC: "1"
-        run: ./gradlew -p examples/catalog/mobile/android :assembleDebug :testDebugUnitTest :assembleRelease :core:assembleRelease
+        run: ./gradlew -p examples/catalog/apps/android :assembleDebug :testDebugUnitTest :assembleRelease :core:assembleRelease
       - name: Verify both native libraries and the generated client
-        working-directory: examples/catalog/mobile/android
+        working-directory: examples/catalog/apps/android
         run: |
           archive=core/build/outputs/aar/core-release.aar
           if unzip -Z1 "$archive" | grep -E '(^|/)symbols/'; then exit 1; fi
@@ -158,7 +158,7 @@ jobs:
           keytool -genkeypair -keystore "$RUNNER_TEMP/test.p12" -storepass android \
             -keypass android -alias catalog -keyalg RSA -dname CN=Catalog -validity 1
           "$signer" sign --ks "$RUNNER_TEMP/test.p12" --ks-pass pass:android \
-            --out "$RUNNER_TEMP/probe.apk" examples/catalog/mobile/android/build/outputs/apk/release/*.apk
+            --out "$RUNNER_TEMP/probe.apk" examples/catalog/apps/android/build/outputs/apk/release/*.apk
           cargo build --locked -p whit-build
           manager=$(find -L "$sdk/cmdline-tools" -path '*/bin/sdkmanager' -print -quit)
           test -x "$manager"
@@ -189,9 +189,9 @@ jobs:
           done
           adb shell input keyevent KEYCODE_WAKEUP
           adb shell wm dismiss-keyguard
-          adb install examples/catalog/mobile/android/build/outputs/apk/debug/*.apk
-          python3 examples/catalog/mobile/android/check-restore.py
-          python3 examples/catalog/mobile/android/check-logbox.py "$RUNNER_TEMP/probe.apk"
+          adb install examples/catalog/apps/android/build/outputs/apk/debug/*.apk
+          python3 examples/catalog/apps/android/check-restore.py
+          python3 examples/catalog/apps/android/check-logbox.py "$RUNNER_TEMP/probe.apk"
   android-canvas:
     needs: changes
     if: needs.changes.outputs.canvas == 'true'
@@ -207,10 +207,10 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - run: rustup target add x86_64-linux-android
-      - run: ./gradlew -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
+      - run: ./gradlew -p examples/catalog/apps/android -PwhitAbis=x86_64 :assembleDebug
       - name: Check Canvas composition and timing on Android
         timeout-minutes: 12
-        run: bash examples/catalog/mobile/android/check-emulator.sh check-canvas.py check-timing.py
+        run: bash examples/catalog/apps/android/check-emulator.sh check-canvas.py check-timing.py
   android-direct:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -252,8 +252,8 @@ jobs:
         run: |
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           export DEVELOPER_DIR="$xcode/Contents/Developer"
-          (cd examples/catalog/mobile/macos && xcodegen generate)
-          bash examples/catalog/mobile/macos/check.sh build "$RUNNER_TEMP/macos"
+          (cd examples/catalog/apps/macos && xcodegen generate)
+          bash examples/catalog/apps/macos/check.sh build "$RUNNER_TEMP/macos"
   ios:
     # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
     # runner, so pushes and pull requests no longer start this job. Run

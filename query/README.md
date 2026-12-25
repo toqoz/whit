@@ -408,7 +408,7 @@ do not persist these values or the search field if they contain sensitive
 information. Use account-specific visits/owners and separate sources as
 usual. Never use a cursor token as authorization.
 
-The [mobile catalog](../examples/catalog/mobile) combines position and
+The [Catalog apps](../examples/catalog/apps) combine position and
 search restoration on both platforms.
 
 ## Build the JVM artifact

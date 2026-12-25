@@ -2,7 +2,7 @@
 
 A small Rust prefix search with Swift and Kotlin clients. This standalone Cargo workspace keeps UniFFI and its generator out of the core dependency graph.
 
-The [mobile canvas experiment](mobile#try-ordered-canvas-layers) uses the same
+The [canvas experiment](apps#try-ordered-canvas-layers) uses the same
 build to try a Rust draw list with native views between drawing commands.
 
 ## Run the contract checks
@@ -78,7 +78,7 @@ On macOS, use Xcode 16 or later to compile the SwiftUI view. On Linux, the Swift
 
 ## Compare generated and direct calls
 
-[Device sample projects](mobile) use a searchable, editable fixture shared by both hosts. Run `WHIT_BENCH=1 bash check.sh both` with the dependencies above to compare direct manualWindow calls against observeAt, runOne, snapshot and unsubscribe. The script builds the Rust library in release mode and optimizes Swift. The Kotlin path runs on the JVM with JNA.
+[Device sample projects](apps) use a searchable, editable fixture shared by both hosts. Run `WHIT_BENCH=1 bash check.sh both` with the dependencies above to compare direct manualWindow calls against observeAt, runOne, snapshot and unsubscribe. The script builds the Rust library in release mode and optimizes Swift. The Kotlin path runs on the JVM with JNA.
 
 Both paths call the same in-memory reader, alternate order and compare every returned row. After 20 warmups each path times 100 windows of 250 records. Reported microseconds include the binding and host conversion. Each path must perform exactly one source read per window. This microbenchmark excludes reactive dispatch, UI rendering and scrolling. The separate functional checks prepend ten rows, verify the anchor, confirm unchanged payload omission and search the updated collection.
 

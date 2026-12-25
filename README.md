@@ -45,7 +45,7 @@ that read `Products`.
 ## Get started
 
 [First build](cli/README.md#first-build) ·
-[iOS, macOS and Android samples](examples/catalog/mobile/README.md) ·
+[iOS, macOS and Android samples](examples/catalog/apps/README.md) ·
 [Development](DEVELOPMENT.md)
 
 ## License

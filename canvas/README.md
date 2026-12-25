@@ -117,14 +117,14 @@ provides mutable access to the presenter, as in [Fields](../examples/catalog/src
   files and FFI module maps. Make the generated screen conform to
   `CanvasScreen` or `CanvasHorizontalScreen`. Keep `CanvasHost` in SwiftUI
   state. `CanvasStage` owns measurement and adoption. Apply replies with
-  `host.apply`. See the [Fields screen](../examples/catalog/mobile/apple/FieldsDemo.swift)
-  and [build settings](../examples/catalog/mobile/apple/catalog.yml).
+  `host.apply`. See the [Fields screen](../examples/catalog/apps/apple/FieldsDemo.swift)
+  and [build settings](../examples/catalog/apps/apple/catalog.yml).
 - **Compose** — Include the [Kotlin sources](kotlin) and both generated
   packages. Call `rememberCanvasHost` with the generated method references.
   Put `Modifier.canvasViewport(host)` on one stage and pass the host's frame
   to `WhitCanvas`. Call `host.update` for actions. See the
-  [Fields screen](../examples/catalog/mobile/android/src/main/java/dev/whit/catalog/FieldsDemo.kt)
-  and [Gradle configuration](../examples/catalog/mobile/android/build.gradle.kts).
+  [Fields screen](../examples/catalog/apps/android/src/main/java/dev/whit/catalog/FieldsDemo.kt)
+  and [Gradle configuration](../examples/catalog/apps/android/build.gradle.kts).
 
 Both hosts handle reattachment and optional horizontal gestures. Use
 `WhitCanvas` directly for fixed previews. Application code chooses the stage
@@ -132,4 +132,4 @@ size, native controls, accessibility actions and motion policy.
 
 [Prism](../examples/catalog/src/canvas/screen.rs) projects a rotating gem.
 Fields moves two text editors and a divider. See the
-[mobile checks](../examples/catalog/mobile#try-ordered-canvas-layers).
+[app checks](../examples/catalog/apps#try-ordered-canvas-layers).

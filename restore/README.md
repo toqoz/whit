@@ -29,7 +29,7 @@ var preview by remember { mutableStateOf(false) }
 
 [Navigation 3](kotlin/README.md#navigation-3) ·
 [Custom tabs and overlays](kotlin/README.md#custom-tabs-and-overlays) ·
-[Try the Android editor](../examples/catalog/mobile/README.md#try-android-restoration)
+[Try the Android editor](../examples/catalog/apps/README.md#try-android-restoration)
 
 ## What survives?
 

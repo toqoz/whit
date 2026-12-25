@@ -19,7 +19,7 @@ scheduled, how long the database took and whether the result was applied.
 - **Keep reports local.** The reporter sends nothing over the network.
   The app chooses the destination and controls any remote export.
 - **Separate capture from disclosure.** Panic messages can contain user
-  data. [Catalog](../examples/catalog/mobile/README.md#release-panic-logs)
+  data. [Catalog](../examples/catalog/apps/README.md#release-panic-logs)
   opts out of message capture in Release while keeping the location and
   stack. On Apple platforms, [`writePanicLine`](native.md#apple-system-logs)
   publishes validated locations and frame markers while keeping any panic

@@ -4,11 +4,11 @@ on:
   pull_request:
     paths:
       - .github/workflows/input.yml
-      - 'examples/catalog/mobile/**/NoteField*'
-      - 'examples/catalog/mobile/**/check-japanese.*'
+      - 'examples/catalog/apps/**/NoteField*'
+      - 'examples/catalog/apps/**/check-japanese.*'
       - 'query/**/FieldText*'
       - 'query/**/RememberEdit.kt'
-      - examples/catalog/mobile/android/check-emulator.sh
+      - examples/catalog/apps/android/check-emulator.sh
       - gradlew
       - 'gradle/**'
   workflow_dispatch:
@@ -31,9 +31,9 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
       - run: rustup target add x86_64-linux-android
-      - run: ./gradlew -p examples/catalog/mobile/android -PwhitAbis=x86_64 :assembleDebug
+      - run: ./gradlew -p examples/catalog/apps/android -PwhitAbis=x86_64 :assembleDebug
       - timeout-minutes: 12
-        run: bash examples/catalog/mobile/android/check-emulator.sh check-japanese.py
+        run: bash examples/catalog/apps/android/check-emulator.sh check-japanese.py
   ios:
     # The Intel pool, as in check.yml. One simulator launch is slow there but
     # the arm64 Macs often cancel a job that waited.
@@ -54,6 +54,6 @@ jobs:
       - run: |
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           export DEVELOPER_DIR="$xcode/Contents/Developer"
-          cd examples/catalog/mobile/ios
+          cd examples/catalog/apps/ios
           xcodegen generate
           bash check-japanese.sh

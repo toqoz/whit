@@ -134,7 +134,7 @@ and margin. The harness checks source reads, total rows and a checksum
 before timing. It alternates execution order, discards ten warmups and
 reports 100 samples per path.
 
-This measures CPU work in Rust only. Use the [mobile checklist](examples/catalog/mobile/README.md#device-checklist)
+This measures CPU work in Rust only. Use the [app checklist](examples/catalog/apps/README.md#device-checklist)
 to measure input latency, native allocations, FFI copies, rendering and
 frame times in an app.
 
