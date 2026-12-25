@@ -252,8 +252,8 @@ jobs:
         run: |
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           export DEVELOPER_DIR="$xcode/Contents/Developer"
-          (cd examples/catalog/mobile/ios && xcodegen generate)
-          bash examples/catalog/mobile/ios/check-macos.sh build "$RUNNER_TEMP/macos"
+          (cd examples/catalog/mobile/macos && xcodegen generate)
+          bash examples/catalog/mobile/macos/check.sh build "$RUNNER_TEMP/macos"
   ios:
     # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
     # runner, so pushes and pull requests no longer start this job. Run

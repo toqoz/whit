@@ -241,7 +241,7 @@ panic header at error level, including a validated Rust source basename,
 line and column. The message and unrecognized locations stay private. Validated
 Mach-O markers are public at notice level, with any symbol text private.
 Ordinary `writeLine` output stays private at info level. Use that path if
-you also want to hide the markers. See the [Catalog sink](../examples/catalog/mobile/ios/CatalogApp.swift).
+you also want to hide the markers. See the [Catalog sink](../examples/catalog/mobile/apple/CatalogLog.swift).
 
 System logs have retention limits. A caught panic does not automatically
 produce a TestFlight crash report. If a marker is redacted as `<private>`,

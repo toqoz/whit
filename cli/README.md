@@ -142,7 +142,7 @@ whit build ios --release --xcframework --out-dir build/distribution
 
 The default target is an ARM64 device. A single-platform build writes a
 static archive under `lib/` and bindings, headers and module maps under
-`swift/`. The [Xcode build phase](../examples/catalog/mobile/ios/project.yml)
+`swift/`. The [Xcode build phase](../examples/catalog/mobile/apple/catalog.yml)
 uses the active SDK, configuration and architectures. For a universal simulator
 archive include both `aarch64-apple-ios-sim,x86_64-apple-ios`.
 
@@ -167,9 +167,8 @@ whit build macos --release --target aarch64-apple-darwin,x86_64-apple-darwin
 
 The default target is Apple silicon. Two targets make one universal archive
 under `lib/`. In a Run Script phase `whit build xcode` follows the selected
-destination, so one Xcode target can build for iOS and macOS, as the
-[Catalog project](../examples/catalog/mobile/ios/project.yml) does. That
-phase passes on `MACOSX_DEPLOYMENT_TARGET`. Set it yourself when you build
+destination, as in the [Mac Catalog](../examples/catalog/mobile/macos/project.yml).
+That phase passes on `MACOSX_DEPLOYMENT_TARGET`. Set it yourself when you build
 from a shell, or C code in a dependency can require a newer macOS than your
 app. `--xcframework` covers iOS only.
 

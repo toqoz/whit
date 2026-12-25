@@ -2,8 +2,8 @@ import AppKit
 import XCTest
 
 /// The screens of the Catalog in a Mac window, with a pointer and a keyboard.
-/// CanvasUITests covers the same screens in more detail on an iPhone.
-final class CatalogMacUITests: XCTestCase {
+/// CanvasUITests in ../ios covers the same screens in more detail on an iPhone.
+final class CatalogUITests: XCTestCase {
     override func setUp() { continueAfterFailure = false }
 
     @MainActor

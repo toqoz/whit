@@ -1,0 +1,36 @@
+name: Catalog
+include:
+  - path: ../apple/catalog.yml
+    # Or XcodeGen puts a directory before $(DERIVED_FILE_DIR).
+    relativePaths: false
+options:
+  deploymentTarget:
+    macOS: "15.0"
+targets:
+  Catalog:
+    templates: [CatalogApp]
+    platform: macOS
+    sources:
+      - CatalogApp.swift
+    settings:
+      base:
+        # The App Sandbox keeps the app's files in a container, as on iOS.
+        # Local builds need no development team.
+        CODE_SIGN_ENTITLEMENTS: Catalog.entitlements
+        CODE_SIGN_IDENTITY: "-"
+    scheme:
+      testTargets:
+        - CatalogUITests
+  CatalogUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - CatalogUITests.swift
+    dependencies:
+      - target: Catalog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.whit.catalog.macuitests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Catalog

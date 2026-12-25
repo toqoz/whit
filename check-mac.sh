@@ -124,11 +124,11 @@ catalog() {
 
 macos() {
     need xcodegen macos
-    (cd examples/catalog/mobile/ios && xcodegen generate)
+    (cd examples/catalog/mobile/macos && xcodegen generate)
     step "Build a universal Release app for the Mac"
-    bash examples/catalog/mobile/ios/check-macos.sh build "$work/macos"
+    bash examples/catalog/mobile/macos/check.sh build "$work/macos"
     step "Use the Catalog in a Mac window. Leave the pointer and keyboard alone"
-    bash examples/catalog/mobile/ios/check-macos.sh test "$work/macos"
+    bash examples/catalog/mobile/macos/check.sh test "$work/macos"
 }
 
 canvas() {

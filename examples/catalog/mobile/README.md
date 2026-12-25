@@ -71,7 +71,7 @@ open ios/Catalog.xcodeproj
 ```
 
 Select a simulator or configure a signing team for a physical device, then press
-Run. The [build phase](ios/project.yml) runs `whit build xcode --locked` from the
+Run. The [build phase](apple/catalog.yml) runs `whit build xcode --locked` from the
 component directory. The `WHIT_CARGO` build setting defaults to `cargo` on
 PATH. If Xcode was launched from Finder or Dock and Cargo is not on PATH,
 the phase also checks `${CARGO_HOME:-$HOME/.cargo}/bin/cargo`. For a custom
@@ -81,7 +81,7 @@ and writes to `$DERIVED_FILE_DIR/whit` unless `--out-dir` is set. Release uses
 Cargo release mode. For custom configurations, pass `--release` when appropriate.
 The project uses the local `WhitQuery` and `WhitRestore` Swift package
 products; no adapter source files are copied. Register generated Swift
-sources, headers, module map and linker flags in the [project](ios/project.yml).
+sources, headers, module map and linker flags in the [shared settings](apple/catalog.yml).
 The sample disables script sandboxing for this target so Cargo can read the workspace and use its caches.
 Rerun XcodeGen when the project specification or list of Swift sources changes.
 
@@ -95,11 +95,14 @@ xcodebuild -project ios/Catalog.xcodeproj -scheme Catalog -configuration Debug \
 
 ### macOS
 
-The same Xcode target builds a Mac app for macOS 15 or later. Install the Mac
-targets, select **My Mac** as the destination and press Run.
+The [Mac app](macos) requires macOS 15 and has a project of its own. It shares
+its [screens and build settings](apple) with the iOS app. Generate the project
+and press Run.
 
 ```sh
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
+(cd macos && "$(realpath "$(which xcodegen)")" generate)
+open macos/Catalog.xcodeproj
 ```
 
 The screens and launch arguments are those of iOS, except the Japanese input
@@ -157,7 +160,7 @@ editor. The normal launch still shows the catalog.
 
 [Whit Canvas](../../../canvas) aligns edges to pixels, combines consecutive draws and
 gives each native slot a stable identity within its scope. The panel and
-editor keep their reading order across both layouts. [SwiftUI](ios/CanvasDemo.swift)
+editor keep their reading order across both layouts. [SwiftUI](apple/CanvasDemo.swift)
 and [Compose](android/src/main/java/dev/whit/catalog/CanvasDemo.kt) use the same
 ordered frame. A decoration has no input handler or accessibility stop.
 
