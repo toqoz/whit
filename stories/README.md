@@ -28,7 +28,7 @@ leave them running.
 | --- | --- |
 | iOS and Android | `whit stories` |
 | One platform | `whit stories --only ios` or `--only android` |
-| Android 15 in an emulator | `whit stories --emulator` |
+| Android 16 in an emulator | `whit stories --emulator` |
 | A temporary iPhone | `whit stories --only ios --fresh` |
 | Delete the saved iPhone | `whit stories clean` |
 
@@ -178,7 +178,7 @@ nothing and starts no device. Your own stories also need Cargo.
 - **iOS** — Xcode with an iOS 26 or 27 simulator runtime for iPhone 17.
   Select Xcode with `DEVELOPER_DIR` if needed.
 - **Android** — JDK 17–25, an Android SDK, for the samples with
-  `platforms;android-36` and `build-tools;35.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
+  `platforms;android-36` and `build-tools;36.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
   as `android` on PATH. Set `ANDROID_HOME` unless the SDK is in Android
   Studio's default location on macOS.
 
@@ -187,12 +187,15 @@ the app as a local process with no virtual device. Stories enables it for
 its own process, and the first launch can download it. Stories relies on
 the instance layout of Android CLI 1.1.17205650, so a newer version may
 need changes here. Use `--emulator` for system services, Activity lifecycle
-and Android 15 itself. That route needs these packages, with `x86_64` in
+and Android 16 itself. That route needs these packages, with `x86_64` in
 place of `arm64-v8a` on Linux.
 
 ```sh
-sdkmanager "platform-tools" "emulator" "system-images;android-35;default;arm64-v8a"
+sdkmanager "platform-tools" "emulator" "system-images;android-36;default;arm64-v8a"
 ```
+
+Set `WHIT_ANDROID_API` to `34` or `35` to use the `default` image of an older
+Android instead.
 
 The iOS side uses private Simulator interfaces from the selected Xcode in a
 separate Mac process. The app itself uses public UIKit and SwiftUI. An Xcode
