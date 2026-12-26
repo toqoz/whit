@@ -31,7 +31,8 @@ jobs:
           persist-credentials: false
       # The Check workflow runs the other tests of this crate, and
       # `bash check-mac.sh swift` the ones that need Xcode.
-      # They also run the Gradle init script with the runner's JDK.
+      # The ignored tests below also run the Gradle init script with the
+      # runner's JDK.
       - name: Check the page and both connections with test components
         run: cargo test --locked -p whit-stories -- --ignored
 
