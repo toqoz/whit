@@ -312,6 +312,21 @@ Each `[startup]` line gives seconds from the start of a launch, without the
 Android build. On iOS, `install` creates an iPhone and installs the app, and
 each `reuse` is a normal launch with both. The benchmark deletes its iPhone.
 
+Add `--runs 20` to launch 20 times. A failed launch does not stop the
+benchmark. Its line names the failure and the last line counts them.
+
+| Failure | Meaning |
+| --- | --- |
+| `anr` | apksim ended the app as unresponsive before its first view |
+| `exited` | apksim stopped for another reason before the first view |
+| `lsof_timeout` | Finding the app's socket took more than 5 seconds |
+| `lsof_failed` | Finding the app's socket failed in another way |
+| `other` | Anything else, such as a missing frame or press |
+
+With apksim, `warmup` and `warmed` mark the start and end of the app's first
+touch, which it sends to itself before anyone waits, and `bounds` its first
+view.
+
 ## How it works
 
 `whit` contains this directory. It builds what changed, starts both apps and

@@ -241,7 +241,10 @@ class StoryActivity : ComponentActivity() {
                 pad.viewTreeObserver.registerFrameCommitCallback {
                     main.postDelayed({
                         if (!closed) {
+                            // The launcher times the warm-up from these files.
+                            File(filesDir, "warmup").writeText("")
                             touch(warmup)
+                            File(filesDir, "warmed").writeText("")
                             surround.removeView(warmup)
                             publishBounds(session.endpoint)
                         }

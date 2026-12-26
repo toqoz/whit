@@ -62,13 +62,17 @@ pub struct Options {
     /// Measure startup with --smoke, one platform at a time.
     #[arg(long)]
     benchmark: bool,
+    /// Start each platform this many times in a benchmark.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    runs: Option<u32>,
 }
 
 impl Options {
     fn check(&self) -> Result<(), &'static str> {
         let android = self.apksim || self.emulator;
         if self.action == Some(Action::Clean) {
-            let other = self.smoke || self.benchmark || android || self.fresh;
+            let other =
+                self.smoke || self.benchmark || android || self.fresh || self.runs.is_some();
             if other || self.only == Some(Platform::Android) {
                 return Err("clean only accepts --only ios");
             }
@@ -88,6 +92,9 @@ impl Options {
         }
         if self.benchmark && !self.smoke {
             return Err("--benchmark requires doctor --smoke");
+        }
+        if self.runs.is_some() && !self.benchmark {
+            return Err("--runs requires --benchmark");
         }
         Ok(())
     }
@@ -232,7 +239,7 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
     let mut ok = complete;
     if options.benchmark {
         for platform in ready {
-            ok &= benchmark::compare(&app, &driver, platform).await?;
+            ok &= benchmark::compare(&app, &driver, platform, options.runs).await?;
         }
     } else {
         ok &= app.show(&ready, Some(&driver), None).await?;

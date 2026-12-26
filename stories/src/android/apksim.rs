@@ -2,7 +2,8 @@
 use super::{PACKAGE, connect, show_tail, view};
 use crate::{
     bridge::Source,
-    process::{Env, Group, capture},
+    process::{Env, Failure, Group, capture},
+    report::Reporter,
     session::{Cleanup, Ending, Session, Trace, caught},
     viewer::random_hex,
 };
@@ -19,6 +20,9 @@ use std::{
     time::Duration,
 };
 use tokio::time::{Instant, sleep, timeout};
+
+/// apksim's exit status when it ends the app as unresponsive.
+const ANR: i32 = 3;
 
 /// Where apksim commits the view for this display.
 const BOUNDS: [u32; 4] = [60, 672, 960, 576];
@@ -180,7 +184,9 @@ async fn start(
         .app
         .insert(Group::spawn(&mut command).context("starting apksim")?);
     let files = root.join("data/data").join(PACKAGE).join("files");
-    let endpoint = cancel.guard(endpoint(env, app, root, &files)).await?;
+    let endpoint = cancel
+        .guard(endpoint(env, session.log, app, root, &files))
+        .await?;
     session.log.mark("boot_end");
     if !endpoint.starts_with('@') {
         owned.socket = Some(Socket::own(&endpoint)?);
@@ -196,13 +202,36 @@ async fn start(
     bail!("lost the Android preview: {reason}")
 }
 
-/// Wait for the app's first commit and find its socket.
-async fn endpoint(env: &Env, app: &mut Group, root: &Path, files: &Path) -> Result<String> {
+/// Wait for the app's first commit and find its socket. The marks time the
+/// steps for `--benchmark`.
+async fn endpoint(
+    env: &Env,
+    log: &Reporter,
+    app: &mut Group,
+    root: &Path,
+    files: &Path,
+) -> Result<String> {
     let bounds = files.join("bounds");
     // Allow the CLI to fetch its pack on first use.
     let deadline = Instant::now() + Duration::from_secs(180);
+    // The app's warm-up touch, which can keep its main thread busy.
+    let warmup = || {
+        for step in ["warmup", "warmed"] {
+            if files.join(step).is_file() {
+                log.mark(step);
+            }
+        }
+    };
     while !bounds.is_file() {
+        warmup();
         if let Some(status) = app.exited() {
+            warmup();
+            // apksim exits with 3 when it ends an unresponsive app.
+            log.mark(if status.code() == Some(ANR) {
+                "anr"
+            } else {
+                "exited"
+            });
             bail!("apksim stopped before it showed a view ({status})");
         }
         ensure!(
@@ -211,6 +240,8 @@ async fn endpoint(env: &Env, app: &mut Group, root: &Path, files: &Path) -> Resu
         );
         sleep(Duration::from_millis(25)).await;
     }
+    warmup();
+    log.mark("bounds");
     let text = fs::read_to_string(bounds)?;
     let Some((BOUNDS, name)) = view(&text) else {
         bail!("unexpected Compose bounds or endpoint");
@@ -220,10 +251,13 @@ async fn endpoint(env: &Env, app: &mut Group, root: &Path, files: &Path) -> Resu
     }
     let mut command = env.command("lsof");
     command.args(["-n", "-a", "-g", &app.id().to_string(), "-U", "-Fpn"]);
-    let table = capture(command, Duration::from_secs(5))
-        .await
-        .context("lsof failed")?;
-    mac_socket(&table.stdout, root)
+    let table = capture(command, Duration::from_secs(5)).await;
+    log.mark(match table {
+        Ok(_) => "lsof",
+        Err(Failure::Timeout(_)) => "lsof_timeout",
+        Err(_) => "lsof_failed",
+    });
+    mac_socket(&table.context("lsof failed")?.stdout, root)
 }
 
 fn open(endpoint: &str) -> io::Result<UnixStream> {

@@ -6,11 +6,18 @@ use crate::{
     smoke::Driver,
 };
 use anyhow::Result;
-use std::sync::Arc;
+use std::{collections::BTreeMap, iter, sync::Arc};
 
-/// Start one platform several times. The first iPhone is new. Later starts
-/// reuse it and its app, as they do outside a benchmark.
-pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<bool> {
+/// Start one platform several times, `runs` or the default. The first iPhone
+/// is new. Later starts reuse it and its app, as they do outside a benchmark.
+/// A failed start does not end the comparison, so that a run under load can
+/// count how starts fail.
+pub async fn compare(
+    app: &App,
+    driver: &Driver,
+    platform: Platform,
+    runs: Option<u32>,
+) -> Result<bool> {
     let mut app = app.clone();
     let cache = tempfile::Builder::new().prefix("whit-startup-").tempdir()?;
     if platform == Platform::Ios {
@@ -22,7 +29,7 @@ pub async fn compare(app: &App, driver: &Driver, platform: Platform) -> Result<b
         // Build outside the timed part.
         android::apk::prepare(&app.env, &app.cancel, &app.sources).await?;
     }
-    let result = trials(&app, driver, platform).await;
+    let result = trials(&app, driver, platform, runs).await;
     if platform == Platform::Ios {
         if let Err(error) = remove(&app.env).await {
             // The record names the iPhone, so it must outlive this run.
@@ -42,12 +49,18 @@ async fn remove(env: &Env) -> Result<()> {
     ios::phone::Saved::open(env).await?.clean(env).await
 }
 
-async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> {
-    let trials: &[&str] = match platform {
-        Platform::Ios => &["install", "reuse", "reuse", "reuse"],
-        Platform::Android => &["start", "start", "start"],
+async fn trials(app: &App, driver: &Driver, platform: Platform, runs: Option<u32>) -> Result<bool> {
+    let trials: Vec<&str> = match platform {
+        Platform::Ios => {
+            let reuses = runs.map_or(3, |runs| runs as usize - 1);
+            iter::once("install")
+                .chain(iter::repeat_n("reuse", reuses))
+                .collect()
+        }
+        Platform::Android => vec!["start"; runs.map_or(3, |runs| runs as usize)],
     };
     let mut presses = vec![];
+    let mut failures = BTreeMap::<&str, usize>::new();
     for (i, trial) in trials.iter().enumerate() {
         let label = format!("{platform}-{}-{trial}", i + 1);
         tell!("[startup] Starting {label}");
@@ -80,19 +93,59 @@ async fn trials(app: &App, driver: &Driver, platform: Platform) -> Result<bool> 
             .iter()
             .map(|(name, time)| ((*name).to_owned(), (*time).into()))
             .collect();
-        tell!(
-            "[startup] {}",
-            serde_json::json!({ "trial": label, "seconds": seconds, "ok": ok })
-        );
+        let mut line = serde_json::json!({ "trial": label, "seconds": seconds, "ok": ok });
         if !ok {
-            return Ok(false);
+            let failure = failure(|step| times.iter().any(|(name, _)| *name == step));
+            line["failure"] = failure.into();
+            *failures.entry(failure).or_default() += 1;
         }
-        presses.extend(time("press").filter(|_| i > 0 || platform == Platform::Android));
+        tell!("[startup] {line}");
+        if ok {
+            presses.extend(time("press").filter(|_| i > 0 || platform == Platform::Android));
+        }
     }
-    let mean = presses.iter().sum::<f64>() / presses.len() as f64;
+    let passed = trials.len() - failures.values().sum::<usize>();
     tell!(
-        "[startup] {platform} mean first press ({} runs): {mean:.2}s",
-        presses.len()
+        "[startup] {}",
+        serde_json::json!({
+            "platform": platform.name(),
+            "runs": trials.len(),
+            "passed": passed,
+            "failures": failures,
+        })
     );
-    Ok(true)
+    if !presses.is_empty() {
+        let mean = presses.iter().sum::<f64>() / presses.len() as f64;
+        tell!(
+            "[startup] {platform} mean first press ({} runs): {mean:.2}s",
+            presses.len()
+        );
+    }
+    Ok(failures.is_empty())
+}
+
+/// How a start failed, from the steps that the launcher marked. Only apksim
+/// marks these so far.
+fn failure(marked: impl Fn(&str) -> bool) -> &'static str {
+    ["anr", "exited", "lsof_timeout", "lsof_failed"]
+        .into_iter()
+        .find(|step| marked(step))
+        .unwrap_or("other")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failure;
+
+    #[test]
+    fn names_how_a_start_failed() {
+        for (marks, expected) in [
+            (&["boot_start", "warmup", "anr"][..], "anr"),
+            (&["boot_start", "exited"], "exited"),
+            (&["boot_start", "bounds", "lsof_timeout"], "lsof_timeout"),
+            (&["boot_start", "bounds", "lsof", "frame"], "other"),
+        ] {
+            assert_eq!(failure(|step| marks.contains(&step)), expected);
+        }
+    }
 }
