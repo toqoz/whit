@@ -171,11 +171,16 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   alone, so they can be newer than the versions that your app has pinned.
   Dynamic libraries are not supported yet.
 - **Android** — Your own Gradle build gets one more module for the time of the
-  build. The components use your plugins and your Compose version, which must
-  be 1.7 or newer. The root build script must know the Android application
-  plugin. Stories finds `settings.gradle` above the module or in a directory
-  beside `stories.toml`. Add `gradle = "path"` if it is somewhere else. Product
-  flavors are not supported yet.
+  build. If your settings file does not include the module of your components,
+  under any name, Stories adds that too, as `:whit-components`. Gradle prints
+  a line about it when it reads your settings, but not when it reuses its
+  configuration cache. Your IDE does not see a module added this way. Stories
+  stops if your settings already use `:whit-components` or `:whit-stories` for
+  another directory. The components use your plugins and your Compose version,
+  which must be 1.7 or newer. The root build script must know the Android
+  application plugin. Stories finds `settings.gradle` above the module or in a
+  directory beside `stories.toml`. Add `gradle = "path"` if it is somewhere
+  else. Product flavors are not supported yet.
 
   That module depends on yours as on a library. It sees your public
   declarations, not the `internal` ones, and only your `api` dependencies. If

@@ -30,6 +30,7 @@ jobs:
         with:
           persist-credentials: false
       # The Check workflow runs the other tests of this crate.
+      # They also run the Gradle init script with the runner's JDK.
       - name: Check the page and both connections with test components
         run: cargo test --locked -p whit-stories -- --ignored
 

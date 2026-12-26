@@ -334,4 +334,77 @@ touch "$apk""#,
         assert!(error.to_string().contains("Rating"), "{error}");
         assert_eq!(tools.read("used"), "");
     }
+
+    /// Apply project.gradle to a build with these settings and list its
+    /// projects. Gradle evaluates no build script, so no Android plugin is
+    /// needed.
+    fn settings(text: &str) -> (bool, String, String) {
+        let root = tempfile::tempdir().unwrap();
+        for dir in ["ui", "other", "app"] {
+            fs::create_dir(root.path().join(dir)).unwrap();
+        }
+        let text = format!("rootProject.name = 'app'\n{text}");
+        fs::write(root.path().join("settings.gradle"), text).unwrap();
+        let list = root.path().join("list.gradle");
+        fs::write(
+            &list,
+            "gradle.projectsLoaded { g -> g.rootProject.allprojects.each { \
+             println \"project ${it.path} ${it.projectDir.name}\" } }",
+        )
+        .unwrap();
+        let android = Path::new(env!("CARGO_MANIFEST_DIR")).join("android");
+        let path = |name: &str| root.path().join(name).canonicalize().unwrap();
+        let output = std::process::Command::new(android.join("gradlew"))
+            .arg("-p")
+            .arg(root.path())
+            .arg("--init-script")
+            .arg(android.join("project.gradle"))
+            .arg("--init-script")
+            .arg(&list)
+            .arg(format!("-Pwhit.app={}", path("app").display()))
+            .arg(format!("-Pwhit.module={}", path("ui").display()))
+            .args(["-q", "--no-daemon", "help"])
+            .output()
+            .unwrap();
+        let text = |bytes| String::from_utf8_lossy(bytes).into_owned();
+        (
+            output.status.success(),
+            text(&output.stdout),
+            text(&output.stderr),
+        )
+    }
+
+    #[test]
+    #[ignore = "needs a JDK and network access"]
+    fn adds_the_module_only_when_the_settings_leave_it_out() {
+        let added = "Stories added";
+        // Already there under another name, also nested.
+        for text in [
+            "include ':design'\nproject(':design').projectDir = file('ui')",
+            "include ':libs:design'\nproject(':libs').projectDir = file('other')\n\
+             project(':libs:design').projectDir = file('ui')",
+        ] {
+            let (ok, out, err) = settings(text);
+            assert!(ok, "{err}");
+            assert!(out.contains("design ui\n") && !out.contains(added), "{out}");
+            assert!(!out.contains(":whit-components"), "{out}");
+            assert!(out.contains("project :whit-stories app\n"), "{out}");
+        }
+        let (ok, out, err) = settings("");
+        assert!(ok, "{err}");
+        assert!(out.contains(&format!("{added} ")), "{out}");
+        assert!(out.contains("project :whit-components ui\n"), "{out}");
+        // A name in use for another directory stops the build before
+        // anything is added.
+        for name in [":whit-components", ":whit-stories"] {
+            let (ok, out, err) = settings(&format!(
+                "include '{name}'\nproject('{name}').projectDir = file('other')"
+            ));
+            assert!(!ok && !out.contains(added), "{out}");
+            assert!(
+                err.contains(&format!("Stories needs the project name {name} for ")),
+                "{err}"
+            );
+        }
+    }
 }

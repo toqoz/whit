@@ -1,9 +1,35 @@
 // Add the Stories app to the build of your app, without changing its files.
+// Also add the module of your components unless your settings include it.
 settingsEvaluated { settings ->
     // Builds that yours includes are evaluated too.
-    if (settings.gradle.parent == null) {
-        settings.include(':whit-stories')
-        settings.project(':whit-stories').projectDir =
-            new File(settings.startParameter.projectProperties['whit.app'])
+    if (settings.gradle.parent != null) return
+    def properties = settings.startParameter.projectProperties
+    // The directories of the projects in your settings.
+    def dirs = [] as Set
+    def walk
+    walk = { descriptor ->
+        dirs << descriptor.projectDir.canonicalFile
+        descriptor.children.each { walk(it) }
     }
+    walk(settings.rootProject)
+    // The app finds your module by its directory, under any name.
+    def module = properties['whit.module']
+    def missing = module && !dirs.contains(new File(module).canonicalFile)
+    def adding = [(':whit-stories'): new File(properties['whit.app']).canonicalFile]
+    if (missing) adding[':whit-components'] = new File(module).canonicalFile
+    // Never take a name that your settings give to another directory. Check
+    // both before adding either.
+    adding.each { path, dir ->
+        def taken = settings.findProject(path)
+        if (taken != null && taken.projectDir.canonicalFile != dir) {
+            throw new GradleException(
+                "Stories needs the project name $path for $dir, but your settings use it " +
+                "for ${taken.projectDir}. Rename that project")
+        }
+    }
+    adding.each { path, dir ->
+        settings.include(path)
+        settings.project(path).projectDir = dir
+    }
+    if (missing) println "Stories added ${adding[':whit-components']} to this build as :whit-components"
 }

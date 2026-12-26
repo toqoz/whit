@@ -109,7 +109,8 @@ Run the viewer from this checkout with `cargo run -p whit-build -- stories`.
 [build.rs](stories/build.rs) embeds both apps and the browser script, so a
 change to any of them needs a new build of the CLI. The tests replace Xcode,
 the Simulator and the Android SDK with shell scripts. The second command also
-drives the page in Chrome and needs Node.js, npm and network access.
+drives the page in Chrome and needs Node.js, npm and network access. It also
+runs the Gradle init script on small builds, which needs a JDK.
 
 ```sh
 cargo test -p whit-stories
