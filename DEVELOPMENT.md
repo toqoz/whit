@@ -122,6 +122,15 @@ Mac with the installed CLI, and does the same with the
 [example app](examples/stories). Run the workflow by hand to measure startup
 times.
 
+The samples build the Stories app on its own with AGP 8. The example adds it
+to a build on AGP 9.5 with built-in Kotlin. No check adds it to a build on
+AGP 8. For a change to [the app's build script](stories/android/app/build.gradle.kts),
+check that too: put the example on its AGP 8 setup from before #125 (AGP
+8.12.3 with the Kotlin Android plugin, `compileSdk = 36`), remove its
+`gradlew`, and run `whit stories doctor --smoke --only android` in it. The
+script also has to compile with AGP 8.9, the last one without minor SDK
+levels.
+
 ## Measure paging
 
 ```sh

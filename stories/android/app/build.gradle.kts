@@ -30,10 +30,14 @@ android {
     if (library == null) {
         compileSdk = 36
     } else {
-        // A minor level such as 37.1 or an extension level is a platform of
-        // its own, which the components may be the only ones to have.
+        // A minor level such as 37.1 and an extension level each have a
+        // platform of their own, which may be the only one installed.
         compileSdk = library.compileSdk
-        compileSdkMinor = library.compileSdkMinor
+        // Minor levels came in AGP 8.10. Copy one by name, so that this script
+        // also compiles with an older AGP.
+        library.javaClass.methods.find { it.name == "getCompileSdkMinor" }?.invoke(library)?.let {
+            javaClass.getMethod("setCompileSdkMinor", Int::class.javaObjectType).invoke(this, it)
+        }
         compileSdkExtension = library.compileSdkExtension
         library.compileSdkPreview?.let { compileSdkPreview = it }
     }
@@ -51,7 +55,8 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    // Kotlin directories, as AGP 9 compiles no Kotlin in the Java ones.
+    // Kotlin directories: the built-in Kotlin of AGP 9 does not compile the
+    // Kotlin files in Java ones.
     sourceSets.getByName("main").kotlin.directories +=
         option("stories")?.split(File.pathSeparator) ?: listOf("../sample")
 }
