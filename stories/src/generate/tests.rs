@@ -289,3 +289,79 @@ struct Fader: View {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{errors}");
 }
+
+#[test]
+fn an_enum_constant_takes_the_style_of_its_own_enum() {
+    let tools = app();
+    // Another enum and a member in the same file use the shouted name.
+    tools.write(
+        "ui/Notice.kt",
+        "package kit.notice\n\nenum class Level { VERY_LOUD }\n\n\
+         enum class Tone(val code: Int) {\n    VeryLoud(1);\n    val VERY_LOUD get() = code\n}\n\n\
+         @Composable\nfun Notice() {}\n",
+    );
+    let text = kotlin(
+        &entries(vec![notice()]),
+        &tools.path("ui"),
+        &tools.path("stories"),
+    );
+    let text = text.unwrap();
+    assert!(
+        text.contains("mutableStateOf<Tone>(Tone.VeryLoud)"),
+        "{text}"
+    );
+    assert!(text.contains("size = Size.EXTRA_LARGE"), "{text}");
+}
+
+#[test]
+fn comments_and_strings_do_not_end_or_name_the_entries() {
+    let tools = app();
+    // A `;` or `}` in a comment or a string is not the end of the entries,
+    // and a name in them, in a constructor or in the body of an entry is not
+    // an entry.
+    tools.write(
+        "ui/Notice.kt",
+        "package kit.notice\n\n\
+         enum class Tone(val label: String, val f: () -> Unit = { VERY_LOUD }) {\n    \
+         Quiet(\"}; VERY_LOUD\") { val VERY_LOUD = 1 },\n    VeryLoud('}'),\n}\n\n\
+         @Composable\nfun Notice() {}\n",
+    );
+    tools.write(
+        "ui/Models.kt",
+        "package kit\ndata class Item(val id: Long)\n\
+         enum class Size {\n    // Small; or } large\n    /* } /* ; */ } */\n    SMALL, EXTRA_LARGE\n}\n",
+    );
+    let text = kotlin(
+        &entries(vec![notice()]),
+        &tools.path("ui"),
+        &tools.path("stories"),
+    );
+    let text = text.unwrap();
+    assert!(
+        text.contains("mutableStateOf<Tone>(Tone.VeryLoud)"),
+        "{text}"
+    );
+    assert!(text.contains("size = Size.EXTRA_LARGE"), "{text}");
+}
+
+#[test]
+fn code_leaves_out_comments_strings_and_characters() {
+    let words = |text| {
+        let code = code(text);
+        words(&code)
+            .map(|(_, word)| word.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words("a /* b /* c */ d */ e // f\ng"), ["a", "e", "g"]);
+    assert_eq!(words(r#"a "b \" c ${d["e"]} f" g"#), ["a", "g"]);
+    assert_eq!(words(r#"a """b " c""" d 'e' '\'' f"#), ["a", "d", "f"]);
+    // Text that ends early, and other scripts.
+    assert_eq!(words("α 'β' \"γ"), ["α"]);
+    assert_eq!(words("a /* b"), ["a"]);
+    assert_eq!(words("a '"), ["a"]);
+    // A `\u` escape, and an escaped or a plain character of several bytes.
+    assert_eq!(words(r"a '\あ' b 'あ' c"), ["a", "b", "c"]);
+    // Not Kotlin, but it must not stop the generator.
+    assert_eq!(words(r"a '\éé' b"), ["a", "b"]);
+    assert_eq!(words(r"a '\u3000' b"), ["a", "b"]);
+}
