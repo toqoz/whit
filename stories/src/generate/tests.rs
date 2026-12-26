@@ -289,3 +289,26 @@ struct Fader: View {
     let errors = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{errors}");
 }
+
+#[test]
+fn an_enum_constant_takes_the_style_of_its_own_enum() {
+    let tools = app();
+    // Another enum and a member in the same file use the shouted name.
+    tools.write(
+        "ui/Notice.kt",
+        "package kit.notice\n\nenum class Level { VERY_LOUD }\n\n\
+         enum class Tone(val code: Int) {\n    VeryLoud(1);\n    val VERY_LOUD get() = code\n}\n\n\
+         @Composable\nfun Notice() {}\n",
+    );
+    let text = kotlin(
+        &entries(vec![notice()]),
+        &tools.path("ui"),
+        &tools.path("stories"),
+    );
+    let text = text.unwrap();
+    assert!(
+        text.contains("mutableStateOf<Tone>(Tone.VeryLoud)"),
+        "{text}"
+    );
+    assert!(text.contains("size = Size.EXTRA_LARGE"), "{text}");
+}

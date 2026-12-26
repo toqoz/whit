@@ -257,7 +257,8 @@ impl Kotlin {
                 let shouted = case.to_shouty_snake_case();
                 let is_shouted = self
                     .declaring(&["class"], name)
-                    .any(|(_, text)| words(text).any(|(_, word)| word == shouted));
+                    .filter_map(|(_, text)| enum_entries(text, name))
+                    .any(|entries| words(entries).any(|(_, word)| word == shouted));
                 let case = case.to_upper_camel_case();
                 format!("{name}.{}", if is_shouted { shouted } else { case })
             }
@@ -301,9 +302,38 @@ fn words(text: &str) -> impl Iterator<Item = (usize, &str)> {
 /// Whether the text has `fun Name` or `fun <T> Name`, or `class Name`. An
 /// extension such as `fun Row.Name` needs a receiver, so it does not count.
 fn declares(text: &str, keywords: &[&str], name: &str) -> bool {
+    declarations(text, keywords, name).next().is_some()
+}
+
+/// The entries of `enum class Name`: its body up to the first `;` or the end.
+/// Other enums and the members in the same file are not part of it.
+fn enum_entries<'a>(text: &'a str, name: &str) -> Option<&'a str> {
+    let at = declarations(text, &["class"], name).next()?;
+    let body = at + text[at..].find('{')? + 1;
+    let mut depth = 0;
+    for (i, c) in text[body..].char_indices() {
+        match c {
+            '{' | '(' => depth += 1,
+            ')' => depth -= 1,
+            '}' if depth == 0 => return Some(&text[body..body + i]),
+            '}' => depth -= 1,
+            ';' if depth == 0 => return Some(&text[body..body + i]),
+            _ => {}
+        }
+    }
+    Some(&text[body..])
+}
+
+/// Where each declaration that `declares` looks for starts.
+fn declarations<'a>(
+    text: &'a str,
+    keywords: &'a [&str],
+    name: &'a str,
+) -> impl Iterator<Item = usize> + 'a {
     words(text)
-        .filter(|(_, word)| *word == name)
-        .any(|(at, _)| {
+        .filter(move |(_, word)| *word == name)
+        .map(|(at, _)| at)
+        .filter(move |&at| {
             let mut before = text[..at].trim_end();
             if before.ends_with('>') {
                 before = before[..before.rfind("fun").map_or(0, |at| at + 3)].trim_end();
