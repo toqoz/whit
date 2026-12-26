@@ -341,6 +341,38 @@ cp "$TEST/version" "$app/Kit.bundle/strings""#,
 }
 
 #[tokio::test]
+async fn the_prebuild_runs_before_xcode_and_a_failure_stops_ios() {
+    let tools = setup();
+    let mut sources = project(&tools);
+    tools.write(
+        "app/stories.toml",
+        "stories = \"Stories\"\nios = \"Kit\"\n[prebuild]\nios = [\"./gen.sh\"]\n",
+    );
+    sources.project = crate::project::Project::find(&tools.path("app"))
+        .unwrap()
+        .map(Arc::new);
+    tools.script("app/gen.sh", r#"echo prebuild >> "$TEST/calls""#);
+    let launch = launch_from(&tools, &sources, false, false, async || {}).await;
+    assert!(launch.live, "{:?}", launch.ending.result);
+    let steps: Vec<_> = launch
+        .calls
+        .iter()
+        .filter(|call| ["prebuild", "build"].contains(&call.as_str()))
+        .collect();
+    assert_eq!(steps, ["prebuild", "build"]);
+
+    tools.script("app/gen.sh", r#"echo prebuild >> "$TEST/calls"; exit 3"#);
+    let launch = launch_from(&tools, &sources, false, false, async || {}).await;
+    let error = format!("{:#}", launch.ending.result.unwrap_err());
+    assert!(
+        !launch.live && error.contains("`prebuild.ios` failed"),
+        "{error}"
+    );
+    assert_eq!(count(&launch.calls, "prebuild"), 1);
+    assert_eq!(count(&launch.calls, "build"), 0);
+}
+
+#[tokio::test]
 async fn your_app_is_always_built_but_installed_only_if_it_changed() {
     let tools = setup();
     let sources = project(&tools);

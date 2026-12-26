@@ -198,6 +198,12 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   ios = ["make", "ios-bindings"]
   android = ["make", "kotlin-bindings"]
   ```
+
+  With both platforms the two commands run at the same time, so they must not
+  write the same files. A path such as `./gen.sh` is in the directory of
+  `stories.toml`. For shell syntax, run a shell, as in
+  `["sh", "-c", "make gen && ./post.sh"]`. Stories stops anything that the
+  command leaves running in the background.
 - **A component that is not public** — The stories reach only what your
   package or module makes public. For an `internal` or `private` component,
   put a public wrapper next to it, in the same file for a `private` one, and
