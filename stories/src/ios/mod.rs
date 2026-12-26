@@ -7,7 +7,7 @@ mod xcode;
 use crate::{
     bridge::{self, Source},
     process::{Cancelled, Env, Failure, Group, capture, lines},
-    report::Reporter,
+    report::{Platform, Reporter},
     session::{Cleanup, Ending, Session, Trace, caught},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -188,6 +188,7 @@ async fn start(
         else {
             return Ok(None);
         };
+        project.prebuild(env, cancel, Platform::Ios).await?;
         log.note(format!("Building {}", package.display()));
         let dir = project.build_dir(session.sources).join("ios");
         let app = xcode::App {

@@ -1,11 +1,16 @@
 //! Your own app, as `stories.toml` describes it.
-use crate::{definitions::Entry, report::Platform};
+use crate::{
+    definitions::Entry,
+    process::{Cancel, Env, Group},
+    report::Platform,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
 };
 
@@ -18,6 +23,17 @@ struct Manifest {
     ios: Option<PathBuf>,
     android: Option<PathBuf>,
     gradle: Option<PathBuf>,
+    #[serde(default)]
+    prebuild: Prebuild,
+}
+
+/// A command for each platform that runs before Stories builds it, such as
+/// one that generates sources. Each is a program and its arguments.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prebuild {
+    ios: Option<Vec<String>>,
+    android: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -29,6 +45,7 @@ pub struct Project {
     /// The Swift package that has the components.
     pub ios: Option<PathBuf>,
     pub android: Option<Android>,
+    prebuild: Prebuild,
 }
 
 #[derive(Debug)]
@@ -119,6 +136,21 @@ impl Project {
             manifest.gradle.is_none() || manifest.android.is_some(),
             "`gradle` is only for `android`"
         );
+        for (platform, command, named) in [
+            ("ios", &manifest.prebuild.ios, manifest.ios.is_some()),
+            (
+                "android",
+                &manifest.prebuild.android,
+                manifest.android.is_some(),
+            ),
+        ] {
+            let Some(command) = command else { continue };
+            ensure!(named, "`prebuild.{platform}` is only for `{platform}`");
+            ensure!(
+                command.first().is_some_and(|program| !program.is_empty()),
+                "`prebuild.{platform}` needs a program, as in [\"make\", \"generate\"]"
+            );
+        }
         let stories = locate(manifest.stories, &["Cargo.toml"])?;
         let ios = manifest.ios.map(|path| locate(path, &["Package.swift"]));
         let gradle = manifest
@@ -134,8 +166,42 @@ impl Project {
             stories,
             ios: ios.transpose()?,
             android: android.transpose()?,
+            prebuild: manifest.prebuild,
             file,
         })
+    }
+
+    /// Run the `prebuild` command of a platform, if any, in the directory of
+    /// `stories.toml`. It runs directly, without a shell.
+    pub async fn prebuild(&self, env: &Env, cancel: &Cancel, platform: Platform) -> Result<()> {
+        let command = match platform {
+            Platform::Ios => &self.prebuild.ios,
+            Platform::Android => &self.prebuild.android,
+        };
+        let Some([program, args @ ..]) = command.as_deref() else {
+            return Ok(());
+        };
+        say!(
+            "[{platform}] Running {}",
+            command.as_deref().unwrap().join(" ")
+        );
+        let dir = self.file.parent().unwrap();
+        let program = program_in(dir, program);
+        let mut command = env.command(&program);
+        // Its output is for the person waiting, as with Cargo and Gradle.
+        command
+            .args(args)
+            .current_dir(dir)
+            .stdout(Stdio::from(io::stderr()))
+            .stderr(Stdio::inherit());
+        let mut group = Group::spawn(&mut command)
+            .with_context(|| format!("starting `prebuild.{platform}` ({})", program.display()))?;
+        let result = cancel.guard(async { Ok(group.wait().await?) }).await;
+        // Anything that it started in the background ends with it.
+        group.stop().await;
+        let status = result?;
+        ensure!(status.success(), "`prebuild.{platform}` failed ({status})");
+        Ok(())
     }
 
     /// Where the Stories app for this project is built. Your directories only
@@ -146,6 +212,16 @@ impl Project {
             Sha256::digest(self.file.as_os_str().as_encoded_bytes())
         );
         sources.dir.join("projects").join(&id[..16])
+    }
+}
+
+/// A path such as `./gen.sh` is in the directory of stories.toml, not
+/// wherever Stories started, and the standard library leaves a relative
+/// path to the platform. A bare name is looked up on PATH.
+fn program_in(dir: &Path, program: &str) -> PathBuf {
+    match Path::new(program) {
+        path if path.is_relative() && program.contains('/') => dir.join(path),
+        path => path.to_owned(),
     }
 }
 
@@ -246,6 +322,26 @@ android = "ui"
             ("android = \"ui\"", "android = \"src\"", "build.gradle"),
             ("ios = ", "iOS = ", "iOS"),
             ("android = \"ui\"", "gradle = \"android\"", "only for"),
+            (
+                "android = \"ui\"",
+                "[prebuild]\nandroid = [\"make\"]",
+                "only for",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\n[prebuild]\nios = []",
+                "needs a program",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\n[prebuild]\nios = \"make\"",
+                "sequence",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\n[prebuild]\nweb = [\"make\"]",
+                "web",
+            ),
         ] {
             assert!(COMPLETE.contains(from), "{from}");
             let tools = setup(&COMPLETE.replace(from, to));
@@ -257,6 +353,54 @@ android = "ui"
         }
         let tools = setup("stories = \"ui/stories\"");
         assert!(Project::find(&tools.path("app")).is_err());
+    }
+
+    #[test]
+    fn a_prebuild_path_is_in_the_directory_of_the_file() {
+        let dir = Path::new("/app");
+        assert_eq!(program_in(dir, "./gen.sh"), Path::new("/app/./gen.sh"));
+        assert_eq!(program_in(dir, "tools/gen"), Path::new("/app/tools/gen"));
+        assert_eq!(program_in(dir, "/usr/bin/make"), Path::new("/usr/bin/make"));
+        assert_eq!(program_in(dir, "make"), Path::new("make"));
+    }
+
+    #[tokio::test]
+    async fn a_prebuild_runs_in_the_directory_of_the_file_and_ends_with_stories() {
+        use crate::process::{Cancelled, cancellation};
+        let tools = setup(&format!(
+            "{COMPLETE}[prebuild]\nios = [\"./gen.sh\", \"one\"]\nandroid = [\"tools/slow.sh\"]\n"
+        ));
+        tools.script("app/gen.sh", r#"echo "$PWD $1" >> "$TEST/ran""#);
+        tools.script(
+            "app/tools/slow.sh",
+            r#"sleep 300 & echo $! > "$TEST/child"; touch "$TEST/started"; sleep 300"#,
+        );
+        // Stories may start anywhere in the app.
+        let project = Project::find(&tools.path("app/src/deep")).unwrap().unwrap();
+        let (canceller, cancel) = cancellation();
+        project
+            .prebuild(&tools.env, &cancel, Platform::Ios)
+            .await
+            .unwrap();
+        assert_eq!(
+            tools.read("ran"),
+            format!("{} one\n", tools.path("app").display())
+        );
+        // Ctrl+C ends the command and what it started in the background.
+        let cancelled = async {
+            while !tools.path("started").exists() {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            canceller.cancel();
+        };
+        let (result, ()) = tokio::join!(
+            project.prebuild(&tools.env, &cancel, Platform::Android),
+            cancelled
+        );
+        assert!(result.unwrap_err().is::<Cancelled>());
+        let child = tools.read("child").trim().parse().unwrap();
+        let child = rustix::process::Pid::from_raw(child).unwrap();
+        assert!(rustix::process::test_kill_process(child).is_err());
     }
 
     #[test]
