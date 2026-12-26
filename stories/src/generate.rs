@@ -258,7 +258,7 @@ impl Kotlin {
                 let is_shouted = self
                     .declaring(&["class"], name)
                     .filter_map(|(_, text)| enum_entries(text, name))
-                    .any(|entries| words(entries).any(|(_, word)| word == shouted));
+                    .any(|entries| words(&entries).any(|(_, word)| word == shouted));
                 let case = case.to_upper_camel_case();
                 format!("{name}.{}", if is_shouted { shouted } else { case })
             }
@@ -305,23 +305,122 @@ fn declares(text: &str, keywords: &[&str], name: &str) -> bool {
     declarations(text, keywords, name).next().is_some()
 }
 
-/// The entries of `enum class Name`: its body up to the first `;` or the end.
-/// Other enums and the members in the same file are not part of it.
-fn enum_entries<'a>(text: &'a str, name: &str) -> Option<&'a str> {
-    let at = declarations(text, &["class"], name).next()?;
-    let body = at + text[at..].find('{')? + 1;
+/// The entries of `enum class Name`, with their arguments and bodies left
+/// out: the top level of its body, up to the first `;` or the end. Other
+/// enums, the members, comments and strings are not part of them.
+fn enum_entries(text: &str, name: &str) -> Option<String> {
+    let at = declarations(text, &["class"], name).next()? + name.len();
+    let code = code(&text[at..]);
+    // Skip the constructor, whose defaults can have braces.
     let mut depth = 0;
-    for (i, c) in text[body..].char_indices() {
+    let mut chars = code.chars();
+    for c in chars.by_ref() {
         match c {
-            '{' | '(' => depth += 1,
+            '(' => depth += 1,
             ')' => depth -= 1,
-            '}' if depth == 0 => return Some(&text[body..body + i]),
-            '}' => depth -= 1,
-            ';' if depth == 0 => return Some(&text[body..body + i]),
+            '{' if depth == 0 => break,
             _ => {}
         }
     }
-    Some(&text[body..])
+    let mut entries = String::new();
+    for c in chars {
+        match c {
+            '}' | ';' if depth == 0 => return Some(entries),
+            '{' | '(' | '[' => depth += 1,
+            '}' | ')' | ']' => depth -= 1,
+            c if depth == 0 => entries.push(c),
+            _ => {}
+        }
+        if depth > 0 {
+            // Keep the words on both sides apart.
+            entries.push(' ');
+        }
+    }
+    Some(entries)
+}
+
+/// The Kotlin text with each comment, string and character replaced by a
+/// space.
+fn code(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut start = 0;
+    let mut chars = text.char_indices();
+    while let Some((i, c)) = chars.next() {
+        let rest = &text[i..];
+        let end = if rest.starts_with("//") {
+            rest.find('\n').map_or(text.len(), |n| i + n)
+        } else if rest.starts_with("/*") {
+            comment_end(text, i)
+        } else if let Some(raw) = rest.strip_prefix("\"\"\"") {
+            raw.find("\"\"\"").map_or(text.len(), |n| i + 3 + n + 3)
+        } else if c == '"' {
+            string_end(text, i + 1)
+        } else if c == '\'' {
+            let mut rest = rest[1..].char_indices();
+            let after = |(n, _): (usize, char)| i + 1 + n + 1;
+            match rest.next() {
+                Some((_, '\\')) => rest.nth(1).map_or(text.len(), after),
+                Some(_) => rest.next().map_or(text.len(), after),
+                None => text.len(),
+            }
+        } else {
+            continue;
+        };
+        out.push_str(&text[start..i]);
+        out.push(' ');
+        start = end;
+        // Go on after the end.
+        while chars.clone().next().is_some_and(|(n, _)| n < end) {
+            chars.next();
+        }
+    }
+    out.push_str(&text[start..]);
+    out
+}
+
+/// Where the block comment at `at` ends. Kotlin nests them.
+fn comment_end(text: &str, at: usize) -> usize {
+    let mut depth = 0;
+    let mut i = at;
+    while i < text.len() {
+        if text[i..].starts_with("/*") {
+            depth += 1;
+            i += 2;
+        } else if text[i..].starts_with("*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                return i;
+            }
+        } else {
+            i += text[i..].chars().next().unwrap().len_utf8();
+        }
+    }
+    text.len()
+}
+
+/// Where the string whose text starts at `at` ends, after its quote. A
+/// template such as `${a["b"]}` is part of it.
+fn string_end(text: &str, at: usize) -> usize {
+    let mut chars = text[at..].char_indices();
+    let mut braces = 0;
+    while let Some((n, c)) = chars.next() {
+        match c {
+            '\\' if braces == 0 => {
+                chars.next();
+            }
+            '"' if braces == 0 => return at + n + 1,
+            '\n' if braces == 0 => return at + n,
+            '$' if braces == 0 && text[at + n..].starts_with("${") => {
+                chars.next();
+                braces = 1;
+            }
+            '{' if braces > 0 => braces += 1,
+            '}' if braces > 0 => braces -= 1,
+            _ => {}
+        }
+    }
+    text.len()
 }
 
 /// Where each declaration that `declares` looks for starts.

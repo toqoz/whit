@@ -312,3 +312,51 @@ fn an_enum_constant_takes_the_style_of_its_own_enum() {
     );
     assert!(text.contains("size = Size.EXTRA_LARGE"), "{text}");
 }
+
+#[test]
+fn comments_and_strings_do_not_end_or_name_the_entries() {
+    let tools = app();
+    // A `;` or `}` in a comment or a string is not the end of the entries,
+    // and a name in them, in a constructor or in the body of an entry is not
+    // an entry.
+    tools.write(
+        "ui/Notice.kt",
+        "package kit.notice\n\n\
+         enum class Tone(val label: String, val f: () -> Unit = { VERY_LOUD }) {\n    \
+         Quiet(\"}; VERY_LOUD\") { val VERY_LOUD = 1 },\n    VeryLoud('}'),\n}\n\n\
+         @Composable\nfun Notice() {}\n",
+    );
+    tools.write(
+        "ui/Models.kt",
+        "package kit\ndata class Item(val id: Long)\n\
+         enum class Size {\n    // Small; or } large\n    /* } /* ; */ } */\n    SMALL, EXTRA_LARGE\n}\n",
+    );
+    let text = kotlin(
+        &entries(vec![notice()]),
+        &tools.path("ui"),
+        &tools.path("stories"),
+    );
+    let text = text.unwrap();
+    assert!(
+        text.contains("mutableStateOf<Tone>(Tone.VeryLoud)"),
+        "{text}"
+    );
+    assert!(text.contains("size = Size.EXTRA_LARGE"), "{text}");
+}
+
+#[test]
+fn code_leaves_out_comments_strings_and_characters() {
+    let words = |text| {
+        let code = code(text);
+        words(&code)
+            .map(|(_, word)| word.to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(words("a /* b /* c */ d */ e // f\ng"), ["a", "e", "g"]);
+    assert_eq!(words(r#"a "b \" c ${d["e"]} f" g"#), ["a", "g"]);
+    assert_eq!(words(r#"a """b " c""" d 'e' '\'' f"#), ["a", "d", "f"]);
+    // Text that ends early, and other scripts.
+    assert_eq!(words("α 'β' \"γ"), ["α"]);
+    assert_eq!(words("a /* b"), ["a"]);
+    assert_eq!(words("a '"), ["a"]);
+}
