@@ -201,7 +201,11 @@ nothing and starts no device. Your own stories also need Cargo.
 - **Android** — JDK 17–25, an Android SDK, for the samples with
   `platforms;android-36` and `build-tools;36.0.0`, and the [Android CLI](https://developer.android.com/tools/agents/android-cli/download)
   as `android` on PATH. Set `ANDROID_HOME` unless the SDK is in Android
-  Studio's default location on macOS.
+  Studio's default location on macOS. Your own components need the platform
+  of their `compileSdk`, including a minor or extension level such as 37.1.
+  Gradle runs from the `gradlew` beside your settings file. Without one,
+  Stories brings Gradle 9.3, which runs AGP 8 but not AGP 9.5 or later.
+  Those need Gradle 9.6, which no longer runs AGP 8.
 
 Android runs in **apksim**, an experimental Android CLI pack that starts
 the app as a local process with no virtual device. Stories enables it for

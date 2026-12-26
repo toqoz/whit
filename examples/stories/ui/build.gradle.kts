@@ -1,16 +1,16 @@
 plugins {
     id("com.android.library")
-    kotlin("android")
     kotlin("plugin.compose")
 }
 
 android {
     namespace = "dev.whit.example.design"
-    compileSdk = 36
+    // A minor level, which the Stories app compiles against too.
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
     defaultConfig { minSdk = 26 }
     buildFeatures { compose = true }
     sourceSets.getByName("main") {
-        java.srcDir("components")
+        kotlin.directories += "components"
         res.srcDir("res")
     }
     compileOptions {
