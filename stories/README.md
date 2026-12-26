@@ -185,9 +185,16 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
 - **A component that is not public** — The stories reach only what your
   package or module makes public. For an `internal` or `private` component,
   put a public wrapper next to it, in the same file for a `private` one, and
-  name the wrapper in the story, as for different arguments above. The
-  wrapper ships with your app. A component in the target of the app itself,
-  outside a package or a library module, has to move into one first.
+  name the wrapper in the story, as for different arguments above. A
+  component in the target of the app itself, outside a package or a library
+  module, has to move into one first.
+
+  Stories builds the Debug configuration of your package and the debug
+  variant of your module, so the wrapper can stay out of your release builds.
+  In Swift, put it inside `#if DEBUG`. In Kotlin, put the wrapper of an
+  `internal` component in `src/debug/kotlin/` of your module. The wrapper of a
+  `private` Kotlin component has to stay in its file, so it remains in your
+  release builds. Your own debug builds contain every wrapper.
 - Each story gets a 320 × 192 stage. Other sizes and editable arguments are
   not supported yet.
 
