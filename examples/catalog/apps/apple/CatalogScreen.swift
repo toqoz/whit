@@ -76,6 +76,8 @@ private final class Launch {
 
 @MainActor
 private struct DirectoryScreen: View {
+    // Rows of two heights, to check a list whose rows above differ.
+    private let tall = ProcessInfo.processInfo.arguments.contains("-tall")
     @State private var model: DirectoryModel
     @State private var launch: Launch
     @Binding private var text: String
@@ -108,7 +110,7 @@ private struct DirectoryScreen: View {
                         Spacer()
                         Text(String(row.id)).foregroundStyle(.secondary)
                     }
-                    .frame(minHeight: 48)
+                    .frame(minHeight: tall && row.id % 3 == 0 ? 120 : 48)
                     .contentShape(Rectangle())
                     .padding(.horizontal)
                 }
