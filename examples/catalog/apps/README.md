@@ -270,6 +270,8 @@ The default launch uses the generated directory query. Relaunch with the Xcode s
 adb shell am start -S -n dev.whit.catalog/.MainActivity --ez manual true
 ```
 
+On Apple platforms, `-tall` makes every third row taller.
+
 The [Swift](../swift/ManualDirectory.swift) and [Kotlin](../kotlin/ManualDirectory.kt) baselines own their pagination and refresh decisions. They use the same native list, detail query, write commands and bounded Rust reader. Only the list path changes. Both implementations are linked in the sample, so compare binary size in separate builds if that matters.
 
 ## Device checklist

@@ -1,6 +1,9 @@
-// Reached without a module name: Swift _Concurrency SwiftUI
+// Reached without a module name: Swift _Concurrency SwiftUI UIKit
 #if canImport(SwiftUI)
 import SwiftUI
+#if os(iOS)
+import UIKit
+#endif
 
 /// The query lifetime follows the enclosing view. Create the model once per
 /// identity, e.g. in @State, and mutate its key to reuse the observer.
@@ -101,9 +104,9 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
     }
 
     // A scroll view keeps its offset, not its rows, when rows above change, so
-    // the list follows its rows. iOS ignores a new position during a gesture:
-    // there, a window that moves while the person scrolls still skips rows.
-    private var followsRows: Swift.Bool {
+    // the list follows its rows. iOS ignores a new position during a gesture,
+    // so there the list moves the UIScrollView itself to keep a visible row.
+    private var scrollsByPosition: Swift.Bool {
         #if os(macOS)
         true
         #else
@@ -136,6 +139,7 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                     let restoring = pending == key
                     let atHead = !page.hasBefore && page.items.first.map { $0[keyPath: id] } == key
                     content(item)
+                        .onGeometryChange(for: SwiftUI.CGFloat.self) { $0.size.height } action: { tracking.heights[key] = $0 }
                         .onGeometryChange(for: RowGeometry.self) { proxy in
                             let frame = proxy.frame(in: .scrollView)
                             if !restoring && ((!atHead && frame.minY > 0) || frame.maxY <= 0) {
@@ -155,8 +159,12 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                                 // and clamp it to the current row height.
                                 tracking.offset = max(tracking.offset, -max(0, geometry.bottom - geometry.y - 1))
                                 pending = nil
-                                if followsRows && abs(geometry.y - tracking.offset) > 0.5 {
-                                    position.scrollTo(y: max(0, geometry.contentY - tracking.offset))
+                                if abs(geometry.y - tracking.offset) > 0.5 {
+                                    if scrollsByPosition {
+                                        position.scrollTo(y: max(0, geometry.contentY - tracking.offset))
+                                    } else {
+                                        tracking.scroll(by: geometry.y - tracking.offset)
+                                    }
                                 }
                                 report(visibleIDs, page: page)
                             } else if pending == nil && (tracking.settling == nil || tracking.settling == key) && (geometry.y <= 0 || atHead) && geometry.bottom > 0 && geometry.bottom > geometry.y {
@@ -177,6 +185,9 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
             }
             .coordinateSpace(name: identity)
             .scrollTargetLayout()
+            #if os(iOS)
+            .background(alignment: .top) { ScrollViewProbe(tracking: tracking).frame(width: 0, height: 0) }
+            #endif
         }
         .scrollPosition($position, anchor: .top)
         .onGeometryChange(for: Swift.Int.self) { Swift.Int($0.size.width.rounded()) } action: { width = $0 }
@@ -185,12 +196,16 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
             interacting = phase != .idle && phase != .animating
             if interacting {
                 // The end of a scroll must not drop a position it still follows.
-                if !followsRows || phase == .interacting {
+                if phase == .interacting {
                     pending = nil
                     tracking.settling = nil
                 }
                 if phase != .tracking { tracking.userMoved = true }
             } else if phase == .idle {
+                #if os(iOS)
+                // A row kept in place during the gesture that is not back yet.
+                if let pending { position.scrollTo(id: pending, anchor: .top) }
+                #endif
                 savePosition(read())
             }
         }
@@ -204,6 +219,7 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
             tracking.observedFirst = nil
             pending = nil
             let before = tracking.first.flatMap { tracking.ids.firstIndex(of: $0) }
+            let previousIDs = tracking.ids
             tracking.ids = page.items.map { $0[keyPath: id] }
             tracking.staleY = nil
             if page.previous { report(visibleIDs, page: page); return }
@@ -214,12 +230,25 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                 position.scrollTo(edge: .top)
                 tracking.first = nil
                 tracking.offset = 0
-            } else if followsRows, let index = page.anchorIndex, page.items.indices.contains(index) {
+            } else if let index = page.anchorIndex, page.items.indices.contains(index) {
                 let fallback = page.items[index][keyPath: id]
                 let retained = tracking.first.flatMap { first in
                     page.items.contains { $0[keyPath: id] == first } ? first : nil
                 }
-                if initial, let saved = page.initial {
+                if !scrollsByPosition {
+                    // During a gesture only a row on screen can be kept in place.
+                    if let retained, tracking.canScroll, let after = tracking.ids.firstIndex(of: retained) {
+                        if let before, after != before {
+                            tracking.staleY = tracking.contentY
+                            // The row is now out of view. Bring it near, and
+                            // its geometry then puts it back exactly.
+                            tracking.scroll(by: tracking.height(of: tracking.ids[..<after])
+                                - tracking.height(of: previousIDs[..<before]))
+                        }
+                        pending = retained
+                        tracking.settling = retained
+                    }
+                } else if initial, let saved = page.initial {
                     tracking.userMoved = false
                     tracking.offset = -SwiftUI.CGFloat(saved.offset(in: layout, exact: page.anchorExact))
                     tracking.first = fallback
@@ -239,6 +268,8 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                     position.scrollTo(id: target, anchor: .top)
                 }
             }
+            let kept = Swift.Set(tracking.ids)
+            tracking.heights = tracking.heights.filter { kept.contains($0.key) }
             report(visibleIDs, page: page)
         }
         .onChange(of: filter()) { _, _ in tracking.userMoved = false }
@@ -277,7 +308,7 @@ private struct RowGeometry: Swift.Equatable, Swift.Sendable {
 }
 
 // Updating the saved offset must not invalidate the view on every pixel.
-private final class RowTracking<ID> {
+private final class RowTracking<ID: Swift.Hashable> {
     var page: PageIdentity?
     var reportedPage: PageIdentity?
     var initialSession: Swift.UInt64?
@@ -293,5 +324,73 @@ private final class RowTracking<ID> {
     var observedOffset: SwiftUI.CGFloat = 0
     var first: ID?
     var offset: SwiftUI.CGFloat = 0
+    // The measured height of each row of this page.
+    var heights: [ID: SwiftUI.CGFloat] = [:]
+    #if os(iOS)
+    weak var scrollView: UIKit.UIScrollView?
+    #endif
+
+    // The height of these rows. One not measured counts as the average of the
+    // measured ones, as it has no frame yet.
+    func height(of rows: Swift.ArraySlice<ID>) -> SwiftUI.CGFloat {
+        let estimate = heights.isEmpty ? 0 : heights.values.reduce(0, +) / SwiftUI.CGFloat(heights.count)
+        return rows.reduce(0) { $0 + (heights[$1] ?? estimate) }
+    }
+
+    var canScroll: Swift.Bool {
+        #if os(iOS)
+        scrollView != nil
+        #else
+        false
+        #endif
+    }
+
+    // Moves the content up by distance, also while the person drags it.
+    @_Concurrency.MainActor
+    func scroll(by distance: SwiftUI.CGFloat) {
+        #if os(iOS)
+        guard let scrollView else { return }
+        var offset = scrollView.contentOffset
+        offset.y += distance
+        scrollView.contentOffset = offset
+        #endif
+    }
 }
+
+#if os(iOS)
+// Finds the UIScrollView of the list, which iOS lets the list move during a gesture.
+private struct ScrollViewProbe<ID: Swift.Hashable>: SwiftUI.UIViewRepresentable {
+    let tracking: RowTracking<ID>
+
+    func makeUIView(context: SwiftUI.UIViewRepresentableContext<Self>) -> ProbeView<ID> {
+        let view = ProbeView<ID>()
+        view.isUserInteractionEnabled = false
+        view.tracking = tracking
+        return view
+    }
+
+    func updateUIView(_ view: ProbeView<ID>, context: SwiftUI.UIViewRepresentableContext<Self>) {
+        view.tracking = tracking
+        view.find()
+    }
+}
+
+private final class ProbeView<ID: Swift.Hashable>: UIKit.UIView {
+    weak var tracking: RowTracking<ID>?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        find()
+    }
+
+    // SwiftUI puts the content of a ScrollView in a UIScrollView subclass on
+    // iOS 18 and later. If it stops doing so, this finds none, and a window
+    // that moves during a gesture skips rows again.
+    func find() {
+        var view = superview
+        while let current = view, !(current is UIKit.UIScrollView) { view = current.superview }
+        tracking?.scrollView = view as? UIKit.UIScrollView
+    }
+}
+#endif
 #endif
