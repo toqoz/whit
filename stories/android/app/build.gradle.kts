@@ -18,7 +18,7 @@ option("build")?.let { layout.buildDirectory = file(it) }
 // `components` and `modules` mean something else inside dependencies { }.
 val componentModule = option("module")?.let { path ->
     rootProject.allprojects.find { it.projectDir.canonicalPath == path }
-        ?: error("${rootDir.path} has no module in $path. Include it in the settings file")
+        ?: error("${rootDir.path} has no module in $path. Start Stories with whit, which adds it")
 }
 
 // Compile against the same SDK as the components.

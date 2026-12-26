@@ -172,8 +172,9 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   Dynamic libraries are not supported yet.
 - **Android** — Your own Gradle build gets one more module for the time of the
   build. If your settings file does not include the module of your components,
-  under any name, Stories adds that too, as `:whit-components`, and prints a
-  line that says so. Your IDE does not see a module added this way. Stories
+  under any name, Stories adds that too, as `:whit-components`. Gradle prints
+  a line about it when it reads your settings, but not when it reuses its
+  configuration cache. Your IDE does not see a module added this way. Stories
   stops if your settings already use `:whit-components` or `:whit-stories` for
   another directory. The components use your plugins and your Compose version,
   which must be 1.7 or newer. The root build script must know the Android
