@@ -72,9 +72,10 @@ fn swift_value(value: &Value) -> String {
     }
 }
 
-/// `module` has the components.
-pub fn kotlin(entries: &[Entry], module: &Path, stories: &Path) -> Result<String> {
-    let mut code = Kotlin::read(&[module, stories]);
+/// `sources` have the components and the types of their arguments: the
+/// module and any `kotlin_sources`.
+pub fn kotlin(entries: &[Entry], sources: &[&Path], stories: &Path) -> Result<String> {
+    let mut code = Kotlin::read(&[sources, &[stories]].concat());
     let own = Kotlin::read(&[stories]);
     let staged = own.package(&["fun"], STAGE)?.is_some();
     if staged {

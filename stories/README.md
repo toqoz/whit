@@ -204,6 +204,16 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   `stories.toml`. For shell syntax, run a shell, as in
   `["sh", "-c", "make gen && ./post.sh"]`. Stories stops anything that the
   command leaves running in the background.
+- **Generated Kotlin** — Stories reads your Kotlin sources to find the
+  package of each component and argument type, and skips `build/`
+  directories. If a type is in sources that a build generates, list their
+  directories, relative to `stories.toml`. Stories only reads them, because
+  your module compiles them. Generate them with `[prebuild]` above, as they
+  have to exist before Stories reads them.
+
+  ```toml
+  kotlin_sources = ["ui/build/generated/source/uniffi/debug/kotlin"]
+  ```
 - **A component that is not public** — The stories reach only what your
   package or module makes public. For an `internal` or `private` component,
   put a public wrapper next to it, in the same file for a `private` one, and

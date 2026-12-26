@@ -111,7 +111,13 @@ import Kit
 #[test]
 fn kotlin_imports_what_the_stories_name() {
     let tools = app();
-    let write = |stories| kotlin(&entries(stories), &tools.path("ui"), &tools.path("stories"));
+    let write = |stories| {
+        kotlin(
+            &entries(stories),
+            &[&tools.path("ui")],
+            &tools.path("stories"),
+        )
+    };
     assert_eq!(
         write(vec![notice()]).unwrap(),
         r#"// Written by `whit stories` from the stories in Rust.
@@ -154,7 +160,7 @@ fn a_stage_in_the_components_is_an_ordinary_component() {
     tools.write("ui/Stage.kt", "package kit\nfun Stage() {}");
     let plain = kotlin(
         &entries(vec![story("Plain", Plain)]),
-        &tools.path("ui"),
+        &[&tools.path("ui")],
         &tools.path("stories"),
     );
     assert!(!plain.unwrap().contains("Stage"));
@@ -163,7 +169,13 @@ fn a_stage_in_the_components_is_an_ordinary_component() {
 #[test]
 fn a_missing_or_ambiguous_component_is_reported_before_the_build() {
     let tools = app();
-    let write = |stories| kotlin(&entries(stories), &tools.path("ui"), &tools.path("stories"));
+    let write = |stories| {
+        kotlin(
+            &entries(stories),
+            &[&tools.path("ui")],
+            &tools.path("stories"),
+        )
+    };
     let mut missing = story("Plain", Plain);
     missing.component = "Rating".into();
     let error = write(vec![missing.clone()]).unwrap_err().to_string();
@@ -193,7 +205,7 @@ fn tests_beside_the_components_do_not_declare_them() {
     let tools = app();
     let write = || {
         let stories = entries(vec![story("Plain", Plain)]);
-        kotlin(&stories, &tools.path("ui"), &tools.path("stories"))
+        kotlin(&stories, &[&tools.path("ui")], &tools.path("stories"))
     };
     for set in [
         "test",
@@ -233,7 +245,7 @@ fn the_lowest_long_is_named() {
     };
     let text = kotlin(
         &entries(vec![story("Low", low)]),
-        &tools.path("ui"),
+        &[&tools.path("ui")],
         &tools.path("stories"),
     );
     let text = text.unwrap();
@@ -302,7 +314,7 @@ fn an_enum_constant_takes_the_style_of_its_own_enum() {
     );
     let text = kotlin(
         &entries(vec![notice()]),
-        &tools.path("ui"),
+        &[&tools.path("ui")],
         &tools.path("stories"),
     );
     let text = text.unwrap();
@@ -333,7 +345,7 @@ fn comments_and_strings_do_not_end_or_name_the_entries() {
     );
     let text = kotlin(
         &entries(vec![notice()]),
-        &tools.path("ui"),
+        &[&tools.path("ui")],
         &tools.path("stories"),
     );
     let text = text.unwrap();

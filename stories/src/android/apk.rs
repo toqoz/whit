@@ -104,7 +104,7 @@ pub async fn prepare(env: &Env, cancel: &Cancel, sources: &Sources) -> Result<()
         say!("[android] Building {}", app.module.display());
         let build = project.build_dir(sources);
         let list = build.join("stories/Stories.kt");
-        let text = generate::kotlin(&sources.stories, &app.module, &project.stories)?;
+        let text = generate::kotlin(&sources.stories, &app.sources()?, &project.stories)?;
         project::write(&list, &text)?;
         let stories = env::join_paths([&*project.stories, list.parent().unwrap()])?;
         gradle(
@@ -428,5 +428,61 @@ touch "$apk""#,
                 "{err}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn generated_sources_join_the_lookup_once_they_exist() {
+        let tools = Tools::new();
+        let (mut sources, _) = unpack(&tools);
+        for name in [
+            "app/settings.gradle.kts",
+            "app/kit/build.gradle.kts",
+            "app/stories/Cargo.toml",
+        ] {
+            tools.write(name, "");
+        }
+        let manifest = "stories = \"stories\"\nandroid = \"kit\"\n";
+        let generated = "kit/build/generated/kotlin";
+        tools.script(
+            "app/gradlew",
+            r#"
+apk="$(printf '%s\n' "$@" | sed -n 's/^-Pwhit.build=//p')/outputs/apk/debug/whit-stories-debug.apk"
+mkdir -p "$(dirname "$apk")"
+touch "$apk""#,
+        );
+        sources.stories = tools.stories("Badge");
+        let (_canceller, cancel) = cancellation();
+        let prepare = async |text: &str| {
+            tools.write("app/stories.toml", text);
+            let mut sources = sources.clone();
+            sources.project = Project::find(&tools.path("app")).unwrap().map(Arc::new);
+            prepare(&tools.env, &cancel, &sources).await
+        };
+        let listed = format!("{manifest}kotlin_sources = [\"{generated}\"]\n");
+        // Before the build has generated them, the directory is missing.
+        let error = format!("{:#}", prepare(&listed).await.unwrap_err());
+        assert!(
+            error.contains(&format!(
+                "names {}",
+                tools.path("app").join(generated).display()
+            )),
+            "{error}"
+        );
+        tools.write(
+            &format!("app/{generated}/kit/Badge.kt"),
+            "package kit\n@Composable fun Badge() {}",
+        );
+        // Under build/, it is found only when listed.
+        let error = prepare(manifest).await.unwrap_err().to_string();
+        assert!(error.contains("found no Kotlin `fun Badge`"), "{error}");
+        prepare(&listed).await.unwrap();
+        let list = fs::read_dir(sources.dir.join("projects"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        let list = fs::read_to_string(list.join("stories/Stories.kt")).unwrap();
+        assert!(list.contains("import kit.Badge\n"), "{list}");
     }
 }
