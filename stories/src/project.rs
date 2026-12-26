@@ -26,7 +26,78 @@ struct Manifest {
     kotlin_sources: Option<Vec<PathBuf>>,
     #[serde(default)]
     prebuild: Prebuild,
+    #[serde(default)]
+    device: Settings,
 }
+
+/// What `[device]` sets. More settings of the device can join it.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Settings {
+    locale: Option<String>,
+    timezone: Option<String>,
+}
+
+/// The settings that every platform starts its app with, so that both sides
+/// show the same text and dates. They can only be set at startup.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Device {
+    /// A language tag, such as `en-US`.
+    pub locale: String,
+    /// A name from the time zone database, such as `UTC`.
+    pub timezone: String,
+}
+
+impl Default for Device {
+    fn default() -> Self {
+        Self {
+            locale: "en-US".into(),
+            timezone: "UTC".into(),
+        }
+    }
+}
+
+impl Device {
+    fn read(settings: Settings) -> Result<Self> {
+        let mut device = Self::default();
+        if let Some(locale) = settings.locale {
+            let mut parts = locale.split('-');
+            let language = parts.next().unwrap_or_default();
+            let valid = (2..=3).contains(&language.len())
+                && language.bytes().all(|b| b.is_ascii_alphabetic())
+                && parts.all(|part| {
+                    (2..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+                });
+            ensure!(
+                valid,
+                "`device.locale` is {locale:?}. Use a language tag, such as \"en-US\" or \"ja\""
+            );
+            device.locale = locale;
+        }
+        if let Some(timezone) = settings.timezone {
+            // A wrong name silently becomes GMT on both platforms.
+            let valid = !timezone.starts_with('/')
+                && !timezone
+                    .split('/')
+                    .any(|part| part.is_empty() || part == "..")
+                && Path::new(ZONES).join(&timezone).is_file();
+            ensure!(
+                valid,
+                "`device.timezone` is {timezone:?}, which is not in {ZONES}. Use a name \
+                 such as \"UTC\" or \"Asia/Tokyo\""
+            );
+            device.timezone = timezone;
+        }
+        Ok(device)
+    }
+
+    /// The same locale as iOS names it, such as `en_US`.
+    pub fn apple_locale(&self) -> String {
+        self.locale.replace('-', "_")
+    }
+}
+
+const ZONES: &str = "/usr/share/zoneinfo";
 
 /// A command for each platform that runs before Stories builds it, such as
 /// one that generates sources. Each is a program and its arguments.
@@ -47,6 +118,7 @@ pub struct Project {
     pub ios: Option<PathBuf>,
     pub android: Option<Android>,
     prebuild: Prebuild,
+    pub device: Device,
 }
 
 #[derive(Debug)]
@@ -87,6 +159,14 @@ pub struct Sources {
     pub project: Option<Arc<Project>>,
     /// The stories of your app.
     pub stories: Arc<[Entry]>,
+}
+
+impl Sources {
+    /// What `stories.toml` sets, or the defaults for the samples.
+    pub fn device(&self) -> Device {
+        let project = self.project.as_ref();
+        project.map_or_else(Device::default, |project| project.device.clone())
+    }
 }
 
 fn has_any(dir: &Path, names: &[&str]) -> bool {
@@ -208,6 +288,7 @@ impl Project {
             ios: ios.transpose()?,
             android: android.transpose()?,
             prebuild: manifest.prebuild,
+            device: Device::read(manifest.device)?,
             file,
         })
     }
@@ -453,6 +534,38 @@ android = "ui"
         let child = tools.read("child").trim().parse().unwrap();
         let child = rustix::process::Pid::from_raw(child).unwrap();
         assert!(rustix::process::test_kill_process(child).is_err());
+    }
+
+    #[test]
+    fn the_device_has_defaults_and_checks_what_you_set() {
+        let device = |text: &str| -> Result<Device> {
+            let tools = setup(&format!("{COMPLETE}{text}"));
+            Ok(Project::find(&tools.path("app"))?.unwrap().device.clone())
+        };
+        assert_eq!(device("").unwrap(), Device::default());
+        assert_eq!(device("").unwrap().apple_locale(), "en_US");
+        let tokyo = device("[device]\nlocale = \"ja-JP\"\ntimezone = \"Asia/Tokyo\"\n").unwrap();
+        assert_eq!((&*tokyo.locale, &*tokyo.timezone), ("ja-JP", "Asia/Tokyo"));
+        assert_eq!(
+            device("[device]\nlocale = \"ja\"\n").unwrap().timezone,
+            "UTC"
+        );
+        for (text, problem) in [
+            ("locale = \"ja_JP\"", "language tag"),
+            ("locale = \"en-US; rm\"", "language tag"),
+            ("locale = \"\"", "language tag"),
+            ("timezone = \"Mars/Base\"", "zoneinfo"),
+            ("timezone = \"../../etc/passwd\"", "zoneinfo"),
+            ("timezone = \"/usr/share/zoneinfo/UTC\"", "zoneinfo"),
+            ("timezone = \"Asia\"", "zoneinfo"),
+            ("night = true", "night"),
+        ] {
+            let error = format!("{:#}", device(&format!("[device]\n{text}\n")).unwrap_err());
+            assert!(
+                error.contains("stories.toml") && error.contains(problem),
+                "{error}"
+            );
+        }
     }
 
     #[test]

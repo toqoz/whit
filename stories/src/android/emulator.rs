@@ -363,9 +363,13 @@ async fn show(
         }
         // CI replaces the Activity once before input and once during a drag.
         let recreate = session.smoke && session.env.flag("WHIT_TEST_RECREATE");
+        // Stories checked both when it read stories.toml, so neither has a
+        // character that the shell of the device would read.
+        let device = session.sources.device();
         let start = format!(
             "am start -W -n {PACKAGE}/.StoryActivity --es session {token} --es capture {capture} \
-             --ez recreate {recreate}"
+             --ez recreate {recreate} --es locale {} --es timezone {}",
+            device.locale, device.timezone
         );
         adb.run(&["shell", &start], 60).await?;
         session.log.mark("launched");

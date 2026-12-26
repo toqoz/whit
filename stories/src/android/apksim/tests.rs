@@ -77,6 +77,7 @@ mod session {
     const APKSIM: &str = r#"
 echo "$*" > "$TEST/arguments"
 echo $$ > "$TEST/app.pid"
+cp "$8" "$TEST/profile.json"
 [[ $ANDROID_CLI_APKSIM == 1 && $1 == --no-metrics && $2 == apksim && -f $4 && $5 == --instance ]] || exit 1
 files="$HOME/.apksim/run/$6/data/data/dev.whit.stories/files"
 mkdir -p "$files"
@@ -150,6 +151,13 @@ exec sleep 30"#;
                 .read("arguments")
                 .contains(&format!("--es session {}", token.trim()))
         );
+        // The locale and time zone that every runtime gets by default.
+        let arguments = tools.read("arguments");
+        assert!(
+            arguments.ends_with(" --es locale en-US --es timezone UTC\n"),
+            "{arguments}"
+        );
+        assert!(tools.read("profile.json").contains(r#""locale":"en-US""#));
         let pid = tools.read("app.pid").trim().parse().unwrap();
         let pid = rustix::process::Pid::from_raw(pid).unwrap();
         assert!(rustix::process::test_kill_process(pid).is_err());

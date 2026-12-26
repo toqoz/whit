@@ -83,6 +83,7 @@ case $1 in
         [[ $3 == dev.whit.stories && -d "$TEST/data" ]] || exit 1
         if [[ $4 == data ]]; then echo "$TEST/data"; else echo "$TEST/Stories.app"; fi ;;
     launch)
+        echo "$* TZ=${SIMCTL_CHILD_TZ:-}" > "$TEST/launch"
         docs="$TEST/data/Documents"
         # Nothing from an earlier session may be mistaken for this one.
         [[ -p "$docs/switch" && "$(ls "$docs" | grep -cv kept)" == 1 ]] || exit 1
