@@ -27,6 +27,7 @@ fn rejects_options_that_would_be_ignored() {
         "doctor --only android --emulator",
         "doctor --smoke --fresh",
         "doctor --smoke --benchmark --only ios",
+        "doctor --smoke --benchmark --only android --runs 20",
         "clean",
         "clean --only ios",
     ] {
@@ -37,6 +38,9 @@ fn rejects_options_that_would_be_ignored() {
         "doctor --benchmark",
         "doctor --fresh",
         "doctor --smoke --benchmark --fresh",
+        "doctor --smoke --runs 3",
+        "doctor --smoke --benchmark --runs 0",
+        "clean --runs 3",
         "--fresh --only android",
         "--only ios --apksim",
         "--only ios --emulator",

@@ -131,6 +131,16 @@ check that too: put the example on its AGP 8 setup from before #125 (AGP
 script also has to compile with AGP 8.9, the last one without minor SDK
 levels.
 
+To see how a busy Mac affects the start of apksim, put a load on it, such as
+an Xcode build in a loop in another terminal, and launch Android many times
+from a directory outside any app.
+
+```sh
+whit stories doctor --smoke --benchmark --only android --runs 20
+```
+
+The [startup lines](stories/README.md#startup-time) name each failure.
+
 ## Measure paging
 
 ```sh
