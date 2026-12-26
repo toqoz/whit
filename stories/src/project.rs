@@ -23,6 +23,7 @@ struct Manifest {
     ios: Option<PathBuf>,
     android: Option<PathBuf>,
     gradle: Option<PathBuf>,
+    kotlin_sources: Option<Vec<PathBuf>>,
     #[serde(default)]
     prebuild: Prebuild,
 }
@@ -54,6 +55,27 @@ pub struct Android {
     pub module: PathBuf,
     /// The build that includes it.
     pub root: PathBuf,
+    /// More Kotlin sources to find the types of arguments in, such as those
+    /// that a build generates. They may not exist until `prebuild` has run.
+    pub sources: Vec<PathBuf>,
+}
+
+impl Android {
+    /// The module and the other sources, each of which must exist by now.
+    pub fn sources(&self) -> Result<Vec<&Path>> {
+        for dir in &self.sources {
+            ensure!(
+                dir.is_dir(),
+                "`kotlin_sources` names {}, which is not a directory. If a build \
+                 generates it, add that step to [prebuild]",
+                dir.display()
+            );
+        }
+        let extra = self.sources.iter().map(PathBuf::as_path);
+        Ok(std::iter::once(self.module.as_path())
+            .chain(extra)
+            .collect())
+    }
 }
 
 /// What the session builds.
@@ -136,6 +158,18 @@ impl Project {
             manifest.gradle.is_none() || manifest.android.is_some(),
             "`gradle` is only for `android`"
         );
+        ensure!(
+            manifest.kotlin_sources.is_none() || manifest.android.is_some(),
+            "`kotlin_sources` is only for `android`"
+        );
+        ensure!(
+            manifest.kotlin_sources.iter().flatten().all(|dir| !dir
+                .as_os_str()
+                .to_string_lossy()
+                .trim()
+                .is_empty()),
+            "`kotlin_sources` has an empty path"
+        );
         for (platform, command, named) in [
             ("ios", &manifest.prebuild.ios, manifest.ios.is_some()),
             (
@@ -160,7 +194,14 @@ impl Project {
         let android = manifest.android.map(|path| {
             let module = locate(path, &["build.gradle.kts", "build.gradle"])?;
             let root = gradle.map_or_else(|| gradle_root(&module, app), Ok)?;
-            Ok::<_, anyhow::Error>(Android { module, root })
+            // Only the build creates generated sources, so check them later.
+            let sources = manifest.kotlin_sources.into_iter().flatten();
+            let sources = sources.map(|dir| app.join(dir)).collect();
+            Ok::<_, anyhow::Error>(Android {
+                module,
+                root,
+                sources,
+            })
         });
         Ok(Self {
             stories,
@@ -322,6 +363,17 @@ android = "ui"
             ("android = \"ui\"", "android = \"src\"", "build.gradle"),
             ("ios = ", "iOS = ", "iOS"),
             ("android = \"ui\"", "gradle = \"android\"", "only for"),
+            ("android = \"ui\"", "kotlin_sources = [\"gen\"]", "only for"),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\nkotlin_sources = [\"\"]",
+                "empty path",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\nkotlin_sources = [\"gen\", \" \"]",
+                "empty path",
+            ),
             (
                 "android = \"ui\"",
                 "[prebuild]\nandroid = [\"make\"]",
