@@ -185,7 +185,7 @@ async fn start(
         .insert(Group::spawn(&mut command).context("starting apksim")?);
     let files = root.join("data/data").join(PACKAGE).join("files");
     let endpoint = cancel
-        .guard(endpoint(env, session.log, app, root, &files))
+        .guard(endpoint(env, session.log, log, app, root, &files))
         .await?;
     session.log.mark("boot_end");
     if !endpoint.starts_with('@') {
@@ -207,6 +207,7 @@ async fn start(
 async fn endpoint(
     env: &Env,
     log: &Reporter,
+    app_log: &Path,
     app: &mut Group,
     root: &Path,
     files: &Path,
@@ -227,11 +228,15 @@ async fn endpoint(
         if let Some(status) = app.exited() {
             warmup();
             // apksim exits with 3 when it ends an unresponsive app.
-            log.mark(if status.code() == Some(ANR) {
-                "anr"
+            if status.code() == Some(ANR) {
+                log.mark("anr");
+                // Where the main thread was, for a report of a busy Mac.
+                if let Some(anr) = unresponsive(app_log) {
+                    log.note(format!("apksim found the app unresponsive: {anr}"));
+                }
             } else {
-                "exited"
-            });
+                log.mark("exited");
+            }
             bail!("apksim stopped before it showed a view ({status})");
         }
         ensure!(
@@ -258,6 +263,17 @@ async fn endpoint(
         Err(_) => "lsof_failed",
     });
     mac_socket(&table.context("lsof failed")?.stdout, root)
+}
+
+/// apksim's own line about an ANR, such as `process=dev.whit.stories
+/// waited_ms=5001 main_top=dev.whit.stories.StoryActivity…`.
+fn unresponsive(log: &Path) -> Option<String> {
+    let text = fs::read(log).ok()?;
+    String::from_utf8_lossy(&text)
+        .lines()
+        .rev()
+        .find_map(|line| line.strip_prefix("DROIDSIM-RUN anr "))
+        .map(str::to_owned)
 }
 
 fn open(endpoint: &str) -> io::Result<UnixStream> {

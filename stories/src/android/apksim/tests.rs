@@ -22,6 +22,23 @@ fn accepts_one_socket_from_the_owner_of_this_control_socket() {
 }
 
 #[test]
+fn reads_where_an_unresponsive_app_was() {
+    let tools = Tools::new();
+    tools.write(
+        "app.log",
+        "12-27 E ActivityManager: ANR in dev.whit.stories\n\
+         DROIDSIM-RUN anr process=dev.whit.stories waited_ms=5001 main_top=a.B.c\n\
+         DROIDSIM-RUN exit status=3\n",
+    );
+    assert_eq!(
+        unresponsive(&tools.path("app.log")).as_deref(),
+        Some("process=dev.whit.stories waited_ms=5001 main_top=a.B.c")
+    );
+    tools.write("other.log", "DROIDSIM-RUN exit status=3\n");
+    assert_eq!(unresponsive(&tools.path("other.log")), None);
+}
+
+#[test]
 fn removes_only_the_socket_that_it_found() {
     let tools = Tools::new();
     let path = tools.path("s");

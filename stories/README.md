@@ -323,6 +323,10 @@ benchmark. Its line names the failure and the last line counts them.
 | `lsof_failed` | Finding the app's socket failed in another way |
 | `other` | Anything else, such as a missing frame or press |
 
+Only apksim reports the first four, so iOS and the emulator report every
+failure as `other`. After an `anr`, a line from apksim says how long the main
+thread did not respond and what it was running (`main_top`).
+
 With apksim, `warmup` and `warmed` mark the start and end of the app's first
 touch, which it sends to itself before anyone waits, and `bounds` its first
 view.

@@ -61,7 +61,9 @@ async fn trials(app: &App, driver: &Driver, platform: Platform, runs: Option<u32
     };
     let mut presses = vec![];
     let mut failures = BTreeMap::<&str, usize>::new();
+    let mut started = 0;
     for (i, trial) in trials.iter().enumerate() {
+        started += 1;
         let label = format!("{platform}-{}-{trial}", i + 1);
         tell!("[startup] Starting {label}");
         let mut app = app.clone();
@@ -102,14 +104,17 @@ async fn trials(app: &App, driver: &Driver, platform: Platform, runs: Option<u32
         tell!("[startup] {line}");
         if ok {
             presses.extend(time("press").filter(|_| i > 0 || platform == Platform::Android));
+        } else if *trial == "install" {
+            // Without an installed app, no later launch is a reuse.
+            break;
         }
     }
-    let passed = trials.len() - failures.values().sum::<usize>();
+    let passed = started - failures.values().sum::<usize>();
     tell!(
         "[startup] {}",
         serde_json::json!({
             "platform": platform.name(),
-            "runs": trials.len(),
+            "runs": started,
             "passed": passed,
             "failures": failures,
         })
