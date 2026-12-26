@@ -100,6 +100,15 @@ path = "main.rs"
 whit-story = { path = "../../vendor/whit/stories/story" }
 ```
 
+If you pin Whit like this, as a submodule or another checkout, start Stories
+from the same checkout, so that the viewer and `whit-story` agree. Run this
+from the root of your app, or give the path to the checkout from where you
+are.
+
+```sh
+cargo run --locked --manifest-path vendor/whit/Cargo.toml -p whit-build -- stories
+```
+
 `stories.toml` in the root of your app says where everything is. Leave out a
 platform that you do not have.
 
@@ -167,6 +176,18 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   plugin. Stories finds `settings.gradle` above the module or in a directory
   beside `stories.toml`. Add `gradle = "path"` if it is somewhere else. Product
   flavors are not supported yet.
+
+  That module depends on yours as on a library. It sees your public
+  declarations, not the `internal` ones, and only your `api` dependencies. If
+  `Stage.kt` or the arguments of a component use a type from a library, such
+  as `MaterialTheme`, add that library with `api` rather than
+  `implementation`.
+- **A component that is not public** — The stories reach only what your
+  package or module makes public. For an `internal` or `private` component,
+  put a public wrapper next to it, in the same file for a `private` one, and
+  name the wrapper in the story, as for different arguments above. The
+  wrapper ships with your app. A component in the target of the app itself,
+  outside a package or a library module, has to move into one first.
 - Each story gets a 320 × 192 stage. Other sizes and editable arguments are
   not supported yet.
 
@@ -215,6 +236,19 @@ update can break this until Stories catches up.
   so delete it when you need the space. You can delete all of it whenever
   Stories is not running. Your Gradle
   modules build in their own directories, as they do for your app.
+- **In your app** — Stories leaves build products next to your sources: a
+  `.build/` directory in the Swift package that `ios` names, from reading the
+  package, and `target/` and `Cargo.lock` in the package of your stories,
+  unless it belongs to a Cargo workspace. Ignore them with your other build
+  products.
+
+  ```gitignore
+  # The Swift package
+  ui/.build/
+  # The package of the stories
+  ui/stories/target/
+  ui/stories/Cargo.lock
+  ```
 
 If a forced exit leaves the saved iPhone running, shut it down in Xcode or
 with `xcrun simctl shutdown` before the next start.
