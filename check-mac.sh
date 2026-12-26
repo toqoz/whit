@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# The checks that need an Apple silicon Mac with Xcode and a simulator.
-# GitHub's arm64 Macs are too short of capacity to run them on every push,
-# so run them here before pushing a change they cover. Run from any directory.
+# The checks that need an Apple silicon Mac with Xcode, most with a simulator.
+# GitHub's Macs are too short of capacity to run them on every push, so run
+# them here before pushing a change they cover. Run from any directory.
 #
-# Usage: bash check-mac.sh [-v] [catalog|macos|canvas|input-ios|input-android|restore|stories]...
-# No name runs all seven. DEVELOPMENT.md lists what each one covers.
+# Usage: bash check-mac.sh [-v] [swift|catalog|macos|canvas|input-ios|input-android|restore|stories]...
+# No name runs all eight. DEVELOPMENT.md lists what each one covers.
 #
 # Only the steps and the result are printed. The rest goes to a log, which is
 # kept and shown from its end when a check fails. -v, or CI, prints everything.
@@ -18,11 +18,11 @@ checks=()
 for arg in "$@"; do
     case "$arg" in
         -v) verbose=1 ;;
-        catalog|macos|canvas|input-ios|input-android|restore|stories) checks+=("$arg") ;;
-        *) echo "Usage: bash check-mac.sh [-v] [catalog|macos|canvas|input-ios|input-android|restore|stories]..." >&2; exit 2 ;;
+        swift|catalog|macos|canvas|input-ios|input-android|restore|stories) checks+=("$arg") ;;
+        *) echo "Usage: bash check-mac.sh [-v] [swift|catalog|macos|canvas|input-ios|input-android|restore|stories]..." >&2; exit 2 ;;
     esac
 done
-[[ ${#checks[@]} -gt 0 ]] || checks=(catalog macos canvas input-ios input-android restore stories)
+[[ ${#checks[@]} -gt 0 ]] || checks=(swift catalog macos canvas input-ios input-android restore stories)
 
 # One run at a time on a Mac. Every run uses the same simulators, and a
 # second one replaces the app the first is testing. A CI runner has one job.
@@ -74,6 +74,18 @@ exec 3>&1
 step() {
     [[ -n "$verbose" ]] || echo "  $1" >&3
     echo "== $1"
+}
+
+swift() {
+    # This function is named after the check, so call the tool with command.
+    step "Run the Swift package tests"
+    command swift test
+    step "Type-check and run the Swift generated for a standalone component"
+    python3 tools/test_build.py
+    step "Run the Catalog's Swift client three times"
+    CHECK_RUNS=3 bash examples/catalog/check.sh swift
+    step "Build the Stories example and its Swift package with Xcode"
+    cargo test --locked -p whit-stories -- --ignored --nocapture xcode_
 }
 
 catalog() {
@@ -158,7 +170,7 @@ input-android() {
 
 restore() {
     need xcodegen restore
-    # The Swift package tests run in the Check workflow.
+    # The Swift package tests run in the swift check and the Check workflow.
     step "Run the RestoreLab UI tests on an iPhone"
     bash examples/restore/ios/test-ios.sh iphone
     step "Run the RestoreLab UI tests on an iPad"

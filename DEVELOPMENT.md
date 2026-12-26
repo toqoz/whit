@@ -28,10 +28,12 @@ HOST_CHECKS=both CHECK_RUNS=10 bash check.sh
 
 GitHub's Apple silicon runners are short of capacity and often cancel a job
 that waited 15 minutes, so no push or pull request starts the checks that
-need one. Run them on a Mac before pushing a change they cover.
+need one. The Swift checks on macOS took about 25 minutes on the Intel Macs,
+so they run here too, and the Check workflow runs Swift on Linux only. Run
+them on a Mac before pushing a change they cover.
 
 ```sh
-bash check-mac.sh                 # all seven
+bash check-mac.sh                 # all eight
 bash check-mac.sh restore         # or name the ones to run
 bash check-mac.sh -v catalog      # print everything, as CI does
 ```
@@ -43,6 +45,7 @@ other's app.
 
 | Check | Run it after changing | It covers |
 | --- | --- | --- |
+| `swift` | `query/swift`, `restore/swift`, `tracing/swift`, `Package.swift`, the Swift that the CLI generates, the Catalog's Swift client, or `stories/ios` and the Swift that Stories generates | The Swift package tests, the Swift that [tools/test_build.py](tools/test_build.py) generates and the Catalog's Swift client, all on macOS with SwiftUI, and the [Stories example](examples/stories) built with Xcode. The Check workflow runs all but the Xcode build on Linux, where SwiftUI and Xcode are missing |
 | `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
 | `macos` | The CLI, `query/swift`, `canvas/swift`, `tracing/swift`, or the Catalog component and its app | A universal Release build of the Catalog for macOS and its UI tests in a Mac window. They use the Mac's pointer and keyboard for about a minute. macOS can ask whether `testmanagerd` may enable the ABC input source. That is Xcode's test runner typing text. The Whit Build workflow repeats the build on the Intel Mac |
 | `canvas` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor, stays there after a sync, keeps its rows when its window moves during a drag either way, also with rows of two heights, and stops on rows in order after a flick |
@@ -64,7 +67,8 @@ It last passed with Xcode 27.3 and iOS 27.2.
 | Needed | By | Notes |
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
-| Xcode with an iOS simulator runtime | All but `macos` | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
+| Xcode 26 or newer with the iOS SDK | `swift` | It builds the Stories example for the simulator but starts none |
+| Xcode with an iOS simulator runtime | All but `macos` and `swift` | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
 | [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `macos`, `canvas`, `input-ios`, `restore` | CI pins 2.49.1 |
 | JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `build-tools;36.0.0`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | [gradlew](gradlew) downloads Gradle. Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
