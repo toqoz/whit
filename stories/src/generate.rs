@@ -356,13 +356,17 @@ fn code(text: &str) -> String {
         } else if c == '"' {
             string_end(text, i + 1)
         } else if c == '\'' {
-            let mut rest = rest[1..].char_indices();
-            let after = |(n, _): (usize, char)| i + 1 + n + 1;
-            match rest.next() {
-                Some((_, '\\')) => rest.nth(1).map_or(text.len(), after),
-                Some(_) => rest.next().map_or(text.len(), after),
-                None => text.len(),
+            // The character, or a `\` and the one after it, then the next `'`.
+            // That also passes over the rest of `'\u3000'`.
+            let body = &rest[1..];
+            let mut inside = body.chars();
+            let mut skip = inside.next().map_or(0, char::len_utf8);
+            if body.starts_with('\\') {
+                skip += inside.next().map_or(0, char::len_utf8);
             }
+            body[skip..]
+                .find('\'')
+                .map_or(text.len(), |n| i + 1 + skip + n + 1)
         } else {
             continue;
         };

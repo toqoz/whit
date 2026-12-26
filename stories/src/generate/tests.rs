@@ -359,4 +359,9 @@ fn code_leaves_out_comments_strings_and_characters() {
     assert_eq!(words("α 'β' \"γ"), ["α"]);
     assert_eq!(words("a /* b"), ["a"]);
     assert_eq!(words("a '"), ["a"]);
+    // A `\u` escape, and an escaped or a plain character of several bytes.
+    assert_eq!(words(r"a '\あ' b 'あ' c"), ["a", "b", "c"]);
+    // Not Kotlin, but it must not stop the generator.
+    assert_eq!(words(r"a '\éé' b"), ["a", "b"]);
+    assert_eq!(words(r"a '\u3000' b"), ["a", "b"]);
 }
