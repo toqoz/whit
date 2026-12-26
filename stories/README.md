@@ -209,10 +209,15 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   directories. If a type is in sources that a build generates, list their
   directories, relative to `stories.toml`. Stories only reads them, because
   your module compiles them. Generate them with `[prebuild]` above, as they
-  have to exist before Stories reads them.
+  have to exist before Stories reads them. Like `android`, the key goes above
+  `[prebuild]`, or TOML puts it in that table.
 
   ```toml
+  android = "ui"
   kotlin_sources = ["ui/build/generated/source/uniffi/debug/kotlin"]
+
+  [prebuild]
+  android = ["make", "kotlin-bindings"]
   ```
 - **A component that is not public** — The stories reach only what your
   package or module makes public. For an `internal` or `private` component,

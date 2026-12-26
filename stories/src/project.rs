@@ -162,6 +162,14 @@ impl Project {
             manifest.kotlin_sources.is_none() || manifest.android.is_some(),
             "`kotlin_sources` is only for `android`"
         );
+        ensure!(
+            manifest.kotlin_sources.iter().flatten().all(|dir| !dir
+                .as_os_str()
+                .to_string_lossy()
+                .trim()
+                .is_empty()),
+            "`kotlin_sources` has an empty path"
+        );
         for (platform, command, named) in [
             ("ios", &manifest.prebuild.ios, manifest.ios.is_some()),
             (
@@ -356,6 +364,16 @@ android = "ui"
             ("ios = ", "iOS = ", "iOS"),
             ("android = \"ui\"", "gradle = \"android\"", "only for"),
             ("android = \"ui\"", "kotlin_sources = [\"gen\"]", "only for"),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\nkotlin_sources = [\"\"]",
+                "empty path",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\nkotlin_sources = [\"gen\", \" \"]",
+                "empty path",
+            ),
             (
                 "android = \"ui\"",
                 "[prebuild]\nandroid = [\"make\"]",

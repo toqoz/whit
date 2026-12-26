@@ -476,6 +476,26 @@ touch "$apk""#,
         let error = prepare(manifest).await.unwrap_err().to_string();
         assert!(error.contains("found no Kotlin `fun Badge`"), "{error}");
         prepare(&listed).await.unwrap();
+        // From a clean state, a prebuild step creates the directory before
+        // Stories reads it.
+        fs::remove_dir_all(tools.path("app/kit/build")).unwrap();
+        tools.script(
+            "generate",
+            r#"mkdir -p "$1/kit"
+printf 'package kit\n@Composable fun Badge() {}' > "$1/kit/Badge.kt""#,
+        );
+        prepare(&format!(
+            "{listed}[prebuild]\nandroid = [\"generate\", \"{generated}\"]\n"
+        ))
+        .await
+        .unwrap();
+        assert!(
+            tools
+                .path("app")
+                .join(generated)
+                .join("kit/Badge.kt")
+                .is_file()
+        );
         let list = fs::read_dir(sources.dir.join("projects"))
             .unwrap()
             .next()
