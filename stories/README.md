@@ -187,6 +187,17 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   `Stage.kt` or the arguments of a component use a type from a library, such
   as `MaterialTheme`, add that library with `api` rather than
   `implementation`.
+- **A step before the build** — If your components need sources that a
+  command generates, such as bindings, name that command for each platform.
+  Stories runs it in the directory of `stories.toml`, without a shell, each
+  time just before it builds that platform. If it fails, that platform does
+  not start.
+
+  ```toml
+  [prebuild]
+  ios = ["make", "ios-bindings"]
+  android = ["make", "kotlin-bindings"]
+  ```
 - **A component that is not public** — The stories reach only what your
   package or module makes public. For an `internal` or `private` component,
   put a public wrapper next to it, in the same file for a `private` one, and

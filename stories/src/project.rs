@@ -1,11 +1,16 @@
 //! Your own app, as `stories.toml` describes it.
-use crate::{definitions::Entry, report::Platform};
+use crate::{
+    definitions::Entry,
+    process::{Cancel, Env, Group},
+    report::Platform,
+};
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
-    fs,
+    fs, io,
     path::{Path, PathBuf},
+    process::Stdio,
     sync::Arc,
 };
 
@@ -18,6 +23,17 @@ struct Manifest {
     ios: Option<PathBuf>,
     android: Option<PathBuf>,
     gradle: Option<PathBuf>,
+    #[serde(default)]
+    prebuild: Prebuild,
+}
+
+/// A command for each platform that runs before Stories builds it, such as
+/// one that generates sources. Each is a program and its arguments.
+#[derive(Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Prebuild {
+    ios: Option<Vec<String>>,
+    android: Option<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -29,6 +45,7 @@ pub struct Project {
     /// The Swift package that has the components.
     pub ios: Option<PathBuf>,
     pub android: Option<Android>,
+    prebuild: Prebuild,
 }
 
 #[derive(Debug)]
@@ -119,6 +136,21 @@ impl Project {
             manifest.gradle.is_none() || manifest.android.is_some(),
             "`gradle` is only for `android`"
         );
+        for (platform, command, named) in [
+            ("ios", &manifest.prebuild.ios, manifest.ios.is_some()),
+            (
+                "android",
+                &manifest.prebuild.android,
+                manifest.android.is_some(),
+            ),
+        ] {
+            let Some(command) = command else { continue };
+            ensure!(named, "`prebuild.{platform}` is only for `{platform}`");
+            ensure!(
+                command.first().is_some_and(|program| !program.is_empty()),
+                "`prebuild.{platform}` needs a program, as in [\"make\", \"generate\"]"
+            );
+        }
         let stories = locate(manifest.stories, &["Cargo.toml"])?;
         let ios = manifest.ios.map(|path| locate(path, &["Package.swift"]));
         let gradle = manifest
@@ -134,8 +166,40 @@ impl Project {
             stories,
             ios: ios.transpose()?,
             android: android.transpose()?,
+            prebuild: manifest.prebuild,
             file,
         })
+    }
+
+    /// Run the `prebuild` command of a platform, if any, in the directory of
+    /// `stories.toml`. It runs directly, without a shell.
+    pub async fn prebuild(&self, env: &Env, cancel: &Cancel, platform: Platform) -> Result<()> {
+        let command = match platform {
+            Platform::Ios => &self.prebuild.ios,
+            Platform::Android => &self.prebuild.android,
+        };
+        let Some([program, args @ ..]) = command.as_deref() else {
+            return Ok(());
+        };
+        say!(
+            "[{platform}] Running {}",
+            command.as_deref().unwrap().join(" ")
+        );
+        let mut command = env.command(program);
+        // Its output is for the person waiting, as with Cargo and Gradle.
+        command
+            .args(args)
+            .current_dir(self.file.parent().unwrap())
+            .stdout(Stdio::from(io::stderr()))
+            .stderr(Stdio::inherit());
+        let mut group = Group::spawn(&mut command)
+            .with_context(|| format!("starting `prebuild.{platform}` ({program})"))?;
+        let result = cancel.guard(async { Ok(group.wait().await?) }).await;
+        // Anything that it started in the background ends with it.
+        group.stop().await;
+        let status = result?;
+        ensure!(status.success(), "`prebuild.{platform}` failed ({status})");
+        Ok(())
     }
 
     /// Where the Stories app for this project is built. Your directories only
@@ -246,6 +310,26 @@ android = "ui"
             ("android = \"ui\"", "android = \"src\"", "build.gradle"),
             ("ios = ", "iOS = ", "iOS"),
             ("android = \"ui\"", "gradle = \"android\"", "only for"),
+            (
+                "android = \"ui\"",
+                "[prebuild]\nandroid = [\"make\"]",
+                "only for",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\n[prebuild]\nios = []",
+                "needs a program",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\n[prebuild]\nios = \"make\"",
+                "sequence",
+            ),
+            (
+                "android = \"ui\"",
+                "android = \"ui\"\n[prebuild]\nweb = [\"make\"]",
+                "web",
+            ),
         ] {
             assert!(COMPLETE.contains(from), "{from}");
             let tools = setup(&COMPLETE.replace(from, to));

@@ -3,6 +3,7 @@ use crate::{
     generate,
     process::{Cancel, Env, Group},
     project::{self, Sources},
+    report::Platform,
 };
 use anyhow::{Context, Result, ensure};
 use sha2::{Digest, Sha256};
@@ -98,6 +99,8 @@ pub async fn prepare(env: &Env, cancel: &Cancel, sources: &Sources) -> Result<()
     if let Some((project, app)) =
         project.and_then(|project| Some((project, project.android.as_ref()?)))
     {
+        // It can write the sources that the stories are read from.
+        project.prebuild(env, cancel, Platform::Android).await?;
         say!("[android] Building {}", app.module.display());
         let build = project.build_dir(sources);
         let list = build.join("stories/Stories.kt");
@@ -277,11 +280,15 @@ echo apk > app/build/outputs/apk/debug/app-debug.apk"#;
         }
         tools.write(
             "app/stories.toml",
-            "stories = \"my stories\"\nandroid = \"kit\"\n",
+            "stories = \"my stories\"\nandroid = \"kit\"\n\
+             [prebuild]\nandroid = [\"generate\", \"kit\"]\n",
         );
-        tools.write(
-            "app/kit/Badge.kt",
-            "package kit\n@Composable fun Badge() {}",
+        // The component exists once the prebuild command has run, in the
+        // directory of stories.toml.
+        tools.script(
+            "generate",
+            r#"pwd >> "$TEST/prebuilds"
+printf 'package kit\n@Composable fun Badge() {}' > "$1/Badge.kt""#,
         );
         sources.project = Project::find(&tools.path("app")).unwrap().map(Arc::new);
         sources.stories = tools.stories("Badge");
@@ -305,6 +312,11 @@ touch "$apk""#,
             );
             fs::remove_file(tools.path("used")).unwrap();
         }
+        let prebuilds = tools.read("prebuilds");
+        assert_eq!(
+            prebuilds.lines().collect::<Vec<_>>(),
+            [tools.path("app").to_str().unwrap(); 3]
+        );
         let arguments = tools.read("arguments");
         let has = |line: String| assert!(arguments.lines().any(|other| other == line), "{line}");
         has(format!("-Pwhit.app={}", dir.join("app").display()));
@@ -328,6 +340,16 @@ touch "$apk""#,
 
         tools.script("app/gradlew", "exit 1");
         assert!(prepare(&tools.env, &cancel, &sources).await.is_err());
+        // A failed prebuild stops before Gradle.
+        tools.script("app/gradlew", r#"echo "$0" > "$TEST/used""#);
+        tools.script("generate", "exit 3");
+        let error = prepare(&tools.env, &cancel, &sources).await.unwrap_err();
+        assert!(
+            error.to_string().contains("`prebuild.android` failed"),
+            "{error}"
+        );
+        assert_eq!(tools.read("used"), "");
+        tools.script("generate", "true");
         // Without the component there is nothing to build.
         sources.stories = tools.stories("Rating");
         let error = prepare(&tools.env, &cancel, &sources).await.unwrap_err();
