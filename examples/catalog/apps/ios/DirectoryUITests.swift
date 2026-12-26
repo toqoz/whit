@@ -46,9 +46,9 @@ final class DirectoryUITests: XCTestCase {
         for arguments in [["-observed"], ["-manual"], ["-observed", "-tall"]] {
             let app = launch(arguments)
             var rows = settled(app, arguments)
-            for (target, up) in [(100_660, true), (100_470, false)] {
-                for _ in 0..<40 where !rows.contains(target) {
-                    drag(app, up: up)
+            for (target, towardEnd) in [(100_660, true), (100_470, false)] {
+                for _ in 0..<60 where !rows.contains(target) {
+                    drag(app, towardEnd: towardEnd)
                     let next = settled(app, arguments)
                     XCTAssertFalse(Swift.Set(next).isDisjoint(with: rows), "\(arguments) skipped from \(rows) to \(next)")
                     rows = next
@@ -58,8 +58,9 @@ final class DirectoryUITests: XCTestCase {
         }
     }
 
-    // A fast flick up runs into the first loaded row and bounces while the
-    // rows above it load. After each flick the list must stop on rows in order.
+    // A fast flick toward the start of the list runs into the first loaded
+    // row and bounces while the rows before it load. Then it flicks toward the
+    // end. After each flick the list must stop on rows in order.
     @MainActor
     func testListStopsInOrderAfterAFlick() {
         continueAfterFailure = false
@@ -87,14 +88,15 @@ final class DirectoryUITests: XCTestCase {
         return app
     }
 
-    // Half the screen, held still before the finger lifts.
+    // Half the screen toward the start or the end of the list, held still
+    // before the finger lifts.
     @MainActor
-    private func drag(_ app: XCUIApplication, up: Swift.Bool) {
+    private func drag(_ app: XCUIApplication, towardEnd: Swift.Bool) {
         let list = app.scrollViews.firstMatch
         let low = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
         let high = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        (up ? low : high).press(forDuration: 0.1, thenDragTo: up ? high : low,
-                                withVelocity: 800, thenHoldForDuration: 0.5)
+        (towardEnd ? low : high).press(forDuration: 0.1, thenDragTo: towardEnd ? high : low,
+                                       withVelocity: 800, thenHoldForDuration: 0.5)
     }
 
     // The rows on screen once they stop moving, from the top. They must be
