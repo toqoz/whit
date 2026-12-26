@@ -27,7 +27,16 @@ val library = componentModule?.extensions?.findByType(LibraryExtension::class.ja
 
 android {
     namespace = "dev.whit.stories"
-    compileSdk = library?.compileSdk ?: 36
+    if (library == null) {
+        compileSdk = 36
+    } else {
+        // A minor level such as 37.1 or an extension level is a platform of
+        // its own, which the components may be the only ones to have.
+        compileSdk = library.compileSdk
+        compileSdkMinor = library.compileSdkMinor
+        compileSdkExtension = library.compileSdkExtension
+        library.compileSdkPreview?.let { compileSdkPreview = it }
+    }
     defaultConfig {
         applicationId = "dev.whit.stories"
         minSdk = maxOf(29, library?.defaultConfig?.minSdk ?: 0)
@@ -42,7 +51,9 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    sourceSets.getByName("main").java.srcDirs(option("stories")?.split(File.pathSeparator) ?: listOf("../sample"))
+    // Kotlin directories, as AGP 9 compiles no Kotlin in the Java ones.
+    sourceSets.getByName("main").kotlin.directories +=
+        option("stories")?.split(File.pathSeparator) ?: listOf("../sample")
 }
 tasks.withType<KotlinCompilationTask<*>>().configureEach {
     (compilerOptions as? KotlinJvmCompilerOptions)?.jvmTarget = JvmTarget.JVM_17

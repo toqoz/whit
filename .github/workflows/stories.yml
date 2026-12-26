@@ -68,7 +68,8 @@ jobs:
         run: |
           sdkmanager=$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager
           if [[ "$RUNNER_OS" == macOS ]]; then sdkmanager=sdkmanager; fi
-          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+          # The example components compile against a minor level.
+          "$sdkmanager" "platforms;android-36" "platforms;android-37.1" "build-tools;36.0.0" > /dev/null
       - name: Install Mesa for Linux apksim
         if: matrix.mode == 'android'
         run: |
