@@ -115,23 +115,17 @@ jobs:
           ! grep -q "Kotlin skipped" "$RUNNER_TEMP/build.log"
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh kotlin
   swift:
-    # The arm64 Macs are short of capacity and often cancel a job that waited
-    # 15 minutes. Nothing here needs a simulator or Apple silicon, so use the
-    # separate Intel pool. The other workflows still build and run on arm64.
-    runs-on: macos-15-intel
-    timeout-minutes: 45
+    # The Swift that builds on Linux. WhitRestore and so the package tests do
+    # not, as Linux has no DispatchSerialQueue. `bash check-mac.sh swift` runs
+    # the package tests, these checks with SwiftUI and the Stories Xcode build.
+    # The rust jobs already type-check the Swift that tools/test_build.py generates.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
-      - run: swift test
-      # Type-checks the Swift generated for a tracing-only component.
-      - run: python3 tools/test_build.py
+      - run: swift --version
+      - run: swift build --target WhitQuery
+      - run: swift build --target WhitLogBox
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh swift
-      # The Stories workflow also runs this app, but waits for a scarcer Mac.
-      - name: Build the Stories example and its Swift package with Xcode
-        run: |
-          xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
-          export DEVELOPER_DIR="$xcode/Contents/Developer"
-          xcodebuild -version
-          cargo test --locked -p whit-stories -- --ignored --nocapture xcode_

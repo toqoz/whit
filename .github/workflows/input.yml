@@ -35,7 +35,7 @@ jobs:
       - timeout-minutes: 12
         run: bash examples/catalog/apps/android/check-emulator.sh check-japanese.py
   ios:
-    # The Intel pool, as in check.yml. One simulator launch is slow there but
+    # The Intel pool, as in mobile.yml. One simulator launch is slow there but
     # the arm64 Macs often cancel a job that waited.
     runs-on: macos-15-intel
     timeout-minutes: 45
