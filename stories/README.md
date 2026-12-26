@@ -101,8 +101,9 @@ whit-story = { path = "../../vendor/whit/stories/story" }
 ```
 
 If you pin Whit like this, as a submodule or another checkout, start Stories
-from the same checkout, so that the viewer and `whit-story` agree. Run it
-anywhere in your app.
+from the same checkout, so that the viewer and `whit-story` agree. Run this
+from the root of your app, or give the path to the checkout from where you
+are.
 
 ```sh
 cargo run --locked --manifest-path vendor/whit/Cargo.toml -p whit-build -- stories
