@@ -37,6 +37,26 @@ final class DirectoryUITests: XCTestCase {
         }
     }
 
+    // The window moves near row 100595. The rows after it must follow, not
+    // the ones about a window further on.
+    @MainActor
+    func testListKeepsItsRowsWhenItsWindowMovesDuringAScroll() {
+        continueAfterFailure = false
+        for driver in ["-observed", "-manual"] {
+            let app = XCUIApplication()
+            app.launchArguments = [driver]
+            app.launch()
+            XCTAssertTrue(row(100_500, app).waitForExistence(timeout: 30), driver)
+            sleep(2)
+            let list = app.scrollViews.firstMatch
+            for id in [100_560, 100_620, 100_680] {
+                let next = row(id, app)
+                for _ in 0..<15 where !next.exists { list.swipeUp(velocity: .slow) }
+                XCTAssertTrue(next.exists, "\(driver) skipped \(id)")
+            }
+        }
+    }
+
     @MainActor
     private func row(_ id: Int, _ app: XCUIApplication) -> XCUIElement {
         app.buttons.matching(NSPredicate(format: "label CONTAINS 'Product \(id)'")).firstMatch

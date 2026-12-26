@@ -910,6 +910,7 @@ mod tests {
             "Foundation",
             "Observation",
             "SwiftUI",
+            "UIKit",
             "os",
         ];
         let pages = include_str!("pages.swift");

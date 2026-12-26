@@ -45,7 +45,7 @@ other's app.
 | --- | --- | --- |
 | `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
 | `macos` | The CLI, `query/swift`, `canvas/swift`, `tracing/swift`, or the Catalog component and its app | A universal Release build of the Catalog for macOS and its UI tests in a Mac window. They use the Mac's pointer and keyboard for about a minute. macOS can ask whether `testmanagerd` may enable the ABC input source. That is Xcode's test runner typing text. The Whit Build workflow repeats the build on the Intel Mac |
-| `canvas` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor and stays there after a sync |
+| `canvas` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor, stays there after a sync and keeps its rows when its window moves during a scroll |
 | `input-ios` | `EditBinding`, `FieldText.swift` or the iOS `NoteField` files | A field whose text another screen changes while Japanese is being converted. The Japanese input workflow also runs it on the Intel Mac |
 | `input-android` | `rememberEdit`, `FieldText.kt` or the Android `NoteField` files | The same with Gboard on an Android emulator. The workflow also runs it on Linux |
 | `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
