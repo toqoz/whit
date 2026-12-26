@@ -170,7 +170,7 @@ input-android() {
 
 restore() {
     need xcodegen restore
-    # The Swift package tests run in the swift check and the Check workflow.
+    # The Swift package tests run in the swift check.
     step "Run the RestoreLab UI tests on an iPhone"
     bash examples/restore/ios/test-ios.sh iphone
     step "Run the RestoreLab UI tests on an iPad"

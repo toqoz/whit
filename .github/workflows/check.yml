@@ -115,8 +115,9 @@ jobs:
           ! grep -q "Kotlin skipped" "$RUNNER_TEMP/build.log"
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh kotlin
   swift:
-    # The Swift that runs on Linux. `bash check-mac.sh swift` runs these on a
-    # Mac too, with SwiftUI and Xcode, and adds the Stories Xcode build.
+    # The Swift that builds on Linux. WhitRestore and so the package tests do
+    # not, as Linux has no DispatchSerialQueue. `bash check-mac.sh swift` runs
+    # the package tests, these checks with SwiftUI and the Stories Xcode build.
     # The rust jobs already type-check the Swift that tools/test_build.py generates.
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -125,5 +126,6 @@ jobs:
         with:
           persist-credentials: false
       - run: swift --version
-      - run: swift test
+      - run: swift build --target WhitQuery
+      - run: swift build --target WhitLogBox
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh swift
