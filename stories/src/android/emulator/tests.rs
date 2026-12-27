@@ -121,6 +121,10 @@ async fn shows_the_app_on_a_device_that_it_removes() {
         "{calls}"
     );
     assert!(calls.contains("--ez recreate false") && calls.contains("forward --remove"));
+    assert!(
+        calls.contains("--es locale en-US --es timezone UTC"),
+        "{calls}"
+    );
 }
 
 #[tokio::test]

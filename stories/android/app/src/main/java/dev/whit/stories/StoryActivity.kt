@@ -1,5 +1,6 @@
 package dev.whit.stories
 
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -8,6 +9,7 @@ import android.net.LocalSocket
 import android.os.Bundle
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.LocaleList
 import android.os.Looper
 import android.os.SystemClock
 import android.system.Os
@@ -47,6 +49,8 @@ import java.io.PrintWriter
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.IntBuffer
+import java.util.Locale
+import java.util.TimeZone
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.TimeUnit
@@ -175,6 +179,17 @@ class StoryActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        // The launcher sets these on every runtime, so that both platforms
+        // show the same text and dates. Compose reads the configuration of
+        // these resources.
+        intent.getStringExtra("timezone")?.let { TimeZone.setDefault(TimeZone.getTimeZone(it)) }
+        intent.getStringExtra("locale")?.let { tag ->
+            val locale = Locale.forLanguageTag(tag)
+            Locale.setDefault(locale)
+            val config = Configuration(resources.configuration).apply { setLocales(LocaleList(locale)) }
+            @Suppress("DEPRECATION")
+            resources.updateConfiguration(config, resources.displayMetrics)
+        }
         val token = requireNotNull(intent.getStringExtra("session"))
         require(token.matches(Regex("[0-9a-f]{32}")))
         session = ViewModelProvider(this)[StorySession::class.java]

@@ -232,6 +232,17 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   `internal` component in `src/debug/kotlin/` of your module. The wrapper of a
   `private` Kotlin component has to stay in its file, so it remains in your
   release builds. Your own debug builds contain every wrapper.
+- **Locale and time zone** — Both apps start in `en-US` and `UTC`, so that
+  text and dates match on both sides. This includes the iPhone and the
+  emulator, whose own settings Stories does not use. Set others for the whole
+  session. `locale` is a language tag, and `timezone` a name from
+  `/usr/share/zoneinfo`.
+
+  ```toml
+  [device]
+  locale = "ja-JP"
+  timezone = "Asia/Tokyo"
+  ```
 - Each story gets a 320 × 192 stage. Other sizes and editable arguments are
   not supported yet.
 

@@ -373,6 +373,36 @@ async fn the_prebuild_runs_before_xcode_and_a_failure_stops_ios() {
 }
 
 #[tokio::test]
+async fn the_app_starts_with_the_locale_and_time_zone_of_the_project() {
+    let tools = setup();
+    let mut sources = project(&tools);
+    let launched = async |sources: &Sources| {
+        let launch = launch_from(&tools, sources, false, false, async || {}).await;
+        assert!(launch.live, "{:?}", launch.ending.result);
+        (count(&launch.calls, "install"), tools.read("launch"))
+    };
+    let (_, launch) = launched(&sources).await;
+    assert!(
+        launch.ends_with(" dev.whit.stories -AppleLanguages (en-US) -AppleLocale en_US TZ=UTC\n"),
+        "{launch}"
+    );
+    // Only the launch changes, so the installed app stays.
+    tools.write(
+        "app/stories.toml",
+        "stories = \"Stories\"\nios = \"Kit\"\n[device]\nlocale = \"ja-JP\"\ntimezone = \"Asia/Tokyo\"\n",
+    );
+    sources.project = crate::project::Project::find(&tools.path("app"))
+        .unwrap()
+        .map(Arc::new);
+    let (installs, launch) = launched(&sources).await;
+    assert_eq!(installs, 0);
+    assert!(
+        launch.ends_with(" -AppleLanguages (ja-JP) -AppleLocale ja_JP TZ=Asia/Tokyo\n"),
+        "{launch}"
+    );
+}
+
+#[tokio::test]
 async fn your_app_is_always_built_but_installed_only_if_it_changed() {
     let tools = setup();
     let sources = project(&tools);

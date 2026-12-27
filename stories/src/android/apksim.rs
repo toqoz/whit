@@ -27,8 +27,13 @@ const ANR: i32 = 3;
 /// Where apksim commits the view for this display.
 const BOUNDS: [u32; 4] = [60, 672, 960, 576];
 
-const PROFILE: &str = r#"{"name":"whit","width":1080,"height":1920,"densityDpi":480,
-"locale":"en-US","night":false,"fontScale":1.0,"refreshRate":60,"apiLevel":37,"systemBars":false}"#;
+fn profile(locale: &str) -> String {
+    serde_json::json!({
+        "name": "whit", "width": 1080, "height": 1920, "densityDpi": 480, "locale": locale,
+        "night": false, "fontScale": 1.0, "refreshRate": 60, "apiLevel": 37, "systemBars": false,
+    })
+    .to_string()
+}
 
 /// A socket that apksim created outside its own directory.
 struct Socket {
@@ -162,7 +167,8 @@ async fn start(
         "expected WHIT_CAPTURE=layer or pixel"
     );
     let profile = work.join("profile.json");
-    fs::write(&profile, PROFILE)?;
+    let device = session.sources.device();
+    fs::write(&profile, self::profile(&device.locale))?;
     session.log.mark("boot_start");
     let output = File::create(log)?;
     let mut command = env.command("android");
@@ -177,6 +183,14 @@ async fn start(
         .args(["--activity", "dev.whit.stories.StoryActivity", "--"])
         .args(["--es", "session", token, "--es", "capture", capture])
         .args(["--ez", "portableColors", "true"])
+        .args([
+            "--es",
+            "locale",
+            &device.locale,
+            "--es",
+            "timezone",
+            &device.timezone,
+        ])
         .env("ANDROID_CLI_APKSIM", "1")
         .stderr(output.try_clone()?)
         .stdout(output);

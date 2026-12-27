@@ -267,9 +267,25 @@ async fn start(
     capture(command, Duration::from_secs(10))
         .await
         .context("mkfifo failed")?;
+    // Launch arguments and the environment of the app, so the saved iPhone
+    // keeps its own settings and its installed app.
+    let device = session.sources.device();
+    let mut launcher = env.clone();
+    launcher.set("SIMCTL_CHILD_TZ", &device.timezone);
+    let languages = format!("({})", device.locale);
+    let locale = device.apple_locale();
+    let args = [
+        "launch",
+        udid,
+        BUNDLE,
+        "-AppleLanguages",
+        &languages,
+        "-AppleLocale",
+        &locale,
+    ];
     let launch = cancel
         .guard(async {
-            simctl(env, &["launch", udid, BUNDLE], 180)
+            simctl(&launcher, &args, 180)
                 .await
                 .context("simctl launch failed")
         })
@@ -434,6 +450,8 @@ async fn build_app(
     run("codesign", &["--force", "--sign", "-", &path(app)?]).await
 }
 
+/// The app has no localizations of its own. Mixed localizations let your
+/// package use those it has for the languages that the launch asks for.
 const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleIdentifier</key><string>dev.whit.stories</string>
@@ -441,6 +459,7 @@ const INFO: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <key>CFBundleExecutable</key><string>Pad</string>
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleVersion</key><string>1</string>
+<key>CFBundleAllowMixedLocalizations</key><true/>
 <key>CFBundleShortVersionString</key><string>1.0</string>
 <key>MinimumOSVersion</key><string>18.0</string>
 <key>UIDeviceFamily</key><array><integer>1</integer></array>
