@@ -311,8 +311,13 @@ static void traceStory(char event) {
     CGRect bounds = self.view.bounds;
     UIView *stage = _pad;
     if (_component) stage = _component.view;
-    stage.center = CGPointMake(round(CGRectGetMidX(bounds) * scale) / scale,
-                               round(CGRectGetMidY(bounds) * scale) / scale);
+    // Put the origin, not the center, on a pixel, so that a stage with an
+    // odd size in pixels is not off by half of one.
+    CGSize size = stage.bounds.size;
+    CGRect frame = stage.frame;
+    frame.origin = CGPointMake(round((CGRectGetMidX(bounds) - size.width / 2) * scale) / scale,
+                               round((CGRectGetMidY(bounds) - size.height / 2) * scale) / scale);
+    stage.frame = frame;
     CGRect crop = [stage convertRect:stage.bounds toCoordinateSpace:screen.coordinateSpace];
     NSString *geometry = [NSString stringWithFormat:@"%ld %ld %ld %ld %ld %ld\n",
         lround(screen.bounds.size.width * scale), lround(screen.bounds.size.height * scale),

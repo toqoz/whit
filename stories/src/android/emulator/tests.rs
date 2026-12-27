@@ -194,4 +194,6 @@ async fn a_failed_boot_or_a_foreign_emulator_never_gets_the_app() {
 fn the_display_fits_the_stage() {
     assert_eq!(display(Stage::default()), (1008, 1104));
     assert_eq!(display(crate::stage::MAX), (1128, 2448));
+    assert_eq!(display(crate::stage::MIN), (1008, 1104));
+    assert_eq!(display(Stage::new(100, 400).unwrap()), (1008, 1728));
 }

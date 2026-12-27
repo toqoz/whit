@@ -244,9 +244,9 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   timezone = "Asia/Tokyo"
   ```
 - **The stage** — Every story gets a stage of 320 × 192 points. Set another
-  size for the whole session, from 64 × 64 up to 360 × 640, which fills the
-  display of apksim. Like `android`, the key goes above any table. Editable
-  arguments are not supported yet.
+  size for the whole session as `[width, height]`, from 64 × 64 up to
+  360 × 640, which fills the display of apksim. Like `android`, the key goes
+  above any table. Editable arguments are not supported yet.
 
   ```toml
   stage = [240, 400]

@@ -25,7 +25,7 @@ struct Manifest {
     android: Option<PathBuf>,
     gradle: Option<PathBuf>,
     kotlin_sources: Option<Vec<PathBuf>>,
-    stage: Option<[u32; 2]>,
+    stage: Option<Vec<u32>>,
     #[serde(default)]
     prebuild: Prebuild,
     #[serde(default)]
@@ -313,11 +313,11 @@ impl Project {
             android: android.transpose()?,
             prebuild: manifest.prebuild,
             device: Device::read(manifest.device)?,
-            stage: manifest
-                .stage
-                .map_or(Ok(Stage::default()), |[width, height]| {
-                    Stage::new(width, height).context("in `stage`")
-                })?,
+            stage: match manifest.stage.as_deref() {
+                None => Stage::default(),
+                Some(&[width, height]) => Stage::new(width, height).context("in `stage`")?,
+                Some(size) => bail!("`stage` is [width, height], not {size:?}"),
+            },
             file,
         })
     }
@@ -615,7 +615,12 @@ android = "ui"
             stage("stage = [240, 400]").unwrap(),
             Stage::new(240, 400).unwrap()
         );
-        for text in ["stage = [400, 240]", "stage = [240]", "stage = \"240x400\""] {
+        for text in [
+            "stage = [400, 240]",
+            "stage = [240]",
+            "stage = [240, 400, 1]",
+            "stage = \"240x400\"",
+        ] {
             let error = format!("{:#}", stage(text).unwrap_err());
             assert!(
                 error.contains("stories.toml") && error.contains("stage"),

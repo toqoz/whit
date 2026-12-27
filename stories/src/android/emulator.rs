@@ -304,10 +304,12 @@ async fn create(
 const DENSITY: u32 = SCALE * 160;
 
 /// The display for a stage, in pixels: 16 dp more across and 176 dp more
-/// down, for the system bars, so 1008 × 1104 for the default stage.
+/// down, for the system bars, so 1008 × 1104 for the default stage. A
+/// smaller stage keeps that display, which is known to work.
 fn display(stage: Stage) -> (u32, u32) {
     let (width, height) = stage.pixels();
-    (width + 16 * SCALE, height + 176 * SCALE)
+    let (width, height) = (width + 16 * SCALE, height + 176 * SCALE);
+    (width.max(1008), height.max(1104))
 }
 
 async fn boot(
