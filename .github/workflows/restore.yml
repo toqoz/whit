@@ -38,5 +38,5 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      # The Swift package tests run in the Check workflow.
+      # `bash check-mac.sh swift` runs the Swift package tests.
       - run: bash examples/restore/ios/test-ios.sh ${{ matrix.device }} ${{ matrix.shard }}

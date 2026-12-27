@@ -293,5 +293,5 @@ overwrites the file, even on discard. Closing reports failures in `lastError`
 and `status`. After close, inspect `lifecycle` rather than treating a successful
 last save as permission to make new writes.
 
-Run `swift test` from the repository root. On Linux toolchains that require
-LLD for Observation, use `swift test -Xswiftc -use-ld=lld`.
+Run `swift test` from the repository root on a Mac. It does not build on
+Linux, where Dispatch has no `DispatchSerialQueue`.
