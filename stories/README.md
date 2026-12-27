@@ -222,7 +222,9 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   declarations of your package or module, as its tests do. Stories imports
   your Swift package with `@testable`, which its Debug build allows, and
   compiles the stories as a friend of your Gradle module. A binary target
-  cannot be testable, so only its public declarations work.
+  cannot be testable, so only its public declarations work. Your own Swift
+  files beside the stories, such as `Stage.swift`, need `@testable import`
+  themselves to use an `internal` declaration. Kotlin files need nothing.
 
   For a `private` component, put a wrapper in the same file and name the
   wrapper in the story, as for different arguments above. In Swift the
