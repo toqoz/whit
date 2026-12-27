@@ -165,7 +165,7 @@ The components can also stay in separate directories. Then `ios` and `android`
 name two of them, such as `ios/DesignSystem` and `android/design-system`.
 
 - **iOS** — Xcode builds your package with its resources, macros and
-  dependencies. A component and its initializer must be `public`. If the
+  dependencies. A component and its initializer can be `internal`. If the
   package uses a macro from another one, enable it in Xcode once, as for any
   build from the command line. Xcode resolves the dependencies for this build
   alone, so they can be newer than the versions that your app has pinned.
@@ -182,11 +182,10 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   directory beside `stories.toml`. Add `gradle = "path"` if it is somewhere
   else. Product flavors are not supported yet.
 
-  That module depends on yours as on a library. It sees your public
-  declarations, not the `internal` ones, and only your `api` dependencies. If
-  `Stage.kt` or the arguments of a component use a type from a library, such
-  as `MaterialTheme`, add that library with `api` rather than
-  `implementation`.
+  That module depends on yours as on a library, and only your `api`
+  dependencies reach it. If `Stage.kt` or the arguments of a component use a
+  type from a library, such as `MaterialTheme`, add that library with `api`
+  rather than `implementation`.
 - **A step before the build** — If your components need sources that a
   command generates, such as bindings, name that command for each platform.
   Stories runs it in the directory of `stories.toml`, without a shell, each
@@ -219,19 +218,19 @@ name two of them, such as `ios/DesignSystem` and `android/design-system`.
   [prebuild]
   android = ["make", "kotlin-bindings"]
   ```
-- **A component that is not public** — The stories reach only what your
-  package or module makes public. For an `internal` or `private` component,
-  put a public wrapper next to it, in the same file for a `private` one, and
-  name the wrapper in the story, as for different arguments above. A
-  component in the target of the app itself, outside a package or a library
-  module, has to move into one first.
+- **A component that is not public** — The stories reach the `internal`
+  declarations of your package or module, as its tests do. Stories imports
+  your Swift package with `@testable`, which its Debug build allows, and
+  compiles the stories as a friend of your Gradle module. A binary target
+  cannot be testable, so only its public declarations work. Your own Swift
+  files beside the stories, such as `Stage.swift`, need `@testable import`
+  themselves to use an `internal` declaration. Kotlin files need nothing.
 
-  Stories builds the Debug configuration of your package and the debug
-  variant of your module, so the wrapper can stay out of your release builds.
-  In Swift, put it inside `#if DEBUG`. In Kotlin, put the wrapper of an
-  `internal` component in `src/debug/kotlin/` of your module. The wrapper of a
-  `private` Kotlin component has to stay in its file, so it remains in your
-  release builds. Your own debug builds contain every wrapper.
+  For a `private` component, put a wrapper in the same file and name the
+  wrapper in the story, as for different arguments above. In Swift the
+  wrapper can stay out of your release builds inside `#if DEBUG`. In Kotlin
+  it remains in them. A component in the target of the app itself, outside a
+  package or a library module, has to move into one first.
 - **Locale and time zone** — Both apps start in `en-US` and `UTC`, so that
   text and dates match on both sides. This includes the iPhone and the
   emulator, whose own settings Stories does not use. Set others for the whole

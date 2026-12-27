@@ -3,7 +3,7 @@
 use super::INFO;
 use crate::{
     definitions::Entry,
-    generate,
+    generate::{self, Module},
     process::{Env, capture},
     project::{self, write},
 };
@@ -82,7 +82,7 @@ pub async fn build(
 #[derive(Debug, Default, PartialEq)]
 struct Libraries {
     products: Vec<String>,
-    modules: Vec<String>,
+    modules: Vec<Module>,
 }
 
 impl Libraries {
@@ -106,6 +106,11 @@ impl Libraries {
         let package: Value = serde_json::from_str(text).context("the package description")?;
         let list = |value: &Value| value.as_array().cloned().unwrap_or_default();
         let mut found = Self::default();
+        let binary: Vec<_> = list(&package["targets"])
+            .into_iter()
+            .filter(|target| target["type"] == "binary")
+            .filter_map(|target| target["name"].as_str().map(String::from))
+            .collect();
         for product in list(&package["products"]) {
             let kind = list(&product["type"]["library"]);
             // A dynamic library would have to be embedded in the app.
@@ -116,13 +121,15 @@ impl Libraries {
                 .products
                 .extend(product["name"].as_str().map(String::from));
             for target in list(&product["targets"]) {
+                let target = target.as_str().unwrap_or_default();
                 // The compiler imports a module, whose name is an identifier.
-                let module: String = target
-                    .as_str()
-                    .unwrap_or_default()
-                    .chars()
-                    .map(|c| if c.is_alphanumeric() { c } else { '_' })
-                    .collect();
+                let module = Module {
+                    name: target
+                        .chars()
+                        .map(|c| if c.is_alphanumeric() { c } else { '_' })
+                        .collect(),
+                    source: !binary.iter().any(|name| name == target),
+                };
                 if !found.modules.contains(&module) {
                     found.modules.push(module);
                 }
@@ -363,13 +370,27 @@ mod tests {
     fn finds_what_an_app_can_import() {
         let text = r#"{"products": [
             {"name": "Kit", "targets": ["Kit", "Kit-Icons"], "type": {"library": ["automatic"]}},
-            {"name": "All", "targets": ["Kit"], "type": {"library": ["static"]}},
+            {"name": "All", "targets": ["Kit", "Engine"], "type": {"library": ["static"]}},
             {"name": "Live", "targets": ["Live"], "type": {"library": ["dynamic"]}},
             {"name": "tool", "targets": ["Tool"], "type": {"executable": null}}
+        ], "targets": [
+            {"name": "Kit", "type": "regular"},
+            {"name": "Engine", "type": "binary"}
         ]}"#;
         let found = Libraries::read(text).unwrap();
         assert_eq!(found.products, ["Kit", "All"]);
-        assert_eq!(found.modules, ["Kit", "Kit_Icons"]);
+        let module = |name: &str, source| Module {
+            name: name.into(),
+            source,
+        };
+        assert_eq!(
+            found.modules,
+            [
+                module("Kit", true),
+                module("Kit_Icons", true),
+                module("Engine", false)
+            ]
+        );
     }
 
     /// Without a Simulator. The CI job for both platforms also runs the app.

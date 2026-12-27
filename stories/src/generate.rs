@@ -9,13 +9,24 @@ use whit_story::wire::{Field, Type, Value};
 const STAGE: &str = "Stage";
 const NOTE: &str = "// Written by `whit stories` from the stories in Rust.\n";
 
+/// A Swift module that the stories import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Module {
+    pub name: String,
+    /// Built from source, not a binary target, which cannot be testable.
+    pub source: bool,
+}
+
 /// `modules` have the components. This does not import SwiftUI, so that a
 /// component can have the name of one of its views.
-pub fn swift(entries: &[Entry], modules: &[String], stories: &Path) -> String {
+pub fn swift(entries: &[Entry], modules: &[Module], stories: &Path) -> String {
     let staged = stories.join("Stage.swift").is_file();
     let mut out = NOTE.to_owned();
-    for module in modules {
-        writeln!(out, "import {module}").unwrap();
+    for Module { name, source } in modules {
+        // As in tests: Stories builds Debug, which compiles a source module
+        // for testing, so the stories reach its internal declarations.
+        let testable = if *source { "@testable " } else { "" };
+        writeln!(out, "{testable}import {name}").unwrap();
     }
     out += "\n@MainActor let stories: [Story] = [\n";
     for Entry { id, story } in entries.iter().filter(|entry| entry.is_on(Platform::Ios)) {

@@ -2,6 +2,7 @@ import com.android.build.api.dsl.LibraryExtension
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.dsl.KotlinJvmCompilerOptions
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompilationTask
+import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 // This app runs on its own with the sample stories, or as a module that
 // project.gradle adds to the build of your app. There it uses the plugins and
@@ -65,6 +66,14 @@ tasks.withType<KotlinCompilationTask<*>>().configureEach {
     // The stories are also a Rust package, whose build products are not
     // sources. The launcher skips the same directories.
     (this as? PatternFilterable)?.exclude("**/target/**", "**/build/**", "**/.*/**")
+}
+// The stories see the internal declarations of your module, as its own tests
+// do: what the compiler reads from your module is a friend of this one.
+componentModule?.let { module ->
+    val output = module.layout.buildDirectory.get().asFile
+    tasks.withType<KotlinCompile>().configureEach {
+        friendPaths.from(libraries.filter { it.startsWith(output) })
+    }
 }
 
 dependencies {

@@ -1,14 +1,15 @@
 import SwiftUI
 
-/// A count on the brand color.
-public struct Badge: View {
+/// A count on the brand color. It is internal to the package, which the
+/// stories reach as tests do.
+struct Badge: View {
     private let count: Int
 
-    public init(count: Int) {
+    init(count: Int) {
         self.count = count
     }
 
-    public var body: some View {
+    var body: some View {
         Text("\(count)")
             .font(.system(size: 20, weight: .semibold))
             .foregroundStyle(.white)
