@@ -25,7 +25,7 @@ use tokio::time::{Instant, sleep, timeout};
 /// apksim's exit status when it ends the app as unresponsive.
 const ANR: i32 = 3;
 
-/// The display of the profile below, in pixels.
+/// The display of the profile, in pixels.
 const DISPLAY: (u32, u32) = (1080, 1920);
 
 /// Where apksim commits the view for this display: in its center.
@@ -38,7 +38,7 @@ const BOUNDS: [u32; 4] = [
 
 fn profile(locale: &str) -> String {
     serde_json::json!({
-        "name": "whit", "width": 1080, "height": 1920, "densityDpi": 480, "locale": locale,
+        "name": "whit", "width": DISPLAY.0, "height": DISPLAY.1, "densityDpi": 480, "locale": locale,
         "night": false, "fontScale": 1.0, "refreshRate": 60, "apiLevel": 37, "systemBars": false,
     })
     .to_string()
