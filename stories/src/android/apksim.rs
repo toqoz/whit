@@ -5,6 +5,7 @@ use crate::{
     process::{Env, Failure, Group, capture},
     report::Reporter,
     session::{Cleanup, Ending, Session, Trace, caught},
+    stage::PIXELS,
     viewer::random_hex,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -24,8 +25,16 @@ use tokio::time::{Instant, sleep, timeout};
 /// apksim's exit status when it ends the app as unresponsive.
 const ANR: i32 = 3;
 
-/// Where apksim commits the view for this display.
-const BOUNDS: [u32; 4] = [60, 672, 960, 576];
+/// The display of the profile below, in pixels.
+const DISPLAY: (u32, u32) = (1080, 1920);
+
+/// Where apksim commits the view for this display: in its center.
+const BOUNDS: [u32; 4] = [
+    (DISPLAY.0 - PIXELS.0) / 2,
+    (DISPLAY.1 - PIXELS.1) / 2,
+    PIXELS.0,
+    PIXELS.1,
+];
 
 fn profile(locale: &str) -> String {
     serde_json::json!({

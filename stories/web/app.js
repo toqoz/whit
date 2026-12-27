@@ -63,6 +63,12 @@
   // Both apps start on the pad and list it only in the sample.
   const PAD = 'position-pad';
 
+  // The stage from the style of the page, at three pixels per point.
+  const style = getComputedStyle(document.body);
+  const [stageWidth, stageHeight] = ['--stage-width', '--stage-height'].map(name => Number(style.getPropertyValue(name)));
+  const SCALE = 3;
+  document.querySelector('.spec').textContent = `${stageWidth} × ${stageHeight} · @${SCALE}×`;
+
   // A preview owns its socket, decoder, contact and acknowledgement queue.
   // The two platforms share the layout, scale and selected story.
   function preview(platform) {
@@ -72,6 +78,8 @@
     card.setAttribute('aria-label', name + ' preview');
     const el = field => card.querySelector('[data-field="' + field + '"]');
     const canvas = el('screen');
+    canvas.width = stageWidth * SCALE;
+    canvas.height = stageHeight * SCALE;
     el('name').textContent = name;
     el('reset').setAttribute('aria-label', 'Reset ' + name);
     document.querySelector('.previews').append(card);

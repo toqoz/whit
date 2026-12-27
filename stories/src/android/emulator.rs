@@ -4,6 +4,7 @@ use crate::{
     bridge::{Ended, Source},
     process::{Cancelled, Env, Failure, Group, capture},
     session::{Cleanup, Ending, Session, Trace, caught},
+    stage::PIXELS,
     viewer::random_hex,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -264,7 +265,7 @@ async fn create(
     capture(command, Duration::from_secs(120))
         .await
         .context("avdmanager failed")?;
-    // Shrink the virtual display itself, keeping the pad at 960 x 576.
+    // Shrink the virtual display itself, with room for a pad of stage::PIXELS.
     let config = avd.join("config.ini");
     let geometry = [
         ("hw.lcd.width", "1008"),
@@ -377,13 +378,17 @@ async fn show(
         let mut endpoint = None;
         for _ in 0..120 {
             text = adb.file("bounds").await;
-            if let Some(([_, _, 960, 576], name)) = view(&text) {
+            if let Some(([_, _, width, height], name)) = view(&text)
+                && (width, height) == PIXELS
+            {
                 endpoint = Some(format!("localabstract:{name}"));
                 break;
             }
             sleep(Duration::from_millis(250)).await;
         }
-        let endpoint = endpoint.with_context(|| format!("no 960x576 Compose view: {text}"))?;
+        let (width, height) = PIXELS;
+        let endpoint =
+            endpoint.with_context(|| format!("no {width}x{height} Compose view: {text}"))?;
         let stories = adb.file("stories.json").await;
         let socket = work.join(format!("stage-{}.sock", random_hex(4)?));
         let forward = format!("localfilesystem:{}", socket.display());

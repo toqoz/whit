@@ -110,7 +110,7 @@ fn read_frame(src: &mut impl Read) -> io::Result<Frame> {
     let width = u32::from_le_bytes(header[..4].try_into().unwrap());
     let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
     // A full display frame must never reach the page.
-    if (width, height) != (960, 576) {
+    if (width, height) != crate::stage::PIXELS {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unexpected crop {width} x {height}"),
