@@ -75,14 +75,10 @@ impl Device {
             device.locale = locale;
         }
         if let Some(timezone) = settings.timezone {
-            // A wrong name silently becomes GMT on both platforms.
-            let valid = !timezone.starts_with('/')
-                && !timezone
-                    .split('/')
-                    .any(|part| part.is_empty() || part == "..")
-                && Path::new(ZONES).join(&timezone).is_file();
+            // A wrong name does not fail: Android silently uses GMT and iOS
+            // the zone of the Mac.
             ensure!(
-                valid,
+                is_zone(&timezone),
                 "`device.timezone` is {timezone:?}, which is not in {ZONES}. Use a name \
                  such as \"UTC\" or \"Asia/Tokyo\""
             );
@@ -98,6 +94,29 @@ impl Device {
 }
 
 const ZONES: &str = "/usr/share/zoneinfo";
+
+/// Whether the time zone database has exactly this name. Each part must be
+/// an entry with the same case, because the disk of a Mac ignores case and
+/// the devices do not, and the file must be a zone, not a table such as
+/// `zone.tab`.
+fn is_zone(name: &str) -> bool {
+    let mut path = PathBuf::from(ZONES);
+    for part in name.split('/') {
+        let listed = fs::read_dir(&path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| entry.file_name() == part);
+        if !listed || part.is_empty() || part == "." || part == ".." {
+            return false;
+        }
+        path.push(part);
+    }
+    let mut magic = [0; 4];
+    fs::File::open(&path)
+        .and_then(|mut file| io::Read::read_exact(&mut file, &mut magic))
+        .is_ok_and(|()| &magic == b"TZif")
+}
 
 /// A command for each platform that runs before Stories builds it, such as
 /// one that generates sources. Each is a program and its arguments.
@@ -550,6 +569,8 @@ android = "ui"
             device("[device]\nlocale = \"ja\"\n").unwrap().timezone,
             "UTC"
         );
+        let deep = device("[device]\ntimezone = \"America/Argentina/Buenos_Aires\"\n");
+        assert_eq!(deep.unwrap().timezone, "America/Argentina/Buenos_Aires");
         for (text, problem) in [
             ("locale = \"ja_JP\"", "language tag"),
             ("locale = \"en-US; rm\"", "language tag"),
@@ -558,6 +579,11 @@ android = "ui"
             ("timezone = \"../../etc/passwd\"", "zoneinfo"),
             ("timezone = \"/usr/share/zoneinfo/UTC\"", "zoneinfo"),
             ("timezone = \"Asia\"", "zoneinfo"),
+            ("timezone = \"utc\"", "zoneinfo"),
+            ("timezone = \"asia/tokyo\"", "zoneinfo"),
+            ("timezone = \"Asia/./Tokyo\"", "zoneinfo"),
+            ("timezone = \"Asia//Tokyo\"", "zoneinfo"),
+            ("timezone = \"zone.tab\"", "zoneinfo"),
             ("night = true", "night"),
         ] {
             let error = format!("{:#}", device(&format!("[device]\n{text}\n")).unwrap_err());
