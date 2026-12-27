@@ -198,6 +198,9 @@ stories() {
         WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/reuse" \
             caffeinate -du whit stories doctor --smoke --only ios 2>&1 | tee reuse.log
         grep -Fx '[ios] Reused the installed app' reuse.log
+        # A tall stage: drawing, crops and touches at other positions.
+        WHIT_TEST_STAGE=240x400 WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/tall" \
+            caffeinate -du whit stories doctor --smoke
         # An app with its own package and Gradle build, on the same iPhone.
         cd "$root/examples/stories"
         WHIT_STORIES_SCREENS="$WHIT_STORIES_SCREENS/example" \

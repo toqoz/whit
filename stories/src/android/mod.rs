@@ -8,6 +8,7 @@ use crate::{
     Android,
     bridge::{self, Ended, Source},
     session::{Ending, Session, Trace},
+    stage::Stage,
 };
 use anyhow::{Context, Result, bail};
 use std::{
@@ -89,10 +90,14 @@ impl std::error::Error for NoFrame {}
 
 /// Identify ourselves and wait for a complete frame. An open socket does not
 /// imply a visible app.
-async fn connect(mut stream: UnixStream, token: &str) -> Result<(Arc<Source>, Ended)> {
+async fn connect(
+    mut stream: UnixStream,
+    token: &str,
+    stage: Stage,
+) -> Result<(Arc<Source>, Ended)> {
     writeln!(stream, "{token}").context(NoFrame)?;
     let pixels = stream.try_clone()?;
-    let (source, ended) = bridge::connect(pixels, Controls(stream), None);
+    let (source, ended) = bridge::connect(pixels, Controls(stream), None, stage);
     match timeout(Duration::from_secs(20), source.first_frame()).await {
         Ok(true) => Ok((source, ended)),
         _ => {

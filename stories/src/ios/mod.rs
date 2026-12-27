@@ -274,6 +274,9 @@ async fn start(
     launcher.set("SIMCTL_CHILD_TZ", &device.timezone);
     let languages = format!("({})", device.locale);
     let locale = device.apple_locale();
+    // The app reads the stage from its arguments too.
+    let stage = session.sources.stage;
+    let (width, height) = (stage.width.to_string(), stage.height.to_string());
     let args = [
         "launch",
         udid,
@@ -282,6 +285,10 @@ async fn start(
         &languages,
         "-AppleLocale",
         &locale,
+        "-WhitStageWidth",
+        &width,
+        "-WhitStageHeight",
+        &height,
     ];
     let launch = cancel
         .guard(async {
@@ -313,7 +320,12 @@ async fn start(
         .write(true)
         .custom_flags(nonblock)
         .open(pipe)?;
-    let (source, mut ended) = bridge::connect(pixels, controls, Some(Box::new(view)));
+    let (source, mut ended) = bridge::connect(
+        pixels,
+        controls,
+        Some(Box::new(view)),
+        session.sources.stage,
+    );
     owned.host = Some((group, Arc::clone(&source)));
     session.publish(source, fs::read_to_string(docs.join("stories.json")))?;
     let reason = cancel.guard(async { Ok(ended.wait().await) }).await?;

@@ -8,9 +8,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// The stage of every story, in points. The launcher has the same size in
-// stage.rs, and the Mac host crops what the app reports for it.
-static const CGSize LiveStage = {320, 192};
+// The stage of every story, in points, from the arguments of the launch. The
+// Mac host crops what the app reports for it.
+static CGSize liveStage(void) {
+    NSUserDefaults *arguments = NSUserDefaults.standardUserDefaults;
+    NSInteger width = [arguments integerForKey:@"WhitStageWidth"];
+    NSInteger height = [arguments integerForKey:@"WhitStageHeight"];
+    return width > 0 && height > 0 ? CGSizeMake(width, height) : CGSizeMake(320, 192);
+}
 
 static UIColor *padColor(unsigned rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
@@ -270,7 +275,7 @@ static void traceStory(char event) {
     mounts++;
     _component = component;
     [self addChildViewController:component];
-    component.view.frame = CGRectMake(0, 0, LiveStage.width, LiveStage.height);
+    component.view.frame = (CGRect){CGPointZero, liveStage()};
     [self.view addSubview:component.view];
     [component didMoveToParentViewController:self];
     [self.view setNeedsLayout];
@@ -290,7 +295,7 @@ static void traceStory(char event) {
     [_pad removeFromSuperview];
     _pad = nil;
     mounts++;
-    _pad = [[LivePad alloc] initWithFrame:CGRectMake(0, 0, LiveStage.width, LiveStage.height)];
+    _pad = [[LivePad alloc] initWithFrame:(CGRect){CGPointZero, liveStage()}];
     [self.view addSubview:_pad];
     [self.view setNeedsLayout];
     sessionState();
@@ -306,8 +311,13 @@ static void traceStory(char event) {
     CGRect bounds = self.view.bounds;
     UIView *stage = _pad;
     if (_component) stage = _component.view;
-    stage.center = CGPointMake(round(CGRectGetMidX(bounds) * scale) / scale,
-                               round(CGRectGetMidY(bounds) * scale) / scale);
+    // Put the origin, not the center, on a pixel, so that a stage with an
+    // odd size in pixels is not off by half of one.
+    CGSize size = stage.bounds.size;
+    CGRect frame = stage.frame;
+    frame.origin = CGPointMake(round((CGRectGetMidX(bounds) - size.width / 2) * scale) / scale,
+                               round((CGRectGetMidY(bounds) - size.height / 2) * scale) / scale);
+    stage.frame = frame;
     CGRect crop = [stage convertRect:stage.bounds toCoordinateSpace:screen.coordinateSpace];
     NSString *geometry = [NSString stringWithFormat:@"%ld %ld %ld %ld %ld %ld\n",
         lround(screen.bounds.size.width * scale), lround(screen.bounds.size.height * scale),

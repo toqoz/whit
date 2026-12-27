@@ -15,8 +15,8 @@
       --line: 1px solid #dfe3ea;
       --muted: #606c7e;
       --width: min(1136px, 94%);
-      /* The stage of every story, in points. The launcher has the same size in
-         stage.rs, and app.js sizes each canvas from it. */
+      /* The stage of every story, in points. The launcher writes the size of
+         the session here, and app.js sizes each canvas from it. */
       --stage-width: 320;
       --stage-height: 192;
     }
@@ -73,7 +73,8 @@
       grid-template-columns: minmax(0,1fr);
       place-items: center;
       padding: 22px 12px;
-      min-height: 356px;
+      /* Room for the canvas at 1.5×. */
+      min-height: calc(var(--stage-height) * 1.5px + 68px);
       border-block: var(--line);
       background: radial-gradient(#d9dee6 .78px, transparent 1px) center/16px 16px #f4f6f9;
     }
@@ -102,7 +103,7 @@
     @media (max-width: 940px) { .toolbar { gap: 10px; padding: 14px; } .platform { gap: 6px; } }
     @media (max-width: 819px) {
       .previews { grid-template-columns: minmax(0,1fr); gap: 18px; }
-      .stage { min-height: 250px; }
+      .stage { min-height: calc(var(--stage-height) * 1px + 58px); }
     }
     @media (max-width: 540px) {
       .masthead { height: 56px; }

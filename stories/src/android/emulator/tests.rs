@@ -125,6 +125,14 @@ async fn shows_the_app_on_a_device_that_it_removes() {
         calls.contains("--es locale en-US --es timezone UTC"),
         "{calls}"
     );
+    assert!(
+        calls.contains("--ei stageWidth 320 --ei stageHeight 192"),
+        "{calls}"
+    );
+    assert!(
+        calls.contains("wm size 1008x1104") && calls.contains("wm density 480"),
+        "{calls}"
+    );
 }
 
 #[tokio::test]
@@ -180,4 +188,12 @@ async fn a_failed_boot_or_a_foreign_emulator_never_gets_the_app() {
     );
     assert_clean(&tools, &ending);
     assert_eq!(count(&tools.calls(), "install"), 0);
+}
+
+#[test]
+fn the_display_fits_the_stage() {
+    assert_eq!(display(Stage::default()), (1008, 1104));
+    assert_eq!(display(crate::stage::MAX), (1128, 2448));
+    assert_eq!(display(crate::stage::MIN), (1008, 1104));
+    assert_eq!(display(Stage::new(100, 400).unwrap()), (1008, 1728));
 }

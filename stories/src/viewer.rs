@@ -2,6 +2,7 @@
 use crate::{
     bridge::{Reply, Source, empty},
     report::Platform,
+    stage::Stage,
 };
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
@@ -65,6 +66,21 @@ pub struct Viewer {
     authority: String,
     prefix: String,
     previews: [Mutex<Preview>; 2],
+    page: String,
+}
+
+/// The page, with the stage of the session in its style.
+fn page_for(stage: Stage) -> String {
+    let mut page = include_str!("../web/index.html").to_owned();
+    for (name, default, value) in [("width", 320, stage.width), ("height", 192, stage.height)] {
+        let declared = format!("--stage-{name}: {default};");
+        assert!(
+            page.contains(&declared),
+            "index.html must declare {declared}"
+        );
+        page = page.replacen(&declared, &format!("--stage-{name}: {value};"), 1);
+    }
+    page
 }
 
 /// The server stops when this is dropped.
@@ -87,12 +103,13 @@ pub fn random_hex(bytes: usize) -> io::Result<String> {
 
 impl Viewer {
     /// Serve the page. Platforms that will not start are unavailable at once.
-    pub async fn serve(platforms: &[Platform]) -> io::Result<Serving> {
+    pub async fn serve(platforms: &[Platform], stage: Stage) -> io::Result<Serving> {
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let viewer = Arc::new(Self {
             authority: listener.local_addr()?.to_string(),
             prefix: format!("/{}/", random_hex(16)?),
             previews: Default::default(),
+            page: page_for(stage),
         });
         for platform in Platform::ALL {
             if !platforms.contains(&platform) {
@@ -162,7 +179,7 @@ impl Viewer {
             return empty(404);
         }
         match path {
-            "" => page("text/html", include_str!("../web/index.html")),
+            "" => page("text/html", self.page.clone()),
             "app.js" => page("text/javascript", include_str!("../web/app.js")),
             "stories" => self.json(|_, preview| json!(preview.stories)),
             "sessions" => self.json(|platform, preview| match preview.state {
@@ -206,6 +223,13 @@ fn page(kind: &str, body: impl Into<Bytes>) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_page_has_the_stage_of_the_session() {
+        let page = page_for(Stage::new(240, 400).unwrap());
+        assert!(page.contains("--stage-width: 240;") && page.contains("--stage-height: 400;"));
+        assert!(page_for(Stage::default()).contains("--stage-width: 320;"));
+    }
     use tokio::{
         io::{AsyncReadExt, AsyncWriteExt},
         net::TcpStream,
@@ -227,7 +251,9 @@ mod tests {
 
     #[tokio::test]
     async fn sides_start_and_fail_independently_behind_a_private_path() {
-        let serving = Viewer::serve(&Platform::ALL).await.unwrap();
+        let serving = Viewer::serve(&Platform::ALL, Stage::default())
+            .await
+            .unwrap();
         let viewer = &serving.viewer;
         let host = format!("Host: {}\r\n", viewer.authority);
         let sessions = format!("{}sessions", viewer.prefix);
@@ -257,7 +283,7 @@ mod tests {
         );
 
         let (pixels, _keep) = io::pipe().unwrap();
-        let (source, _ended) = crate::bridge::connect(pixels, io::sink(), None);
+        let (source, _ended) = crate::bridge::connect(pixels, io::sink(), None, Default::default());
         let stories = manifest(
             r#"[{"id":"button","title":"Button","framework":"SwiftUI","path":"/private"}]"#,
         );

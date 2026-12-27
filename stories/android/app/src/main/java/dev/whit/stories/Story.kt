@@ -18,9 +18,9 @@ import stories.stories
  */
 class Story(val id: String, val title: String, val content: @Composable () -> Unit)
 
-/** The stage of every story, in dp. The launcher has the same size in `stage.rs`. */
-internal const val STAGE_WIDTH = 320
-internal const val STAGE_HEIGHT = 192
+/** The stage of every story, in dp. The launcher passes it when it starts the app. */
+internal var stageWidth = 320
+internal var stageHeight = 192
 /** Pixels per dp, which the profile and the emulator both use. */
 internal const val SCALE = 3
 
@@ -30,7 +30,7 @@ internal fun StoryStage(capture: Modifier, story: Story) {
     // The stories choose the theme. This is only the window behind them. A
     // component that does not fill it is in the middle, as in SwiftUI.
     Box(
-        capture.size(STAGE_WIDTH.dp, STAGE_HEIGHT.dp).background(Color.White),
+        capture.size(stageWidth.dp, stageHeight.dp).background(Color.White),
         contentAlignment = Alignment.Center,
     ) {
         story.content()

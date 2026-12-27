@@ -29,7 +29,7 @@ await page.addInitScript(() => {
     window.addEventListener(type, ({target,detail}) => {
       // A later correct frame must not mask a flash of the iOS home screen.
       if (type === 'whit-frame' && !target[type] && target.closest('[data-platform=ios]')) {
-        target.firstCenter = target.getContext('2d').getImageData(480,288,1,1).data;
+        target.firstCenter = target.getContext('2d').getImageData(target.width/2,target.height/2,1,1).data;
       }
       target[type] = detail;
     }, true);
@@ -44,6 +44,9 @@ const slow = (name, what, since) => {
   if (seconds > 5) console.log(name,'took',seconds.toFixed(1),'s to',what);
 };
 
+// The width of the stage in points, as the page shows it at 1×.
+let stageWidth;
+
 async function marker(name, x, y, rgb, first = false) {
   const started = Date.now();
   await page.waitForFunction(([name,x,y,rgb,first]) => {
@@ -53,9 +56,12 @@ async function marker(name, x, y, rgb, first = false) {
     if (first && !near(c.firstCenter)) throw Error('Unexpected first iOS frame: '+c.firstCenter);
     // The frame may already have arrived. Otherwise read the canvas right
     // after putImageData, even if Chrome pauses animation frame callbacks.
+    // Every frame has the pixels of the stage, at three per point.
+    const style = getComputedStyle(document.body);
+    const w = 3*style.getPropertyValue('--stage-width'), h = 3*style.getPropertyValue('--stage-height');
     function matches() {
-      if (c.width !== 960 || c.height !== 576) return false;
-      return near(c.getContext('2d').getImageData(x*960,y*576,1,1).data);
+      if (c.width !== w || c.height !== h) return false;
+      return near(c.getContext('2d').getImageData(x*w,y*h,1,1).data);
     }
     if (matches()) return true;
     return new Promise((resolve, reject) => {
@@ -76,7 +82,7 @@ async function marker(name, x, y, rgb, first = false) {
     console.error(name, await canvas(name).evaluate((c,[x,y]) => ({
       state: c.closest('section').dataset.state, box:c.getBoundingClientRect().toJSON(),
       input:c['whit-input'], frame:c['whit-frame'],
-      rgba:Array.from(c.getContext('2d').getImageData(x*960,y*576,1,1).data),
+      rgba:Array.from(c.getContext('2d').getImageData(x*c.width,y*c.height,1,1).data),
     }), [x,y]).catch(error => error.message));
     await page.screenshot({path:resolve(out,'failed.png'),fullPage:true,timeout:5000})
       .catch(error => console.error('Failure screenshot:',error.message));
@@ -85,11 +91,20 @@ async function marker(name, x, y, rgb, first = false) {
   slow(name,'draw its marker',started);
 }
 
+// A canvas is as wide as its scale asks, unless its card is narrower.
+async function fits(pad, box, width) {
+  const room = await pad.evaluate(c => {
+    const style = getComputedStyle(c.parentElement);
+    return c.parentElement.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+  });
+  assert.ok(Math.abs(box.width - Math.min(width, room)) < 1, `Expected ${width} px in ${room}, not ${box.width}`);
+}
+
 async function drag(name, width) {
   const pad = canvas(name);
   await pad.scrollIntoViewIfNeeded();
   const box = await pad.boundingBox();
-  if (width) assert.equal(box.width,width);
+  if (width) await fits(pad, box, width);
   const direction = name === 'ios' ? 1 : -1;
   let x, y;
   for (let i=0; i<=4; i++) {
@@ -303,8 +318,9 @@ async function changingPeer() {
   await page.reload();
   await page.click('#size');
   await canvas('android').waitFor();
+  await canvas('android').scrollIntoViewIfNeeded();
   const box = await canvas('android').boundingBox();
-  assert.equal(box.width,480);
+  await fits(canvas('android'), box, stageWidth*1.5);
   assert.equal(await card('ios').getAttribute('data-state'),'Starting');
   const move = x => page.mouse.move(box.x+x*box.width, box.y+box.height/2);
   await move(.25);
@@ -329,18 +345,18 @@ async function sample() {
   if (live.length < requested.length) {
     // Finish what the healthy side can show on its own.
     for (const name of live) {
-      await drag(name,320);
+      await drag(name,stageWidth);
       await reset(name);
       console.log(name, 'verified drag, release and reset');
     }
     return;
   }
-  for (const width of [320,480]) {
-    if (width === 480) await page.click('#size');
+  for (const width of [stageWidth,stageWidth*1.5]) {
+    if (width > stageWidth) await page.click('#size');
     const [a,b] = await Promise.all(platforms.map(name => card(name).boundingBox()));
     assert.ok(a.x+a.width <= b.x && Math.abs(a.y-b.y)<2, 'Expected side-by-side previews');
     for (const name of live) await isolated(name, () => drag(name,width));
-    if (width === 480) await capture('viewer.png');
+    if (width > stageWidth) await capture('viewer.png');
     for (const name of live) await isolated(name, () => reset(name));
     console.log(mode, width, 'px, verified drag, release and reset');
   }
@@ -361,6 +377,13 @@ async function sample() {
 
 try {
   await page.goto(url).catch(() => {throw Error('Viewer failed to open');});
+  const stageHeight = await page.evaluate(() =>
+    Number(getComputedStyle(document.body).getPropertyValue('--stage-height')));
+  stageWidth = await page.evaluate(() =>
+    Number(getComputedStyle(document.body).getPropertyValue('--stage-width')));
+  // Keep both canvases at 1.5× in view, as the default stage is.
+  if (stageHeight > 192)
+    await page.setViewportSize({width:1280,height:840+Math.ceil((stageHeight-192)*1.5)});
   await page.waitForFunction(() => {
     const cards = [...document.querySelectorAll('section[data-platform]')];
     // Finish checking the healthy side even if its peer failed during boot.
