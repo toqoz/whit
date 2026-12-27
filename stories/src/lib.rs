@@ -14,6 +14,7 @@ mod process;
 mod project;
 mod session;
 mod smoke;
+mod stage;
 #[cfg(test)]
 mod testing;
 mod viewer;

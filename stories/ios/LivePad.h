@@ -8,6 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+// The stage of every story, in points. The launcher has the same size in
+// stage.rs, and the Mac host crops what the app reports for it.
+static const CGSize LiveStage = {320, 192};
+
 static UIColor *padColor(unsigned rgb) {
     return [UIColor colorWithRed:((rgb >> 16) & 255) / 255.0
                            green:((rgb >> 8) & 255) / 255.0
@@ -266,7 +270,7 @@ static void traceStory(char event) {
     mounts++;
     _component = component;
     [self addChildViewController:component];
-    component.view.frame = CGRectMake(0, 0, 320, 192);
+    component.view.frame = CGRectMake(0, 0, LiveStage.width, LiveStage.height);
     [self.view addSubview:component.view];
     [component didMoveToParentViewController:self];
     [self.view setNeedsLayout];
@@ -286,7 +290,7 @@ static void traceStory(char event) {
     [_pad removeFromSuperview];
     _pad = nil;
     mounts++;
-    _pad = [[LivePad alloc] initWithFrame:CGRectMake(0, 0, 320, 192)];
+    _pad = [[LivePad alloc] initWithFrame:CGRectMake(0, 0, LiveStage.width, LiveStage.height)];
     [self.view addSubview:_pad];
     [self.view setNeedsLayout];
     sessionState();

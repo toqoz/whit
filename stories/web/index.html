@@ -15,6 +15,10 @@
       --line: 1px solid #dfe3ea;
       --muted: #606c7e;
       --width: min(1136px, 94%);
+      /* The stage of every story, in points. The launcher has the same size in
+         stage.rs, and app.js sizes each canvas from it. */
+      --stage-width: 320;
+      --stage-height: 192;
     }
     header { background: white; border-bottom: var(--line); }
     .masthead, main { width: var(--width); margin: auto; }
@@ -75,8 +79,8 @@
     }
     canvas {
       display: block;
-      width: min(320px, 100%);
-      aspect-ratio: 5/3;
+      width: min(calc(var(--stage-width) * 1px), 100%);
+      aspect-ratio: var(--stage-width) / var(--stage-height);
       height: auto;
       touch-action: none;
       user-select: none;
@@ -84,7 +88,7 @@
       border-radius: 6px;
       box-shadow: 0 4px 10px #10213b12;
     }
-    body:has(#size[aria-pressed="true"]) canvas { width: min(480px, 100%); }
+    body:has(#size[aria-pressed="true"]) canvas { width: min(calc(var(--stage-width) * 1.5px), 100%); }
     /* Reserve the scaled canvas even before its first frame so a live pad below stays put. */
     .stage > * { grid-area: 1 / 1; }
     section:not([data-state="Live"]) canvas, [data-missing] canvas { visibility: hidden; }
@@ -123,7 +127,7 @@
         </svg>
         <span><strong>Whit</strong> Stories</span>
       </div>
-      <span class="spec">320 × 192 · @3×</span>
+      <span class="spec"></span>
     </div>
   </header>
   <main>
@@ -163,7 +167,7 @@
         </div>
         <div class="stage">
           <div class="placeholder"></div>
-          <canvas data-field="screen" width="960" height="576" aria-describedby="guide"></canvas>
+          <canvas data-field="screen" aria-describedby="guide"></canvas>
         </div>
         <dl>
           <div><dt>Position (x, y)</dt><dd data-field="xy">—</dd></div>

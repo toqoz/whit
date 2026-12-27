@@ -57,8 +57,8 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import kotlin.concurrent.thread
 
-private const val W = 960
-private const val H = 576
+private const val W = STAGE_WIDTH * SCALE
+private const val H = STAGE_HEIGHT * SCALE
 private fun ms() = SystemClock.elapsedRealtimeNanos() / 1e6
 
 // A boot-time configuration change can replace the Activity even after the
@@ -321,7 +321,7 @@ class StoryActivity : ComponentActivity() {
             main.postDelayed({ if (!closed) publishBounds(endpoint) }, 100)
             return
         }
-        check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == 3f)
+        check(pad.isHardwareAccelerated && pad.resources.displayMetrics.density == SCALE.toFloat())
         val p = IntArray(2)
         pad.getLocationOnScreen(p)
         val bounds = "${p[0]} ${p[1]} ${pad.width} ${pad.height}"
