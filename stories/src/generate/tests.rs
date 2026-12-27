@@ -91,12 +91,15 @@ fn app() -> Tools {
 #[test]
 fn swift_takes_the_types_from_the_component() {
     let tools = app();
-    let modules = ["Kit".to_owned()];
+    let modules = [Module {
+        name: "Kit".into(),
+        source: true,
+    }];
     let write = |stories| swift(&entries(stories), &modules, &tools.path("stories"));
     assert_eq!(
         write(vec![notice()]),
         r#"// Written by `whit stories` from the stories in Rust.
-import Kit
+@testable import Kit
 
 @MainActor let stories: [Story] = [
     Story("story-0", "Costs $5") { StoryState("“$a” \"b\"\n\\") { text in StoryState(.veryLoud) { tone in StoryState(nil) { chosen in Notice(text: text, tone: tone, size: .extraLarge, items: [.init(id: 1, label: "One")], ratio: 0.5, in: true, chosen: chosen, onClose: {}) } } } },
@@ -183,7 +186,10 @@ fn a_missing_or_ambiguous_component_is_reported_before_the_build() {
     // It needs no counterpart if the story is for iOS.
     missing.only = Some(Only::Ios);
     assert!(!write(vec![missing.clone()]).unwrap().contains("Rating"));
-    let modules = ["Kit".to_owned()];
+    let modules = [Module {
+        name: "Kit".into(),
+        source: true,
+    }];
     let own = |stories| swift(&entries(stories), &modules, &tools.path("stories"));
     assert!(own(vec![missing.clone()]).contains("Rating()"));
     missing.only = Some(Only::Android);

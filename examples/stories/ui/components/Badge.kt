@@ -13,9 +13,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-/** A count on the brand color. */
+/**
+ * A count on the brand color. It is internal to the module, which the stories
+ * reach as tests do.
+ */
 @Composable
-fun Badge(count: Int, modifier: Modifier = Modifier) {
+internal fun Badge(count: Int, modifier: Modifier = Modifier) {
     BasicText(
         "$count",
         modifier.background(colorResource(R.color.brand), CircleShape).padding(horizontal = 14.dp, vertical = 6.dp),
