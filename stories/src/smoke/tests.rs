@@ -149,7 +149,7 @@ fn connect(platform: Platform) -> std::sync::Arc<bridge::Source> {
         Box::new(view) as Box<dyn Write + Send>
     });
     thread::spawn(|| component(commands, painted));
-    bridge::connect(pixels, controls, view).0
+    bridge::connect(pixels, controls, view, Default::default()).0
 }
 
 /// The real page, server and connections, without a device. Both components
@@ -158,7 +158,7 @@ fn connect(platform: Platform) -> std::sync::Arc<bridge::Source> {
 async fn drive(check: Check<'_>, ios: &[&str], android: &[&str]) -> Result<()> {
     let mut env = Env::current();
     env.set("WHIT_REQUIRE_STORIES", "1");
-    let serving = Viewer::serve(&Platform::ALL).await?;
+    let serving = Viewer::serve(&Platform::ALL, Default::default()).await?;
     for (platform, ids) in [(Platform::Ios, ios), (Platform::Android, android)] {
         let ids: Vec<_> = ids
             .iter()

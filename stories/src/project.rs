@@ -3,6 +3,7 @@ use crate::{
     definitions::Entry,
     process::{Cancel, Env, Group},
     report::Platform,
+    stage::Stage,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
@@ -24,6 +25,7 @@ struct Manifest {
     android: Option<PathBuf>,
     gradle: Option<PathBuf>,
     kotlin_sources: Option<Vec<PathBuf>>,
+    stage: Option<[u32; 2]>,
     #[serde(default)]
     prebuild: Prebuild,
     #[serde(default)]
@@ -138,6 +140,7 @@ pub struct Project {
     pub android: Option<Android>,
     prebuild: Prebuild,
     pub device: Device,
+    pub stage: Stage,
 }
 
 #[derive(Debug)]
@@ -178,6 +181,8 @@ pub struct Sources {
     pub project: Option<Arc<Project>>,
     /// The stories of your app.
     pub stories: Arc<[Entry]>,
+    /// The stage of every story, from `stories.toml` for your app.
+    pub stage: Stage,
 }
 
 impl Sources {
@@ -308,6 +313,11 @@ impl Project {
             android: android.transpose()?,
             prebuild: manifest.prebuild,
             device: Device::read(manifest.device)?,
+            stage: manifest
+                .stage
+                .map_or(Ok(Stage::default()), |[width, height]| {
+                    Stage::new(width, height).context("in `stage`")
+                })?,
             file,
         })
     }
@@ -589,6 +599,26 @@ android = "ui"
             let error = format!("{:#}", device(&format!("[device]\n{text}\n")).unwrap_err());
             assert!(
                 error.contains("stories.toml") && error.contains(problem),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_stage_has_a_default_and_limits() {
+        let stage = |text: &str| -> Result<Stage> {
+            let tools = setup(&format!("{text}\n{COMPLETE}"));
+            Ok(Project::find(&tools.path("app"))?.unwrap().stage)
+        };
+        assert_eq!(stage("").unwrap(), Stage::default());
+        assert_eq!(
+            stage("stage = [240, 400]").unwrap(),
+            Stage::new(240, 400).unwrap()
+        );
+        for text in ["stage = [400, 240]", "stage = [240]", "stage = \"240x400\""] {
+            let error = format!("{:#}", stage(text).unwrap_err());
+            assert!(
+                error.contains("stories.toml") && error.contains("stage"),
                 "{error}"
             );
         }

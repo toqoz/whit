@@ -52,6 +52,7 @@ impl Tools {
             dir: self.path("sources"),
             project: None,
             stories: Arc::new([]),
+            stage: Default::default(),
         }
     }
 
@@ -140,7 +141,7 @@ pub async fn until_live(
     run: impl AsyncFnOnce(&Session<'_>) -> Ending,
     live: impl AsyncFnOnce(),
 ) -> (Ending, bool) {
-    let serving = Viewer::serve(&[platform]).await.unwrap();
+    let serving = Viewer::serve(&[platform], sources.stage).await.unwrap();
     let viewer = &*serving.viewer;
     let (canceller, cancel) = cancellation();
     let log = &Reporter::new(platform, false, None);

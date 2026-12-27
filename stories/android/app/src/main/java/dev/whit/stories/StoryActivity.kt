@@ -57,8 +57,8 @@ import java.util.concurrent.TimeUnit
 import java.util.zip.Deflater
 import kotlin.concurrent.thread
 
-private const val W = STAGE_WIDTH * SCALE
-private const val H = STAGE_HEIGHT * SCALE
+private val W get() = stageWidth * SCALE
+private val H get() = stageHeight * SCALE
 private fun ms() = SystemClock.elapsedRealtimeNanos() / 1e6
 
 // A boot-time configuration change can replace the Activity even after the
@@ -179,6 +179,9 @@ class StoryActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setShowWhenLocked(true)
         setTurnScreenOn(true)
+        // The size of the stage, which the launcher checks in every frame.
+        stageWidth = intent.getIntExtra("stageWidth", stageWidth)
+        stageHeight = intent.getIntExtra("stageHeight", stageHeight)
         // The launcher sets these on every runtime, so that both platforms
         // show the same text and dates. Compose reads the configuration of
         // these resources.

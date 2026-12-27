@@ -39,6 +39,7 @@ async fn launch_with(
         dir: env!("CARGO_MANIFEST_DIR").into(),
         project: None,
         stories: Arc::new([]),
+        stage: Default::default(),
     };
     launch_from(tools, &sources, temporary, smoke, live).await
 }
@@ -383,7 +384,10 @@ async fn the_app_starts_with_the_locale_and_time_zone_of_the_project() {
     };
     let (_, launch) = launched(&sources).await;
     assert!(
-        launch.ends_with(" dev.whit.stories -AppleLanguages (en-US) -AppleLocale en_US TZ=UTC\n"),
+        launch.ends_with(
+            " dev.whit.stories -AppleLanguages (en-US) -AppleLocale en_US \
+             -WhitStageWidth 320 -WhitStageHeight 192 TZ=UTC\n"
+        ),
         "{launch}"
     );
     // Only the launch changes, so the installed app stays.
@@ -397,7 +401,8 @@ async fn the_app_starts_with_the_locale_and_time_zone_of_the_project() {
     let (installs, launch) = launched(&sources).await;
     assert_eq!(installs, 0);
     assert!(
-        launch.ends_with(" -AppleLanguages (ja-JP) -AppleLocale ja_JP TZ=Asia/Tokyo\n"),
+        launch.contains(" -AppleLanguages (ja-JP) -AppleLocale ja_JP ")
+            && launch.ends_with(" TZ=Asia/Tokyo\n"),
         "{launch}"
     );
 }

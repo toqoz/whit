@@ -5,7 +5,7 @@ use crate::{
     process::{Env, Failure, Group, capture},
     report::Reporter,
     session::{Cleanup, Ending, Session, Trace, caught},
-    stage::PIXELS,
+    stage::{self, SCALE, Stage},
     viewer::random_hex,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -25,20 +25,23 @@ use tokio::time::{Instant, sleep, timeout};
 /// apksim's exit status when it ends the app as unresponsive.
 const ANR: i32 = 3;
 
-/// The display of the profile, in pixels.
-const DISPLAY: (u32, u32) = (1080, 1920);
+/// The display of the profile, in pixels. The largest stage fills it.
+const DISPLAY: (u32, u32) = (stage::MAX.width * SCALE, stage::MAX.height * SCALE);
 
 /// Where apksim commits the view for this display: in its center.
-const BOUNDS: [u32; 4] = [
-    (DISPLAY.0 - PIXELS.0) / 2,
-    (DISPLAY.1 - PIXELS.1) / 2,
-    PIXELS.0,
-    PIXELS.1,
-];
+fn committed(stage: Stage) -> [u32; 4] {
+    let (width, height) = stage.pixels();
+    [
+        (DISPLAY.0 - width) / 2,
+        (DISPLAY.1 - height) / 2,
+        width,
+        height,
+    ]
+}
 
 fn profile(locale: &str) -> String {
     serde_json::json!({
-        "name": "whit", "width": DISPLAY.0, "height": DISPLAY.1, "densityDpi": 480, "locale": locale,
+        "name": "whit", "width": DISPLAY.0, "height": DISPLAY.1, "densityDpi": SCALE * 160, "locale": locale,
         "night": false, "fontScale": 1.0, "refreshRate": 60, "apiLevel": 37, "systemBars": false,
     })
     .to_string()
@@ -177,6 +180,7 @@ async fn start(
     );
     let profile = work.join("profile.json");
     let device = session.sources.device();
+    let stage = session.sources.stage;
     fs::write(&profile, self::profile(&device.locale))?;
     session.log.mark("boot_start");
     let output = File::create(log)?;
@@ -200,6 +204,8 @@ async fn start(
             "timezone",
             &device.timezone,
         ])
+        .args(["--ei", "stageWidth", &stage.width.to_string()])
+        .args(["--ei", "stageHeight", &stage.height.to_string()])
         .env("ANDROID_CLI_APKSIM", "1")
         .stderr(output.try_clone()?)
         .stdout(output);
@@ -208,7 +214,15 @@ async fn start(
         .insert(Group::spawn(&mut command).context("starting apksim")?);
     let files = root.join("data/data").join(PACKAGE).join("files");
     let endpoint = cancel
-        .guard(endpoint(env, session.log, log, app, root, &files))
+        .guard(endpoint(
+            env,
+            session.log,
+            log,
+            app,
+            root,
+            &files,
+            session.sources.stage,
+        ))
         .await?;
     session.log.mark("boot_end");
     if !endpoint.starts_with('@') {
@@ -218,7 +232,9 @@ async fn start(
         "Booted apksim {}",
         root.file_name().unwrap().display()
     ));
-    let (source, mut ended) = cancel.guard(connect(open(&endpoint)?, token)).await?;
+    let (source, mut ended) = cancel
+        .guard(connect(open(&endpoint)?, token, session.sources.stage))
+        .await?;
     owned.source = Some(Arc::clone(&source));
     session.publish(source, fs::read_to_string(files.join("stories.json")))?;
     let reason = cancel.guard(async { Ok(ended.wait().await) }).await?;
@@ -234,6 +250,7 @@ async fn endpoint(
     app: &mut Group,
     root: &Path,
     files: &Path,
+    stage: Stage,
 ) -> Result<String> {
     let bounds = files.join("bounds");
     // Allow the CLI to fetch its pack on first use.
@@ -271,7 +288,7 @@ async fn endpoint(
     warmup();
     log.mark("bounds");
     let text = fs::read_to_string(bounds)?;
-    let Some((BOUNDS, name)) = view(&text) else {
+    let Some((_, name)) = view(&text).filter(|(at, _)| *at == committed(stage)) else {
         bail!("unexpected Compose bounds or endpoint");
     };
     if cfg!(target_os = "linux") {

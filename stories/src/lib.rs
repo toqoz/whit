@@ -189,10 +189,20 @@ async fn start(mut env: Env, options: &Options, cancel: Cancel) -> Result<bool> 
         ensure!(requested.contains(&only), "stories.toml has no `{only}`");
         requested = vec![only];
     }
+    // The checks also try another stage with the samples.
+    let stage = match &project {
+        Some(project) => project.stage,
+        None => env
+            .get("WHIT_TEST_STAGE")
+            .map(stage::Stage::parse)
+            .transpose()?
+            .unwrap_or_default(),
+    };
     let mut sources = Sources {
         dir: assets::unpack(&env)?,
         project,
         stories: Arc::new([]),
+        stage,
     };
     let android = if options.emulator {
         Android::Emulator
@@ -271,7 +281,7 @@ impl App {
                 started.retain(|name| *name != Platform::Android);
             }
         }
-        let serving = Viewer::serve(&started).await?;
+        let serving = Viewer::serve(&started, self.sources.stage).await?;
         let viewer = &*serving.viewer;
         // The driver stops the devices once it is done. So does a signal.
         let (canceller, cancel) = cancellation();

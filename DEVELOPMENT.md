@@ -52,7 +52,7 @@ other's app.
 | `input-ios` | `EditBinding`, `FieldText.swift` or the iOS `NoteField` files | A field whose text another screen changes while Japanese is being converted. The Japanese input workflow also runs it on the Intel Mac |
 | `input-android` | `rememberEdit`, `FieldText.kt` or the Android `NoteField` files | The same with Gboard on an Android emulator. The workflow also runs it on Linux |
 | `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
-| `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup. Also needs the Android SDK and the Android CLI |
+| `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup, also with a tall stage (`WHIT_TEST_STAGE`, which only the samples read). Also needs the Android SDK and the Android CLI |
 
 [The script](check-mac.sh) is also what the Whit Build, Whit Restore and
 Stories workflows run on a Mac when started by hand. Everything else still

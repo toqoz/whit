@@ -4,7 +4,7 @@ use crate::{
     bridge::{Ended, Source},
     process::{Cancelled, Env, Failure, Group, capture},
     session::{Cleanup, Ending, Session, Trace, caught},
-    stage::PIXELS,
+    stage::{SCALE, Stage},
     viewer::random_hex,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -165,7 +165,10 @@ async fn start(
     );
     let device = &tools::Virtual::read(env)?;
     let name = &format!("whit_{}", random_hex(8)?);
-    cancel.guard(create(env, sdk, home, name, device)).await?;
+    let display = display(session.sources.stage);
+    cancel
+        .guard(create(env, sdk, home, name, device, display))
+        .await?;
 
     log.mark("boot_start");
     let output = File::create(work.join("emulator.log"))?;
@@ -189,7 +192,9 @@ async fn start(
     let emulator = owned
         .emulator
         .insert(Group::spawn(&mut command).context("starting the emulator")?);
-    cancel.guard(boot(env, adb, emulator, name)).await?;
+    cancel
+        .guard(boot(env, adb, emulator, name, display))
+        .await?;
     log.mark("boot_end");
     let info = cancel
         .guard(async { Ok(adb.shell("dumpsys SurfaceFlinger").await?) })
@@ -235,6 +240,7 @@ async fn create(
     home: &Path,
     name: &str,
     device: &tools::Virtual,
+    (width, height): (u32, u32),
 ) -> Result<()> {
     let android = home.join(".android");
     let avds = android.join("avd");
@@ -265,14 +271,15 @@ async fn create(
     capture(command, Duration::from_secs(120))
         .await
         .context("avdmanager failed")?;
-    // Shrink the virtual display itself, with room for a pad of stage::PIXELS.
+    // Size the virtual display itself for the stage.
     let config = avd.join("config.ini");
+    let skin = format!("{width}x{height}");
     let geometry = [
-        ("hw.lcd.width", "1008"),
-        ("hw.lcd.height", "1104"),
-        ("hw.lcd.density", "480"),
-        ("skin.name", "1008x1104"),
-        ("skin.path", "1008x1104"),
+        ("hw.lcd.width", width.to_string()),
+        ("hw.lcd.height", height.to_string()),
+        ("hw.lcd.density", DENSITY.to_string()),
+        ("skin.name", skin.clone()),
+        ("skin.path", skin),
     ];
     let mut text = String::new();
     for line in fs::read_to_string(&config)
@@ -293,7 +300,23 @@ async fn create(
     Ok(())
 }
 
-async fn boot(env: &Env, adb: &Adb<'_>, emulator: &mut Group, name: &str) -> Result<()> {
+/// The density of the display: `SCALE` pixels per dp.
+const DENSITY: u32 = SCALE * 160;
+
+/// The display for a stage, in pixels: 16 dp more across and 176 dp more
+/// down, for the system bars, so 1008 × 1104 for the default stage.
+fn display(stage: Stage) -> (u32, u32) {
+    let (width, height) = stage.pixels();
+    (width + 16 * SCALE, height + 176 * SCALE)
+}
+
+async fn boot(
+    env: &Env,
+    adb: &Adb<'_>,
+    emulator: &mut Group,
+    name: &str,
+    (width, height): (u32, u32),
+) -> Result<()> {
     let limit = env
         .get("WHIT_ANDROID_BOOT_SECONDS")
         .and_then(|text| text.parse().ok())
@@ -331,14 +354,14 @@ async fn boot(env: &Env, adb: &Adb<'_>, emulator: &mut Group, name: &str) -> Res
         "another emulator answered on our port"
     );
     for command in [
-        "input keyevent KEYCODE_WAKEUP",
-        "wm dismiss-keyguard",
-        "settings put system screen_off_timeout 1800000",
-        "wm user-rotation lock 0",
-        "wm size 1008x1104",
-        "wm density 480",
+        "input keyevent KEYCODE_WAKEUP".into(),
+        "wm dismiss-keyguard".into(),
+        "settings put system screen_off_timeout 1800000".into(),
+        "wm user-rotation lock 0".into(),
+        format!("wm size {width}x{height}"),
+        format!("wm density {DENSITY}"),
     ] {
-        adb.shell(command)
+        adb.shell(&command)
             .await
             .with_context(|| format!("{command} failed"))?;
     }
@@ -369,8 +392,12 @@ async fn show(
         let device = session.sources.device();
         let start = format!(
             "am start -W -n {PACKAGE}/.StoryActivity --es session {token} --es capture {capture} \
-             --ez recreate {recreate} --es locale {} --es timezone {}",
-            device.locale, device.timezone
+             --ez recreate {recreate} --es locale {} --es timezone {} \
+             --ei stageWidth {} --ei stageHeight {}",
+            device.locale,
+            device.timezone,
+            session.sources.stage.width,
+            session.sources.stage.height
         );
         adb.run(&["shell", &start], 60).await?;
         session.log.mark("launched");
@@ -379,14 +406,14 @@ async fn show(
         for _ in 0..120 {
             text = adb.file("bounds").await;
             if let Some(([_, _, width, height], name)) = view(&text)
-                && (width, height) == PIXELS
+                && (width, height) == session.sources.stage.pixels()
             {
                 endpoint = Some(format!("localabstract:{name}"));
                 break;
             }
             sleep(Duration::from_millis(250)).await;
         }
-        let (width, height) = PIXELS;
+        let (width, height) = session.sources.stage.pixels();
         let endpoint =
             endpoint.with_context(|| format!("no {width}x{height} Compose view: {text}"))?;
         let stories = adb.file("stories.json").await;
@@ -395,7 +422,8 @@ async fn show(
         adb.run(&["forward", "--no-rebind", &forward, &endpoint], 20)
             .await?;
         owned.forward = Some(forward);
-        let (source, ended) = connect(UnixStream::connect(socket)?, token).await?;
+        let (source, ended) =
+            connect(UnixStream::connect(socket)?, token, session.sources.stage).await?;
         owned.source = Some(Arc::clone(&source));
         session.publish(source, Ok(stories))?;
         Ok(ended)

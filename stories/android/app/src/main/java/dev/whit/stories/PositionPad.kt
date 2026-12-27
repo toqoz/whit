@@ -53,7 +53,7 @@ fun PositionPad(modifier: Modifier, state: PositionPadState, onContact: (phase: 
     }
 
     Canvas(
-        modifier.size(STAGE_WIDTH.dp, STAGE_HEIGHT.dp)
+        modifier.size(stageWidth.dp, stageHeight.dp)
             .onSizeChanged { bounds = it }
             .pointerInteropFilter { event ->
                 // Keep the original finger even when Android reorders pointer indices.
@@ -83,7 +83,7 @@ fun PositionPad(modifier: Modifier, state: PositionPadState, onContact: (phase: 
             },
     ) {
         drawRect(Color(0xFF101725))
-        for (y in 16 until STAGE_HEIGHT step 16) for (x in 16 until STAGE_WIDTH step 16) {
+        for (y in 16 until stageHeight step 16) for (x in 16 until stageWidth step 16) {
             drawCircle(Color(0xFF364156), .8f * density, Offset(x * density, y * density))
         }
         // Only the rendered dot is inset. The trace preserves contacts at the edges.

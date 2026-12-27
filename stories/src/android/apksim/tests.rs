@@ -39,6 +39,16 @@ fn reads_where_an_unresponsive_app_was() {
 }
 
 #[test]
+fn the_stage_is_in_the_center_of_the_display() {
+    assert_eq!(committed(Stage::default()), [60, 672, 960, 576]);
+    assert_eq!(committed(crate::stage::MAX), [0, 0, 1080, 1920]);
+    assert_eq!(
+        committed(Stage::new(240, 400).unwrap()),
+        [180, 360, 720, 1200]
+    );
+}
+
+#[test]
 fn removes_only_the_socket_that_it_found() {
     let tools = Tools::new();
     let path = tools.path("s");
@@ -154,7 +164,9 @@ exec sleep 30"#;
         // The locale and time zone that every runtime gets by default.
         let arguments = tools.read("arguments");
         assert!(
-            arguments.ends_with(" --es locale en-US --es timezone UTC\n"),
+            arguments.ends_with(
+                " --es locale en-US --es timezone UTC --ei stageWidth 320 --ei stageHeight 192\n"
+            ),
             "{arguments}"
         );
         assert!(tools.read("profile.json").contains(r#""locale":"en-US""#));

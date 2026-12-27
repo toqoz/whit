@@ -1,5 +1,6 @@
 //! Relay one native component to one page. The page gets the newest complete
 //! frame and the component gets its touches.
+use crate::stage::Stage;
 use bytes::{Bytes, BytesMut};
 use futures_util::{SinkExt, StreamExt};
 use http_body_util::Full;
@@ -104,20 +105,23 @@ pub fn empty(code: u16) -> Reply {
         .unwrap()
 }
 
-fn read_frame(src: &mut impl Read) -> io::Result<Frame> {
+/// Read a frame of exactly `crop` pixels.
+fn read_frame(src: &mut impl Read, crop: (u32, u32)) -> io::Result<Frame> {
     let mut header = [0; 40];
     src.read_exact(&mut header)?;
     let width = u32::from_le_bytes(header[..4].try_into().unwrap());
     let height = u32::from_le_bytes(header[4..8].try_into().unwrap());
     // A full display frame must never reach the page.
-    if (width, height) != crate::stage::PIXELS {
+    if (width, height) != crop {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!("unexpected crop {width} x {height}"),
         ));
     }
     let size = u32::from_le_bytes(header[8..12].try_into().unwrap());
-    if size == 0 || size > 3 * 1024 * 1024 {
+    // The apps never send more than the pixels and a little more.
+    let limit = (3 << 20).max(width * height * 4 + 4096);
+    if size == 0 || size > limit {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "invalid deflate size",
@@ -190,10 +194,12 @@ impl Ended {
 }
 
 /// Connect to a component. UIKit takes view commands on a separate pipe.
+/// Every frame must have the pixels of the stage.
 pub fn connect(
     mut pixels: impl Read + Send + 'static,
     controls: impl Write + Send + 'static,
     mut view: Option<Box<dyn Write + Send>>,
+    stage: Stage,
 ) -> (Arc<Source>, Ended) {
     let (publish, frames) = watch::channel(Frame::default());
     let history: History = Arc::new(Mutex::new([(0, 0.); 256]));
@@ -203,7 +209,7 @@ pub fn connect(
     let failed = ended.clone();
     std::thread::spawn(move || {
         for seq in 1.. {
-            match read_frame(&mut pixels) {
+            match read_frame(&mut pixels, stage.pixels()) {
                 Ok(mut frame) => {
                     frame.seq = seq;
                     let (id, ingress) = timestamps.lock().unwrap()[frame.id as usize % 256];
@@ -430,13 +436,21 @@ mod tests {
         data.extend([1.5, 2.0, 2.5].map(f64::to_le_bytes).concat());
         data.extend([1, 2, 3, 4]);
         let mut src = data.as_slice();
-        let frame = read_frame(&mut src).unwrap();
+        let frame = read_frame(&mut src, (960, 576)).unwrap();
         assert_eq!(frame.id, 42);
         assert_eq!((frame.hid, frame.sampled, frame.encoded), (1.5, 2., 2.5));
         let packet = frame.packet();
         assert_eq!(&packet[8..16], &42.0_f64.to_le_bytes());
         assert_eq!(&packet[56..], &[1, 2, 3]);
         assert_eq!(src, &[4]);
+        // Only the crop of the stage passes, whatever its size.
+        let tall = |crop| {
+            let mut data = [720_u32, 1200, 3, 7].map(u32::to_le_bytes).concat();
+            data.extend([0; 24]);
+            data.extend([1, 2, 3]);
+            read_frame(&mut data.as_slice(), crop).is_ok()
+        };
+        assert!(tall((720, 1200)) && !tall((960, 576)));
     }
 
     #[test]
@@ -450,7 +464,7 @@ mod tests {
             let mut data = [w.to_le_bytes(), h.to_le_bytes(), size.to_le_bytes()].concat();
             data.resize(40, 0);
             data.extend([1, 2, 3]);
-            assert!(read_frame(&mut data.as_slice()).is_err());
+            assert!(read_frame(&mut data.as_slice(), (960, 576)).is_err());
         }
     }
 
@@ -458,7 +472,7 @@ mod tests {
     async fn only_a_story_drawn_before_is_sent_again() {
         let (pixels, mut app) = io::pipe().unwrap();
         let (_commands, controls) = io::pipe().unwrap();
-        let (source, _ended) = connect(pixels, controls, None);
+        let (source, _ended) = connect(pixels, controls, None, Stage::default());
         let mut frame = [960_u32, 576, 1, 0].map(u32::to_le_bytes).concat();
         frame.extend([0; 25]);
         let mut frames = source.frames.clone();
@@ -484,7 +498,7 @@ mod tests {
         rustix::io::ioctl_fionbio(&controls, true).unwrap();
         while controls.write(&[b'\n'; 4096]).is_ok() {}
         rustix::io::ioctl_fionbio(&controls, false).unwrap();
-        let (source, _ended) = connect(pixels, controls, None);
+        let (source, _ended) = connect(pixels, controls, None, Stage::default());
         while source.input.try_send(Action::Reset).is_ok() {}
         std::thread::sleep(Duration::from_millis(50));
         while source.input.try_send(Action::Reset).is_ok() {}
