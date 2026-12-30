@@ -1,4 +1,5 @@
 """Exercise real Cargo and UniFFI artifacts, including a target-dependent API."""
+import fcntl
 import os
 import shutil
 from pathlib import Path
@@ -523,6 +524,15 @@ if __name__ == "__main__":
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     os.environ["CARGO_TARGET_DIR"] = str(target)
     target.mkdir(exist_ok=True, parents=True)
+    # Runs that share a target directory take turns, so that one never removes
+    # the fixture of another. The kernel releases the lock when a run ends,
+    # even when it is killed.
+    lock = open(target / "whit-fixture.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"Waiting for another tools/test_build.py that uses {target}", flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
     # Cargo gives a fixture crate the same unit in every directory and records
     # its sources relative to the target directory. A fixture left by a killed
     # run would make an edited fixture look fresh, so remove it first.
