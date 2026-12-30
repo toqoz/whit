@@ -29,11 +29,33 @@ done
 # the first. A CI runner has one job.
 if [[ -z "${CI:-}${CHECK_MAC_LOCKED:-}" ]]; then
     lock="${TMPDIR:-/tmp}/whit-check-mac.lock"
-    # Only the message depends on this probe. The lock below decides the order.
+    # The run that holds the lock writes its PID into the file.
+    holder() {
+        local pid
+        pid=$(cat "$lock" 2>/dev/null) || true
+        echo "check-mac.sh${pid:+ (PID $pid)}"
+    }
+    # Only the messages depend on this probe. The lock below decides the order.
     # Keep the file, as removing it would let a third run lock a new one.
-    lockf -k -s -t 0 "$lock" true ||
-        echo "Waiting for another check-mac.sh on this Mac to finish" >&2
-    CHECK_MAC_LOCKED=1 exec lockf -k "$lock" bash "$(basename "$0")" "$@"
+    ticker=
+    if ! lockf -k -s -t 0 "$lock" true; then
+        echo "Waiting for $(holder) on this Mac to finish" >&2
+        # Say so every minute until this run starts, or lockf ends without it.
+        parent=$$
+        (
+            while sleep 60 && kill -0 "$parent" 2>/dev/null; do
+                echo "Still waiting for $(holder) on this Mac" >&2
+            done
+        ) &
+        ticker=$!
+    fi
+    CHECK_MAC_LOCKED=1 CHECK_MAC_LOCK="$lock" CHECK_MAC_TICKER="$ticker" \
+        exec lockf -k "$lock" bash "$(basename "$0")" "$@"
+fi
+if [[ -n "${CHECK_MAC_LOCK:-}" ]]; then
+    echo "$$" >"$CHECK_MAC_LOCK"
+    [[ -z "${CHECK_MAC_TICKER:-}" ]] || kill "$CHECK_MAC_TICKER" 2>/dev/null || true
+    unset CHECK_MAC_LOCK CHECK_MAC_TICKER
 fi
 
 need() {
