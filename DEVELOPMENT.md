@@ -40,8 +40,11 @@ bash check-mac.sh -v catalog      # print everything, as CI does
 
 It prints each step and the result. When a check fails it prints the end of
 that check's log and where the whole log is. A second run on the same Mac
-stops at once, because both would use the same simulator and replace each
-other's app.
+waits and starts when the first ends, because both would use the same
+simulator and replace each other's app. It prints the PID of the run it
+waits for, and again every minute. A full run takes about 11 to 15 minutes,
+so a run can wait that long. When several runs wait, they start one at a
+time in no set order, and each can wait for all the others.
 
 | Check | Run it after changing | It covers |
 | --- | --- | --- |

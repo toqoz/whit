@@ -25,14 +25,37 @@ done
 [[ ${#checks[@]} -gt 0 ]] || checks=(swift catalog macos canvas input-ios input-android restore stories)
 
 # One run at a time on a Mac. Every run uses the same simulators, and a
-# second one replaces the app the first is testing. A CI runner has one job.
+# second one replaces the app the first is testing, so a second run waits for
+# the first. A CI runner has one job.
 if [[ -z "${CI:-}${CHECK_MAC_LOCKED:-}" ]]; then
-    status=0
-    CHECK_MAC_LOCKED=1 lockf -k -t 0 "${TMPDIR:-/tmp}/whit-check-mac.lock" \
-        bash "$(basename "$0")" "$@" || status=$?
-    # lockf exits with 75 when another process holds the lock.
-    [[ $status -ne 75 ]] || echo "Another check-mac.sh is running on this Mac" >&2
-    exit "$status"
+    lock="${TMPDIR:-/tmp}/whit-check-mac.lock"
+    # The run that holds the lock writes its PID into the file.
+    holder() {
+        local pid
+        pid=$(cat "$lock" 2>/dev/null) || true
+        echo "check-mac.sh${pid:+ (PID $pid)}"
+    }
+    # Only the messages depend on this probe. The lock below decides the order.
+    # Keep the file, as removing it would let a third run lock a new one.
+    ticker=
+    if ! lockf -k -s -t 0 "$lock" true; then
+        echo "Waiting for $(holder) on this Mac to finish" >&2
+        # Say so every minute until this run starts, or lockf ends without it.
+        parent=$$
+        (
+            while sleep 60 && kill -0 "$parent" 2>/dev/null; do
+                echo "Still waiting for $(holder) on this Mac" >&2
+            done
+        ) &
+        ticker=$!
+    fi
+    CHECK_MAC_LOCKED=1 CHECK_MAC_LOCK="$lock" CHECK_MAC_TICKER="$ticker" \
+        exec lockf -k "$lock" bash "$(basename "$0")" "$@"
+fi
+if [[ -n "${CHECK_MAC_LOCK:-}" ]]; then
+    echo "$$" >"$CHECK_MAC_LOCK"
+    [[ -z "${CHECK_MAC_TICKER:-}" ]] || kill "$CHECK_MAC_TICKER" 2>/dev/null || true
+    unset CHECK_MAC_LOCK CHECK_MAC_TICKER
 fi
 
 need() {
