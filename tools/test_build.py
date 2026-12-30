@@ -523,6 +523,11 @@ if __name__ == "__main__":
     target = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve()
     os.environ["CARGO_TARGET_DIR"] = str(target)
     target.mkdir(exist_ok=True, parents=True)
+    # Cargo gives a fixture crate the same unit in every directory and records
+    # its sources relative to the target directory. A fixture left by a killed
+    # run would make an edited fixture look fresh, so remove it first.
+    for leftover in target.glob("whit fixture *"):
+        shutil.rmtree(leftover)
     # WHIT_CONFIG_CASE=<name> runs only that uniffi.toml case.
     if not os.environ.get("WHIT_CONFIG_CASE"):
         with tempfile.TemporaryDirectory(dir=target, prefix="whit fixture ") as tmp:
