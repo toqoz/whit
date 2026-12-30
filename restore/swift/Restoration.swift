@@ -48,7 +48,11 @@ actor Archive {
     /// Encoding (including custom Codable code) and file replacement are
     /// synchronous and can block. Run them on a dedicated serial queue so a
     /// slow disk or encoder never occupies a thread of the cooperative pool.
+    #if canImport(Darwin)
     private let queue = DispatchSerialQueue(label: "whit.restore.archive")
+    #else
+    private let queue = QueueExecutor(label: "whit.restore.archive")
+    #endif
 
     nonisolated var unownedExecutor: UnownedSerialExecutor {
         queue.asUnownedSerialExecutor()
@@ -210,6 +214,24 @@ actor Archive {
         }
     }
 }
+
+#if !canImport(Darwin)
+/// The Dispatch on Linux has no DispatchSerialQueue, which is an executor
+/// itself. Run each job on a serial queue the same way.
+private final class QueueExecutor: SerialExecutor {
+    private let queue: DispatchQueue
+
+    init(label: String) {
+        queue = DispatchQueue(label: label)
+    }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let job = UnownedJob(job)
+        let executor = asUnownedSerialExecutor()
+        queue.async { job.runSynchronously(on: executor) }
+    }
+}
+#endif
 
 @MainActor
 private final class WeakScope {
