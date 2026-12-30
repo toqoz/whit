@@ -63,7 +63,6 @@ fn tools() -> Tools {
     }
     let app = "touch \"$TEST/started\"; exec sleep 30";
     tools.script("android", &format!("{APKSIM_HELP}\n{app}"));
-    tools.script("lsof", "");
     android::apk::tests::fake_build(&tools);
     tools
 }

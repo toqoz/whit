@@ -129,13 +129,6 @@ pub async fn check(env: &mut Env, sources: &Sources, runtime: Android, report: &
                 "Update Android CLI (https://github.com/toqoz/whit/tree/main/stories#setup) or pass --emulator",
             );
         }
-        if cfg!(target_os = "macos") {
-            report.check(
-                env.which("lsof").is_some(),
-                "lsof",
-                "Include /usr/sbin on PATH",
-            );
-        }
         if super::apk::current(sources) {
             report.check(true, "Android Stories APK up to date", "");
             return;
@@ -412,7 +405,6 @@ mod tests {
     async fn apksim_needs_build_tools_only_to_build() {
         let (mut tools, _) = setup();
         tools.env.set("WHIT_GPU", "invalid");
-        tools.script("lsof", "exit 1");
         let report = results(&tools, Android::Apksim).await;
         assert_eq!(report.failures(), ["Android CLI on PATH"]);
         assert!(report.fix("Android CLI on PATH").contains("--emulator"));

@@ -2,7 +2,7 @@
 use super::{PACKAGE, connect, show_tail, view};
 use crate::{
     bridge::Source,
-    process::{Env, Failure, Group, capture},
+    process::Group,
     report::Reporter,
     session::{Cleanup, Ending, Session, Trace, caught},
     stage::{self, SCALE, Stage},
@@ -78,33 +78,44 @@ impl Socket {
     }
 }
 
-/// apksim maps Android's abstract sockets to private names on macOS. Only the
-/// process that owns this instance's control socket can be our app.
-fn mac_socket(table: &str, root: &Path) -> Result<String> {
-    let mut processes: Vec<(&str, Vec<&str>)> = vec![];
-    for row in table.lines() {
-        if let Some(pid) = row.strip_prefix('p') {
-            processes.push((pid, vec![]));
-        } else if let (Some(name), Some((_, names))) = (row.strip_prefix('n'), processes.last_mut())
-        {
-            names.push(name);
+/// apksim maps the abstract socket `name` to `/tmp/ds-abs-PID-HASH.sock` on
+/// macOS, where HASH is the 64-bit FNV-1a hash of the name. Only a process in
+/// the group of our apksim can be our app.
+fn mac_socket(dir: &Path, name: &str, group: i32) -> Result<String> {
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let suffix = format!("-{hash:016x}.sock");
+    let mut matches = vec![];
+    for entry in fs::read_dir(dir)? {
+        let file = entry?.file_name();
+        let Some(pid) = file
+            .to_str()
+            .and_then(|file| file.strip_prefix("ds-abs-")?.strip_suffix(&suffix))
+        else {
+            continue;
+        };
+        let ours = pid
+            .parse()
+            .ok()
+            .and_then(rustix::process::Pid::from_raw)
+            .and_then(|pid| rustix::process::getpgid(Some(pid)).ok())
+            .is_some_and(|pgid| pgid.as_raw_nonzero().get() == group);
+        if ours {
+            matches.push(dir.join(file));
         }
     }
-    let control = root.join("control.sock");
-    let mut matches: Vec<&str> = vec![];
-    for (pid, names) in &processes {
-        if names.iter().any(|name| Path::new(name) == control) {
-            matches.extend(names.iter().copied().filter(|name| {
-                name.strip_prefix(&format!("/tmp/ds-abs-{pid}-"))
-                    .and_then(|rest| rest.strip_suffix(".sock"))
-                    .is_some_and(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_hexdigit()))
-            }));
-        }
-    }
-    let [path] = matches[..] else {
-        bail!("expected exactly one app socket for this apksim process");
+    let [path] = &matches[..] else {
+        bail!(
+            "expected one socket {}/ds-abs-PID{suffix} from this apksim process, found {}. \
+             A version of Android CLI other than 1.1.17205650 may name its sockets differently",
+            dir.display(),
+            matches.len()
+        );
     };
-    Ok(path.to_owned())
+    path.to_str()
+        .map(str::to_owned)
+        .context("unexpected socket path")
 }
 
 #[derive(Default)]
@@ -215,11 +226,9 @@ async fn start(
     let files = root.join("data/data").join(PACKAGE).join("files");
     let endpoint = cancel
         .guard(endpoint(
-            env,
             session.log,
             log,
             app,
-            root,
             &files,
             session.sources.stage,
         ))
@@ -244,11 +253,9 @@ async fn start(
 /// Wait for the app's first commit and find its socket. The marks time the
 /// steps for `--benchmark`.
 async fn endpoint(
-    env: &Env,
     log: &Reporter,
     app_log: &Path,
     app: &mut Group,
-    root: &Path,
     files: &Path,
     stage: Stage,
 ) -> Result<String> {
@@ -294,15 +301,7 @@ async fn endpoint(
     if cfg!(target_os = "linux") {
         return Ok(format!("@{name}"));
     }
-    let mut command = env.command("lsof");
-    command.args(["-n", "-a", "-g", &app.id().to_string(), "-U", "-Fpn"]);
-    let table = capture(command, Duration::from_secs(5)).await;
-    log.mark(match table {
-        Ok(_) => "lsof",
-        Err(Failure::Timeout(_)) => "lsof_timeout",
-        Err(_) => "lsof_failed",
-    });
-    mac_socket(&table.context("lsof failed")?.stdout, root)
+    mac_socket(Path::new("/tmp"), name, app.id())
 }
 
 /// apksim's own line about an ANR, such as `process=dev.whit.stories

@@ -270,8 +270,9 @@ nothing and starts no device. Your own stories also need Cargo.
 Android runs in **apksim**, an experimental Android CLI pack that starts
 the app as a local process with no virtual device. Stories enables it for
 its own process, and the first launch can download it. Stories relies on
-the instance layout of Android CLI 1.1.17205650, so a newer version may
-need changes here. Use `--emulator` for system services, Activity lifecycle
+the instance layout of Android CLI 1.1.17205650, and on macOS on how it names
+the socket of the app: `/tmp/ds-abs-PID-HASH.sock`, with the FNV-1a hash of
+the socket's name. A newer version may need changes here. Use `--emulator` for system services, Activity lifecycle
 and Android 16 itself. That route needs these packages, with `x86_64` in
 place of `arm64-v8a` on Linux.
 
@@ -379,11 +380,9 @@ benchmark. Its line names the failure and the last line counts them.
 | --- | --- |
 | `anr` | apksim ended the app as unresponsive before its first view |
 | `exited` | apksim stopped for another reason before the first view |
-| `lsof_timeout` | Finding the app's socket took more than 5 seconds |
-| `lsof_failed` | Finding the app's socket failed in another way |
 | `other` | Anything else, such as a missing frame or press |
 
-Only apksim reports the first four, so iOS and the emulator report every
+Only apksim reports the first two, so iOS and the emulator report every
 failure as `other`. After an `anr`, a line from apksim says how long the main
 thread did not respond and what it was running (`main_top`).
 
