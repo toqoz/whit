@@ -2,23 +2,32 @@ use super::*;
 use crate::testing::Tools;
 
 #[test]
-fn accepts_one_socket_from_the_owner_of_this_control_socket() {
-    let root = Path::new("/example/run/whit-a");
-    let app = "p31\nn/example/run/whit-a/control.sock\nn/tmp/ds-abs-31-abcd.sock\n";
-    let other = "p42\nn/example/run/whit-b/control.sock\nn/tmp/ds-abs-42-aabb.sock\n";
-    assert_eq!(
-        mac_socket(&format!("{other}{app}"), root).unwrap(),
-        "/tmp/ds-abs-31-abcd.sock"
-    );
-    for table in [
-        other.to_owned(),
-        format!("{app}n/tmp/ds-abs-31-abce.sock\n"),
-        app.replace("abs-31", "abs-32"),
-        app.replace("/tmp/", "/other/"),
-        app.replace("abcd", ""),
+fn finds_the_socket_of_this_name_from_a_process_of_our_group() {
+    let tools = Tools::new();
+    let dir = tools.path("tmp");
+    fs::create_dir(&dir).unwrap();
+    // The hash of a name as apksim 1.1.17205650 wrote it.
+    let name = "whit_f24bef9d-4bdf-42c4-a52b-0f55a81efd28";
+    let ours = format!("ds-abs-{}-262b30fd19919b64.sock", std::process::id());
+    let group = rustix::process::getpgid(None)
+        .unwrap()
+        .as_raw_nonzero()
+        .get();
+    let find = || mac_socket(&dir, name, group);
+    assert!(find().is_err());
+    for other in [
+        // Another name, another group and no process.
+        format!("ds-abs-{}-262b30fd19919b65.sock", std::process::id()),
+        "ds-abs-1-262b30fd19919b64.sock".to_owned(),
+        "ds-abs-x-262b30fd19919b64.sock".to_owned(),
+        format!("ds-abs-{}-262b30fd19919b64.sock", i32::MAX),
     ] {
-        assert!(mac_socket(&table, root).is_err(), "{table}");
+        fs::write(dir.join(other), "").unwrap();
     }
+    assert!(find().is_err());
+    fs::write(dir.join(&ours), "").unwrap();
+    assert_eq!(find().unwrap(), dir.join(&ours).to_str().unwrap());
+    assert!(mac_socket(&dir, name, group + 1).is_err());
 }
 
 #[test]

@@ -379,11 +379,9 @@ benchmark. Its line names the failure and the last line counts them.
 | --- | --- |
 | `anr` | apksim ended the app as unresponsive before its first view |
 | `exited` | apksim stopped for another reason before the first view |
-| `lsof_timeout` | Finding the app's socket took more than 5 seconds |
-| `lsof_failed` | Finding the app's socket failed in another way |
 | `other` | Anything else, such as a missing frame or press |
 
-Only apksim reports the first four, so iOS and the emulator report every
+Only apksim reports the first two, so iOS and the emulator report every
 failure as `other`. After an `anr`, a line from apksim says how long the main
 thread did not respond and what it was running (`main_top`).
 

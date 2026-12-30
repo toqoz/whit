@@ -132,7 +132,7 @@ async fn trials(app: &App, driver: &Driver, platform: Platform, runs: Option<u32
 /// How a start failed, from the steps that the launcher marked. Only apksim
 /// marks these so far.
 fn failure(marked: impl Fn(&str) -> bool) -> &'static str {
-    ["anr", "exited", "lsof_timeout", "lsof_failed"]
+    ["anr", "exited"]
         .into_iter()
         .find(|step| marked(step))
         .unwrap_or("other")
@@ -147,8 +147,7 @@ mod tests {
         for (marks, expected) in [
             (&["boot_start", "warmup", "anr"][..], "anr"),
             (&["boot_start", "exited"], "exited"),
-            (&["boot_start", "bounds", "lsof_timeout"], "lsof_timeout"),
-            (&["boot_start", "bounds", "lsof", "frame"], "other"),
+            (&["boot_start", "bounds", "frame"], "other"),
         ] {
             assert_eq!(failure(|step| marks.contains(&step)), expected);
         }
