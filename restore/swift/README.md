@@ -293,5 +293,6 @@ overwrites the file, even on discard. Closing reports failures in `lastError`
 and `status`. After close, inspect `lifecycle` rather than treating a successful
 last save as permission to make new writes.
 
-Run `swift test` from the repository root on a Mac. It does not build on
-Linux, where Dispatch has no `DispatchSerialQueue`.
+Run `swift test` from the repository root, on a Mac or on Linux. On Linux the
+package leaves out what needs SwiftUI, and the archive runs on a plain serial
+`DispatchQueue`, as Dispatch there has no `DispatchSerialQueue`.
