@@ -270,8 +270,9 @@ nothing and starts no device. Your own stories also need Cargo.
 Android runs in **apksim**, an experimental Android CLI pack that starts
 the app as a local process with no virtual device. Stories enables it for
 its own process, and the first launch can download it. Stories relies on
-the instance layout of Android CLI 1.1.17205650, so a newer version may
-need changes here. Use `--emulator` for system services, Activity lifecycle
+the instance layout of Android CLI 1.1.17205650, and on macOS on how it names
+the socket of the app: `/tmp/ds-abs-PID-HASH.sock`, with the FNV-1a hash of
+the socket's name. A newer version may need changes here. Use `--emulator` for system services, Activity lifecycle
 and Android 16 itself. That route needs these packages, with `x86_64` in
 place of `arm64-v8a` on Linux.
 

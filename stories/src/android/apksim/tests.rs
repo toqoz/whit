@@ -24,7 +24,13 @@ fn finds_the_socket_of_this_name_from_a_process_of_our_group() {
     ] {
         fs::write(dir.join(other), "").unwrap();
     }
-    assert!(find().is_err());
+    let error = find().unwrap_err().to_string();
+    assert!(
+        error.contains("ds-abs-PID-262b30fd19919b64.sock")
+            && error.contains("found 0")
+            && error.contains("Android CLI other than 1.1.17205650"),
+        "{error}"
+    );
     fs::write(dir.join(&ours), "").unwrap();
     assert_eq!(find().unwrap(), dir.join(&ours).to_str().unwrap());
     assert!(mac_socket(&dir, name, group + 1).is_err());

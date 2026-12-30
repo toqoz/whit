@@ -106,7 +106,12 @@ fn mac_socket(dir: &Path, name: &str, group: i32) -> Result<String> {
         }
     }
     let [path] = &matches[..] else {
-        bail!("expected exactly one app socket for this apksim process");
+        bail!(
+            "expected one socket {}/ds-abs-PID{suffix} from this apksim process, found {}. \
+             A version of Android CLI other than 1.1.17205650 may name its sockets differently",
+            dir.display(),
+            matches.len()
+        );
     };
     path.to_str()
         .map(str::to_owned)
