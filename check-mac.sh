@@ -25,14 +25,15 @@ done
 [[ ${#checks[@]} -gt 0 ]] || checks=(swift catalog macos canvas input-ios input-android restore stories)
 
 # One run at a time on a Mac. Every run uses the same simulators, and a
-# second one replaces the app the first is testing. A CI runner has one job.
+# second one replaces the app the first is testing, so a second run waits for
+# the first. A CI runner has one job.
 if [[ -z "${CI:-}${CHECK_MAC_LOCKED:-}" ]]; then
-    status=0
-    CHECK_MAC_LOCKED=1 lockf -k -t 0 "${TMPDIR:-/tmp}/whit-check-mac.lock" \
-        bash "$(basename "$0")" "$@" || status=$?
-    # lockf exits with 75 when another process holds the lock.
-    [[ $status -ne 75 ]] || echo "Another check-mac.sh is running on this Mac" >&2
-    exit "$status"
+    lock="${TMPDIR:-/tmp}/whit-check-mac.lock"
+    # Only the message depends on this probe. The lock below decides the order.
+    # Keep the file, as removing it would let a third run lock a new one.
+    lockf -k -s -t 0 "$lock" true ||
+        echo "Waiting for another check-mac.sh on this Mac to finish" >&2
+    CHECK_MAC_LOCKED=1 exec lockf -k "$lock" bash "$(basename "$0")" "$@"
 fi
 
 need() {
