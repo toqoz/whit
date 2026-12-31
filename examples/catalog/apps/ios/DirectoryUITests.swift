@@ -38,8 +38,8 @@ final class DirectoryUITests: XCTestCase {
     }
 
     // The window moves near row 100595 and, on the way back, near 100500.
-    // Each drag moves the rows by less than the screen and ends without a
-    // fling, so the rows after it must include some of the rows before it.
+    // Each drag moves the rows by less than the screen, including the few rows
+    // they glide on, so the rows after it must include some of the rows before it.
     @MainActor
     func testListKeepsItsRowsWhenItsWindowMovesDuringADrag() {
         continueAfterFailure = false
@@ -48,7 +48,7 @@ final class DirectoryUITests: XCTestCase {
             var rows = settled(app, arguments)
             for (target, towardEnd) in [(100_660, true), (100_470, false)] {
                 for _ in 0..<60 where !rows.contains(target) {
-                    drag(app, towardEnd: towardEnd)
+                    drag(towardEnd: towardEnd)
                     let next = settled(app, arguments)
                     XCTAssertFalse(Swift.Set(next).isDisjoint(with: rows), "\(arguments) skipped from \(rows) to \(next)")
                     rows = next
@@ -89,12 +89,15 @@ final class DirectoryUITests: XCTestCase {
     }
 
     // Half the screen toward the start or the end of the list, held still
-    // before the finger lifts.
+    // before the finger lifts. After a drag, XCTest waits until the app that
+    // the coordinates belong to is idle. For the Catalog that takes about two
+    // seconds, and settled waits for the rows anyway, so use the coordinates
+    // of the home screen, which cover the same screen.
     @MainActor
-    private func drag(_ app: XCUIApplication, towardEnd: Swift.Bool) {
-        let list = app.scrollViews.firstMatch
-        let low = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-        let high = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+    private func drag(towardEnd: Swift.Bool) {
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let low = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let high = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         (towardEnd ? low : high).press(forDuration: 0.1, thenDragTo: towardEnd ? high : low,
                                        withVelocity: 800, thenHoldForDuration: 0.5)
     }
