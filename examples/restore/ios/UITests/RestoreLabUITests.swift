@@ -83,7 +83,7 @@ final class RestoreLabUITests: XCTestCase {
         lab.tap("open42")
         lab.waitForSave()
         lab.edit("123", waitForSave: false)
-        lab.waitForPendingSave()
+        lab.expectPendingSavePastDebounce()
         XCUIDevice.shared.press(.home)
         lab.app.activate()
         lab.waitForSave()
@@ -196,8 +196,14 @@ private struct Lab {
         _ = ready(app.windows.staticTexts["saved"].firstMatch)
     }
 
-    func waitForPendingSave() {
-        _ = ready(app.windows.staticTexts["Saving…"].firstMatch)
+    // The app usually saves a second after the last edit. Look again after
+    // that, so that a save by the debounce cannot pass for the lifecycle flush.
+    func expectPendingSavePastDebounce() {
+        let pending = app.windows.staticTexts["Saving…"].firstMatch
+        expectAfterAMoment(pending)
+        sleep(2)
+        XCTAssertTrue(pending.exists, "Saved before the app left the foreground")
+        XCTAssertFalse(app.windows.staticTexts["saved"].exists, "Saved before the app left the foreground")
     }
 
     func expect(_ text: String, in id: String = "name") {
