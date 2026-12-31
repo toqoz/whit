@@ -117,8 +117,30 @@ typedef struct {
     size_t used;
     BOOL down, moving;
     double x, y;
+    double pressed;     // when the current contact went down
+    const char *shown;  // where the app names the last press it has shown
     LiveHeader header;
 } LiveInput;
+
+// UIKit can get a press and its release in one frame, from a quick click or
+// after either side was busy, and a switch then ignores both. Hold the release
+// until the app has shown the press. An app that does not answer still gets
+// it, and no frame is sent meanwhile, so do not wait long.
+static void awaitPress(const LiveInput *in) {
+    double deadline = liveMs() + 2000;
+    while (liveMs() < deadline) {
+        FILE *f = fopen(in->shown, "r");
+        double press = 0;
+        if (f) {
+            if (fscanf(f, "%lf", &press) != 1) press = 0;
+            fclose(f);
+        }
+        // Both clocks are mach_absolute_time.
+        if (press >= in->pressed) return;
+        pump(.002);
+    }
+    fprintf(stderr, "Stories release without a shown press id=%u\n", in->header.serial);
+}
 
 static int readContact(LiveInput *in, LiveCrop g, Contact send) {
     char chunk[1024];
@@ -143,11 +165,13 @@ static int readContact(LiveInput *in, LiveCrop g, Contact send) {
         char extra;
         if (in->line[offset] && sscanf(in->line + offset, "%u %c", &serial, &extra) != 1) continue;
         if (in->down && phase == 0) { send(2, in->x, in->y); pump(.02); }
+        if (phase == 2) awaitPress(in);
         // Captured pointers outside the pad still target its edge pixels.
         in->x = (g.left + MIN(u * g.w, g.w - 1)) / g.screenW;
         in->y = (g.top + MIN(v * g.h, g.h - 1)) / g.screenH;
         in->header.serial = serial;
         in->header.sent = liveMs();
+        if (phase == 0) in->pressed = in->header.sent;
         in->down = phase != 2;
         in->moving = phase == 1;
 #ifdef WHIT_TEST_REDRAW
@@ -221,7 +245,10 @@ static int liveStream(Contact send, const char *path, const char *commands) {
     signal(SIGPIPE, SIG_IGN);
     CHECK(fcntl(STDIN_FILENO, F_SETFL, fcntl(STDIN_FILENO, F_GETFL) | O_NONBLOCK) == 0,
           @"Nonblocking input setup failed");
-    __block LiveInput in = { .header = { .width = g.w, .height = g.h } };
+    NSString *docs = @(path).stringByDeletingLastPathComponent;
+    NSString *shown = [docs stringByAppendingPathComponent:@"pressed.txt"];
+    __block LiveInput in = { .shown = shown.fileSystemRepresentation,
+                             .header = { .width = g.w, .height = g.h } };
     __block int status = 0;
     // Input and frame callbacks both run on main. They wake the run loop
     // directly, without waiting for the next polling interval.
@@ -243,7 +270,7 @@ static int liveStream(Contact send, const char *path, const char *commands) {
     // Also retry startup readback if a display notification is missed.
     double verifyAt = 0, recoverAt = INFINITY;
     double padDeadline = liveMs() + 10000;
-    NSString *contacts = [@(path).stringByDeletingLastPathComponent stringByAppendingPathComponent:@"touches.csv"];
+    NSString *contacts = [docs stringByAppendingPathComponent:@"touches.csv"];
     int observed = -1;
     id surface = nil;
     for (;;) @autoreleasepool {

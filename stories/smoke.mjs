@@ -201,12 +201,15 @@ async function stories() {
       const move = x => page.mouse.move(box.x+x*box.width,box.y+box.height/2);
       await move(.5);
       await page.mouse.down();
-      // Hold like a finger. A slider needs a drag, the others a tap.
-      if (id === 'slider') for (const x of [.55,.6,.65,.7]) {
-        await page.waitForTimeout(40);
-        await move(x);
+      // A slider needs a drag. Click the others without holding, so that the
+      // release follows the press at once.
+      if (id === 'slider') {
+        for (const x of [.55,.6,.65,.7]) {
+          await page.waitForTimeout(40);
+          await move(x);
+        }
+        await page.waitForTimeout(80);
       }
-      await page.waitForTimeout(80);
       await page.mouse.up();
       await settled(name,'did not respond in '+id,'used',{from:'initial',min:60});
       await card(name).locator('[data-field=reset]').click();
