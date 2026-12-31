@@ -186,6 +186,7 @@ pub fn show_ios(trace: &Trace) {
         "Stories redraw ",
         "Stories retry move ",
         "Stories omitted move ",
+        "Stories release ",
     ];
     for line in trace
         .host
@@ -195,6 +196,7 @@ pub fn show_ios(trace: &Trace) {
         say!("[ios] {line}");
     }
     say!("[ios] UIKit events (B/M/E/C = touch, R = redraw request, D = draw,");
+    say!("[ios]   T/U = press/release in any view,");
     say!("[ios]   Q = story request, V = component added, P = its commit is done):");
     let events: Vec<_> = trace.guest.lines().collect();
     for event in &events[events.len().saturating_sub(16)..] {

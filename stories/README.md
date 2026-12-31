@@ -340,12 +340,15 @@ checks that one side never changes the other.
 
 If an iOS check fails, look at the UIKit events it prints. They show each
 contact (`B`, `M`, `E`), a requested redraw (`R`) and each draw (`D`) of the
-pad. For other stories they show the request (`Q`), the added component (`V`)
-and the end of its first commit (`P`).
+pad. `T` and `U` are a press and a release in any view. For other stories
+they show the request (`Q`), the added component (`V`) and the end of its
+first commit (`P`).
 
 When a touch changes no pixel for 250 ms, the Mac host sends the latest move
 once more if UIKit never got it, or asks for one redraw. It never repeats a
-press or a release.
+press or a release. It holds a release back until the app has shown the press
+for a frame, for at most 2 seconds, because a switch ignores a tap that begins
+and ends in one frame.
 
 ## Startup time
 

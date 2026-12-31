@@ -330,6 +330,7 @@ pub fn clear_session(docs: &Path) -> Result<()> {
         "stories.json",
         "geometry.txt",
         "touches.csv",
+        "pressed.txt",
         "guest.csv",
     ] {
         match fs::remove_file(docs.join(name)) {
