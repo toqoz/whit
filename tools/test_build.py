@@ -1,4 +1,5 @@
 """Exercise real Cargo and UniFFI artifacts, including a target-dependent API."""
+from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import os
 import shutil
@@ -11,11 +12,11 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build(directory, platform, *args, failure=None, case="initial"):
+def build(directory, platform, *args, failure=None, case="initial", out=None):
     command = [
         "cargo", "run", "--quiet", "--locked", "-p", "whit-build", "--",
         "build", platform, "--manifest-path", directory / "Cargo.toml",
-        "--out-dir", directory / "generated", *args,
+        "--out-dir", out or directory / "generated", *args,
     ]
     start = time.perf_counter()
     result = subprocess.run(command, cwd=ROOT, text=True, stderr=subprocess.PIPE)
@@ -129,21 +130,26 @@ def compile_kotlin(out, command=False):
     return "compiled"
 
 
-def compile_swift(out, embedded=True, command=False):
-    """Type-check the generated Swift when a compiler is available, both
-    against the runtime built as the WhitQuery module and with the runtime's
-    sources in the same module, the two ways query/README.md describes."""
+def compile_runtime(runtime):
+    """Build the WhitQuery module that every config case is checked against."""
     if not shutil.which("swiftc"):
-        return "skipped"
-    swift = out / "swift"
-    runtime = out / "runtime"
-    runtime.mkdir(exist_ok=True)
+        return
+    runtime.mkdir()
     subprocess.run(
         ["swiftc", "-swift-version", "6", "-suppress-warnings", "-parse-as-library",
          "-emit-module", "-module-name", "WhitQuery", "-emit-module-path", str(runtime / "WhitQuery.swiftmodule"),
          *map(str, (ROOT / "query/swift").glob("*.swift"))],
         check=True,
     )
+
+
+def compile_swift(out, runtime, embedded=True, command=False):
+    """Type-check the generated Swift when a compiler is available, both
+    against the runtime built as the WhitQuery module and with the runtime's
+    sources in the same module, the two ways query/README.md describes."""
+    if not shutil.which("swiftc"):
+        return "skipped"
+    swift = out / "swift"
     maps = list(swift.glob("*.modulemap"))
     subprocess.run(
         ["swiftc", "-swift-version", "6", "-suppress-warnings", "-typecheck", "-I", str(runtime),
@@ -425,8 +431,18 @@ CONFIG_CASES = [
 ]
 
 
-def check_config(directory):
-    """Generate with uniffi.toml settings and compile what is generated."""
+def compile_case(c, out, runtime):
+    command = c["code"] == COMMAND
+    kotlin_status = compile_kotlin(out, command)
+    swift_status = compile_swift(out, runtime, c["embedded"], command)
+    print(f"config {c['name']}: Kotlin {kotlin_status}, Swift {swift_status}", flush=True)
+
+
+def check_config(directory, pool):
+    """Generate with uniffi.toml settings and compile what is generated.
+
+    Cargo builds one case at a time. The compilers read only the output of
+    their own case, so they run in the pool while Cargo builds the next ones."""
     src = directory / "src"
     src.mkdir()
     shared = directory / "shared"
@@ -458,11 +474,13 @@ crate-type = ["cdylib"]
 [dependencies]
 uniffi = "0.33"
 """ + "".join(f'{name} = {{ path = "{path}" }}\n' for name, path in deps.items()))
-    out = directory / "generated"
+    runtime = directory / "runtime"
+    compile_runtime(runtime)
+    compiles = []
     config = directory / "uniffi.toml"
     shared_config = shared / "uniffi.toml"
     only = os.environ.get("WHIT_CONFIG_CASE")
-    for c in CONFIG_CASES:
+    for number, c in enumerate(CONFIG_CASES):
         if only and c["name"] != only:
             continue
         name, query, failure = c["name"], c["query"], c["failure"]
@@ -471,9 +489,9 @@ uniffi = "0.33"
             path.unlink(missing_ok=True)
             if text:
                 path.write_text(text)
-        shutil.rmtree(out, ignore_errors=True)
+        out = directory / f"generated-{number}"
         args = ["--query"] if query else []
-        stderr = build(directory, "host", *args, failure=failure, case="config " + name)
+        stderr = build(directory, "host", *args, failure=failure, case="config " + name, out=out)
         if failure:
             print(f"config {name}: rejected", flush=True)
             continue
@@ -500,10 +518,14 @@ uniffi = "0.33"
         if c["shared"]:
             # The other crate's Item really is in the library and renamed.
             assert any("class OtherItem" in p.read_text() for p in (out / "kotlin").rglob("*.kt"))
-        command = c["code"] == COMMAND
-        kotlin_status = compile_kotlin(out, command)
-        swift_status = compile_swift(out, c["embedded"], command)
-        print(f"config {name}: Kotlin {kotlin_status}, Swift {swift_status}", flush=True)
+        if c["code"] == COMMAND:
+            # The check runs the library, which names the path that Cargo built
+            # it at. The next build removes that file.
+            compile_case(c, out, runtime)
+        else:
+            compiles.append(pool.submit(compile_case, c, out, runtime))
+    for compiled in compiles:
+        compiled.result()
 
     # A type that is only named WhitTrace gets no helpers.
     if only:
@@ -514,7 +536,7 @@ uniffi = "0.33"
 #[derive(uniffi::Object)]
 pub struct WhitTrace;
 """)
-    shutil.rmtree(out, ignore_errors=True)
+    out = directory / "generated"
     build(directory, "host", case="config lookalike")
     assert not (out / "kotlin/WhitModels.kt").exists()
     assert not (out / "swift/WhitModels.swift").exists()
@@ -544,4 +566,5 @@ if __name__ == "__main__":
             check(Path(tmp), "android" if "--android" in sys.argv else "host")
     if "--android" not in sys.argv:
         with tempfile.TemporaryDirectory(dir=target, prefix="whit fixture ") as tmp:
-            check_config(Path(tmp))
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                check_config(Path(tmp), pool)
