@@ -188,7 +188,7 @@ private struct Lab {
         field.tap()
         field.typeText(text)
         tap("Done")
-        expect(text, in: id)
+        _ = ready(editor(id, showing: text))
         if waitForSave { self.waitForSave() }
     }
 
@@ -201,12 +201,15 @@ private struct Lab {
     }
 
     func expect(_ text: String, in id: String = "name") {
+        expectAfterAMoment(editor(id, showing: text))
+    }
+
+    private func editor(_ id: String, showing text: String) -> XCUIElement {
         // Match in one snapshot. During a tab change both editors can briefly
         // exist, and the test runner can take several seconds per UI query.
-        let field = app.windows.textFields.matching(
+        app.windows.textFields.matching(
             NSPredicate(format: "identifier == %@ AND value == %@", id, text)
         ).firstMatch
-        _ = ready(field)
     }
 
     func expectEmpty(_ id: String = "name") {
@@ -214,11 +217,18 @@ private struct Lab {
             NSPredicate(format: "identifier == %@ AND (value == nil OR value == '' OR value == %@)",
                         id, id == "name" ? "Product name" : "Post text")
         ).firstMatch
-        _ = ready(field)
+        expectAfterAMoment(field)
     }
 
-    private func ready(_ element: XCUIElement) -> XCUIElement {
+    // waitForExistence first looks after a second. That gives a wrong late
+    // change time to show, so check restored and cleared text only this way.
+    private func expectAfterAMoment(_ element: XCUIElement) {
         XCTAssertTrue(element.waitForExistence(timeout: 45), "Missing \(element)")
+    }
+
+    // A step toward the text under test needs no such second.
+    private func ready(_ element: XCUIElement) -> XCUIElement {
+        XCTAssertTrue(element.exists || element.waitForExistence(timeout: 45), "Missing \(element)")
         return element
     }
 }
