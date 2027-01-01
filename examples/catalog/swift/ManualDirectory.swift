@@ -8,11 +8,18 @@ final class ManualDirectory {
     private let session: CatalogSession
     private let delay: Duration
     private var reload: (() -> Void)?
-    private var requested = 0
-    private var finished = 0
+    private let reads = Reads()
     // The revision of the last rows it read. The model shows them a little later.
-    private(set) var revision: UInt64?
-    var isReading: Bool { requested != finished }
+    var revision: UInt64? { reads.revision }
+    var isReading: Bool { reads.requested != reads.finished }
+
+    // On its own, so that the closures below do not keep the driver in memory.
+    @MainActor
+    private final class Reads {
+        var requested = 0
+        var finished = 0
+        var revision: UInt64?
+    }
 
     // A test can delay each read.
     init(_ session: CatalogSession, delay: Duration = .zero) {
@@ -22,15 +29,15 @@ final class ManualDirectory {
     func refresh() { reload?() }
 
     func observed() -> DirectoryModel {
-        DirectoryModel(key: "") { [self] initial in
+        DirectoryModel(key: "") { [self, reads] initial in
             let (values, output) = AsyncStream<DirectoryModel.Frame>.makeStream(bufferingPolicy: .bufferingNewest(1))
             var filter = initial
             var current: DirectoryRows?
             var top: UInt32? = initial.isEmpty ? 100500 : nil
             let (requests, input) = AsyncStream<(Int, String, UInt32?)>.makeStream(bufferingPolicy: .bufferingNewest(1))
             @MainActor func request(_ text: String, _ anchor: UInt32?) {
-                requested += 1
-                input.yield((requested, text, anchor))
+                reads.requested += 1
+                input.yield((reads.requested, text, anchor))
             }
             let worker = Task { [session, delay] in
                 for await (number, text, anchor) in requests {
@@ -40,8 +47,8 @@ final class ManualDirectory {
                     }.value
                     guard !Task.isCancelled, text == filter else { continue }
                     current = rows
-                    revision = rows.revision
-                    finished = number
+                    reads.revision = rows.revision
+                    reads.finished = number
                     let window = QueryWindow(anchorIndex: rows.anchorIndex.map(Int.init),
                                              hasBefore: rows.hasBefore, hasAfter: rows.hasAfter)
                     output.yield(QueryFrame(revision: rows.revision, data: rows.items, error: nil,

@@ -79,5 +79,30 @@ func checkManualModel() async throws {
     try await wait { model.data?.count == 1 }
     task.cancel()
     await task.value
+    try await checkManualRelease()
     print("Swift manual list passed")
+}
+
+// Nothing may keep the driver or its session after the view has gone.
+@MainActor
+private func checkManualRelease() async throws {
+    weak var driver: ManualDirectory?
+    weak var opened: CatalogSession?
+    func use() async throws {
+        let session = CatalogSession.demo()
+        let manual = ManualDirectory(session)
+        (driver, opened) = (manual, session)
+        let model = manual.observed()
+        let task = Task { await model.run() }
+        while model.revision == nil { try await Task.sleep(for: .milliseconds(1)) }
+        manual.refresh()
+        task.cancel()
+        await task.value
+    }
+    try await use()
+    let deadline = ContinuousClock.now + .seconds(5)
+    while driver != nil || opened != nil {
+        precondition(ContinuousClock.now < deadline, "The manual list is still in memory")
+        try await Task.sleep(for: .milliseconds(1))
+    }
 }
