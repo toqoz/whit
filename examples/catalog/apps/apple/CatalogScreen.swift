@@ -66,7 +66,8 @@ private final class Launch {
         details = DetailQueries(session.details())
         prepend = PrependAction(session.prepend())
         if ProcessInfo.processInfo.arguments.contains("-manual") {
-            let source = ManualDirectory(session)
+            let slow = ProcessInfo.processInfo.arguments.contains("-slowReads")
+            let source = ManualDirectory(session, delay: slow ? .seconds(5) : .zero)
             manual = source
             return source.observed()
         }
@@ -74,8 +75,72 @@ private final class Launch {
     }
 }
 
+/// Tells a UI test when the list is at rest: the scroll has ended, no rows are
+/// being read and the content has not moved for a tenth of a second. The number
+/// grows each time the list leaves that state, so that a test does not take the
+/// rest before its gesture for the one after it.
+@MainActor @Observable
+private final class ListRest {
+    private(set) var label = "busy 0"
+    @ObservationIgnored private var count = 0
+    @ObservationIgnored private var resting = false
+    @ObservationIgnored private var wait: Task<Void, Never>?
+    @ObservationIgnored var scrolling = false { didSet { changed() } }
+    // Asked when the list could come to rest, as SwiftUI passes on a change late.
+    @ObservationIgnored var isReading: () -> Bool = { true }
+
+    func changed() {
+        wait?.cancel()
+        wait = nil
+        if resting {
+            resting = false
+            count += 1
+            label = "busy \(count)"
+        }
+        guard !scrolling else { return }
+        wait = Task { [weak self] in
+            while true {
+                try? await Task.sleep(for: .milliseconds(100))
+                // The list can also have moved after the sleep ended.
+                guard !Task.isCancelled, let self else { return }
+                if isReading() { continue }
+                resting = true
+                label = "resting \(count)"
+                return
+            }
+        }
+    }
+}
+
+// A view of its own, so that the list is not drawn again for it.
+@MainActor
+private struct ListRestLabel: View {
+    let rest: ListRest
+    let model: DirectoryModel
+    let launch: Launch
+
+    var body: some View {
+        Text(rest.label)
+            .font(.system(size: 6))
+            .accessibilityIdentifier("list-rest")
+            .accessibilityValue("revision \(model.revision ?? 0)")
+            .allowsHitTesting(false)
+            .onChange(of: model.revision) { rest.changed() }
+            .onChange(of: model.isFetching) { rest.changed() }
+            .onAppear {
+                // Not this view, which would keep rest in memory through itself.
+                rest.isReading = { [model, launch] in
+                    if let manual = launch.manual, manual.isReading || manual.revision != model.revision { return true }
+                    return model.revision == nil || model.isFetching || model.isPlaceholderData || model.isPreviousData
+                }
+                rest.changed()
+            }
+    }
+}
+
 @MainActor
 private struct DirectoryScreen: View {
+    @State private var rest = ProcessInfo.processInfo.arguments.contains("-listRest") ? ListRest() : nil
     // Rows of two heights, to check a list whose rows above differ.
     private let tall = ProcessInfo.processInfo.arguments.contains("-tall")
     @State private var model: DirectoryModel
@@ -116,6 +181,9 @@ private struct DirectoryScreen: View {
                 }
                 .buttonStyle(.plain)
             }
+            .onScrollPhaseChange { _, phase in rest?.scrolling = phase != .idle }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in rest?.changed() }
+            .overlay(alignment: .bottom) { if let rest { ListRestLabel(rest: rest, model: model, launch: launch) } }
             .navigationTitle("Catalog")
             .searchable(text: $text)
             .task(id: text) {
@@ -129,8 +197,15 @@ private struct DirectoryScreen: View {
             }
             .toolbar {
                 if let prepend = launch.prepend {
-                    Button("Sync +10") { Task { try await prepend(10); launch.manual?.refresh() } }
-                        .disabled(prepend.isRunning)
+                    Button("Sync +10") {
+                        Task {
+                            try await prepend(10)
+                            launch.manual?.refresh()
+                            // The new rows are outside the window, so the list may not change.
+                            rest?.changed()
+                        }
+                    }
+                    .disabled(prepend.isRunning)
                 }
             }
             .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), onDismiss: { launch.manual?.refresh() }) {
