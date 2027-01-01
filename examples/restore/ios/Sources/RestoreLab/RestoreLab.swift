@@ -174,6 +174,11 @@ private struct CatalogView: View {
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        // If the closing keyboard moves the form while SwiftUI removes a view from
+        // it, such as the Done button, Core Animation can report the start of an
+        // animation twice but its end once. XCTest counts both, and then waits 60
+        // seconds for the app to become idle at every step.
+        .ignoresSafeArea(.keyboard)
         .sheet(item: $session.navigation.sheet) { visit in
             Editor(visit: visit, surface: .sheet)
                 .presentationDetents([.medium, .large])
@@ -309,6 +314,9 @@ private struct Editor: View {
         .buttonStyle(.bordered)
         .padding(24)
         .frame(maxWidth: 540)
+        // At the top, above the keyboard, as it does not move for the keyboard.
+        .frame(maxHeight: surface == .panel ? nil : .infinity, alignment: .top)
+        .ignoresSafeArea(.keyboard)
         .navigationBarTitleDisplayMode(.inline)
     }
 }
