@@ -3,6 +3,8 @@ import XCTest
 final class DirectoryUITests: XCTestCase {
     // The number of the last rest of the list that a test has seen.
     private var seen = -1
+    // The revision of the rows that the list showed at that rest.
+    private var revision = ""
 
     // The second launch of each driver starts from the cached rows, which the
     // first window replaces while the list is on screen.
@@ -74,17 +76,17 @@ final class DirectoryUITests: XCTestCase {
     }
 
     // The sync starts a read that takes five seconds here. A short drag ends
-    // long before it. The list must not report a rest until it has the rows.
+    // long before it. At the rest after it, the list must show the rows read.
     @MainActor
     func testListIsNotAtRestDuringASlowRead() {
         continueAfterFailure = false
         let arguments = ["-manual", "-slowReads"]
         let app = launch(arguments)
-        let start = Date()
+        let before = revision
         app.buttons["Sync +10"].tap()
         drag(from: 0.6, to: 0.4, velocity: 400, hold: 0)
         _ = settled(app, arguments)
-        XCTAssertGreaterThan(Date().timeIntervalSince(start), 5, "At rest before the rows were read")
+        XCTAssertNotEqual(revision, before, "At rest before the rows were read")
     }
 
     @MainActor
@@ -106,9 +108,11 @@ final class DirectoryUITests: XCTestCase {
         let deadline = Date().addingTimeInterval(30)
         var last = ""
         repeat {
-            last = (try? label.snapshot().label) ?? ""
+            let shown = try? label.snapshot()
+            last = shown?.label ?? ""
             if let match = last.firstMatch(of: /resting (\d+)/), let rest = Int(match.1), rest > seen {
                 seen = rest
+                revision = shown?.value as? String ?? ""
                 return
             }
             Thread.sleep(forTimeInterval: 0.05)

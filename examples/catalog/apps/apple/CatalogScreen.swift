@@ -98,14 +98,16 @@ private final class ListRest {
             label = "busy \(count)"
         }
         guard !scrolling else { return }
-        wait = Task {
-            repeat {
+        wait = Task { [weak self] in
+            while true {
                 try? await Task.sleep(for: .milliseconds(100))
                 // The list can also have moved after the sleep ended.
-                guard !Task.isCancelled else { return }
-            } while isReading()
-            resting = true
-            label = "resting \(count)"
+                guard !Task.isCancelled, let self else { return }
+                if isReading() { continue }
+                resting = true
+                label = "resting \(count)"
+                return
+            }
         }
     }
 }
@@ -121,18 +123,18 @@ private struct ListRestLabel: View {
         Text(rest.label)
             .font(.system(size: 6))
             .accessibilityIdentifier("list-rest")
+            .accessibilityValue("revision \(model.revision ?? 0)")
             .allowsHitTesting(false)
             .onChange(of: model.revision) { rest.changed() }
             .onChange(of: model.isFetching) { rest.changed() }
             .onAppear {
-                rest.isReading = isReading
+                // Not this view, which would keep rest in memory through itself.
+                rest.isReading = { [model, launch] in
+                    if let manual = launch.manual, manual.isReading || manual.revision != model.revision { return true }
+                    return model.revision == nil || model.isFetching || model.isPlaceholderData || model.isPreviousData
+                }
                 rest.changed()
             }
-    }
-
-    private func isReading() -> Bool {
-        if let manual = launch.manual, manual.isReading || manual.revision != model.revision { return true }
-        return model.revision == nil || model.isFetching || model.isPlaceholderData || model.isPreviousData
     }
 }
 
