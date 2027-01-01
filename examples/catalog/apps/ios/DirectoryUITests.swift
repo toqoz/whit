@@ -73,6 +73,20 @@ final class DirectoryUITests: XCTestCase {
         }
     }
 
+    // The sync starts a read that takes five seconds here. A short drag ends
+    // long before it. The list must not report a rest until it has the rows.
+    @MainActor
+    func testListIsNotAtRestDuringASlowRead() {
+        continueAfterFailure = false
+        let arguments = ["-manual", "-slowReads"]
+        let app = launch(arguments)
+        let start = Date()
+        app.buttons["Sync +10"].tap()
+        drag(from: 0.6, to: 0.4, velocity: 400, hold: 0)
+        _ = settled(app, arguments)
+        XCTAssertGreaterThan(Date().timeIntervalSince(start), 5, "At rest before the rows were read")
+    }
+
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
@@ -103,16 +117,21 @@ final class DirectoryUITests: XCTestCase {
     }
 
     // Half the screen toward the start or the end of the list. The list glides
-    // on for a few rows after the finger lifts. XCTest would also wait until the
-    // app that the coordinates belong to is idle. The coordinates of the home
-    // screen cover the same screen and leave the waiting to settled.
+    // on for a few rows after the finger lifts.
     @MainActor
     private func drag(towardEnd: Swift.Bool) {
+        drag(from: towardEnd ? 0.8 : 0.3, to: towardEnd ? 0.3 : 0.8, velocity: 800, hold: 0.5)
+    }
+
+    // XCTest would also wait until the app that the coordinates belong to is
+    // idle. The coordinates of the home screen cover the same screen and leave
+    // the waiting to settled.
+    @MainActor
+    private func drag(from: CGFloat, to: CGFloat, velocity: CGFloat, hold: TimeInterval) {
         let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-        let low = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-        let high = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
-        (towardEnd ? low : high).press(forDuration: 0.1, thenDragTo: towardEnd ? high : low,
-                                       withVelocity: 800, thenHoldForDuration: 0.5)
+        screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: from))
+            .press(forDuration: 0.1, thenDragTo: screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: to)),
+                   withVelocity: XCUIGestureVelocity(velocity), thenHoldForDuration: hold)
     }
 
     // The rows on screen once the list is at rest, from the top.

@@ -66,7 +66,8 @@ private final class Launch {
         details = DetailQueries(session.details())
         prepend = PrependAction(session.prepend())
         if ProcessInfo.processInfo.arguments.contains("-manual") {
-            let source = ManualDirectory(session)
+            let slow = ProcessInfo.processInfo.arguments.contains("-slowReads")
+            let source = ManualDirectory(session, delay: slow ? .seconds(5) : .zero)
             manual = source
             return source.observed()
         }
@@ -85,7 +86,8 @@ private final class ListRest {
     @ObservationIgnored private var resting = false
     @ObservationIgnored private var wait: Task<Void, Never>?
     @ObservationIgnored var scrolling = false { didSet { changed() } }
-    @ObservationIgnored var reading = true { didSet { changed() } }
+    // Asked when the list could come to rest, as SwiftUI passes on a change late.
+    @ObservationIgnored var isReading: () -> Bool = { true }
 
     func changed() {
         wait?.cancel()
@@ -95,9 +97,13 @@ private final class ListRest {
             count += 1
             label = "busy \(count)"
         }
-        guard !scrolling, !reading else { return }
+        guard !scrolling else { return }
         wait = Task {
-            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            repeat {
+                try? await Task.sleep(for: .milliseconds(100))
+                // The list can also have moved after the sleep ended.
+                guard !Task.isCancelled else { return }
+            } while isReading()
             resting = true
             label = "resting \(count)"
         }
@@ -109,6 +115,7 @@ private final class ListRest {
 private struct ListRestLabel: View {
     let rest: ListRest
     let model: DirectoryModel
+    let launch: Launch
 
     var body: some View {
         Text(rest.label)
@@ -116,8 +123,15 @@ private struct ListRestLabel: View {
             .accessibilityIdentifier("list-rest")
             .allowsHitTesting(false)
             .onChange(of: model.revision) { rest.changed() }
-            .onChange(of: model.revision == nil || model.isFetching || model.isPlaceholderData || model.isPreviousData,
-                      initial: true) { rest.reading = $1 }
+            .onAppear {
+                rest.isReading = isReading
+                rest.changed()
+            }
+    }
+
+    private func isReading() -> Bool {
+        if let manual = launch.manual, manual.isReading || manual.revision != model.revision { return true }
+        return model.revision == nil || model.isFetching || model.isPlaceholderData || model.isPreviousData
     }
 }
 
@@ -166,7 +180,7 @@ private struct DirectoryScreen: View {
             }
             .onScrollPhaseChange { _, phase in rest?.scrolling = phase != .idle }
             .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in rest?.changed() }
-            .overlay(alignment: .bottom) { if let rest { ListRestLabel(rest: rest, model: model) } }
+            .overlay(alignment: .bottom) { if let rest { ListRestLabel(rest: rest, model: model, launch: launch) } }
             .navigationTitle("Catalog")
             .searchable(text: $text)
             .task(id: text) {
