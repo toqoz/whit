@@ -1,19 +1,18 @@
 import XCTest
 
 final class DirectoryUITests: XCTestCase {
+    // The number of the last rest of the list that a test has seen.
+    private var seen = -1
+
     // The second launch of each driver starts from the cached rows, which the
     // first window replaces while the list is on screen.
     @MainActor
     func testListStartsAtItsAnchor() {
         continueAfterFailure = false
         for driver in ["-observed", "-observed", "-manual", "-manual"] {
-            let app = XCUIApplication()
-            app.launchArguments = [driver]
-            app.launch()
+            // A window loaded around the wrong row has replaced the first one by now.
+            let app = launch([driver])
             let anchor = row(100_500, app)
-            XCTAssertTrue(anchor.waitForExistence(timeout: 30), driver)
-            // Leave time for a window loaded around the wrong row.
-            Thread.sleep(forTimeInterval: 2)
             XCTAssertTrue(anchor.exists && anchor.isHittable, "\(driver) moved away from its anchor")
         }
     }
@@ -23,32 +22,28 @@ final class DirectoryUITests: XCTestCase {
     func testListKeepsItsPlaceAfterASync() {
         continueAfterFailure = false
         for driver in ["-observed", "-manual"] {
-            let app = XCUIApplication()
-            app.launchArguments = [driver]
-            app.launch()
+            let app = launch([driver])
             let anchor = row(100_500, app)
-            XCTAssertTrue(anchor.waitForExistence(timeout: 30), driver)
-            sleep(2)
             let y = anchor.frame.minY
             app.buttons["Sync +10"].tap()
-            sleep(2)
+            waitForRest(app, [driver])
             XCTAssertTrue(anchor.exists && anchor.isHittable, "\(driver) moved after the sync")
             XCTAssertEqual(anchor.frame.minY, y, accuracy: 1, driver)
         }
     }
 
     // The window moves near row 100595 and, on the way back, near 100500.
-    // Each drag moves the rows by less than the screen and ends without a
-    // fling, so the rows after it must include some of the rows before it.
+    // Each drag moves the rows by less than the screen, with the glide after
+    // it, so the rows after it must include some of the rows before it.
     @MainActor
     func testListKeepsItsRowsWhenItsWindowMovesDuringADrag() {
         continueAfterFailure = false
         for arguments in [["-observed"], ["-manual"], ["-observed", "-tall"]] {
             let app = launch(arguments)
-            var rows = settled(app, arguments)
+            var rows = ordered(app, arguments)
             for (target, towardEnd) in [(100_660, true), (100_470, false)] {
                 for _ in 0..<60 where !rows.contains(target) {
-                    drag(app, towardEnd: towardEnd)
+                    drag(towardEnd: towardEnd)
                     let next = settled(app, arguments)
                     XCTAssertFalse(Swift.Set(next).isDisjoint(with: rows), "\(arguments) skipped from \(rows) to \(next)")
                     rows = next
@@ -66,7 +61,7 @@ final class DirectoryUITests: XCTestCase {
         continueAfterFailure = false
         for arguments in [["-observed"], ["-manual"]] {
             let app = launch(arguments)
-            _ = settled(app, arguments)
+            _ = ordered(app, arguments)
             let list = app.scrollViews.firstMatch
             list.swipeDown(velocity: .fast)
             list.swipeDown(velocity: .fast)
@@ -81,38 +76,56 @@ final class DirectoryUITests: XCTestCase {
     @MainActor
     private func launch(_ arguments: [String]) -> XCUIApplication {
         let app = XCUIApplication()
-        app.launchArguments = arguments
+        app.launchArguments = arguments + ["-listRest"]
         app.launch()
-        XCTAssertTrue(row(100_500, app).waitForExistence(timeout: 30), "\(arguments)")
-        sleep(2)
+        seen = -1
+        waitForRest(app, arguments)
+        XCTAssertTrue(row(100_500, app).exists, "\(arguments)")
         return app
     }
 
-    // Half the screen toward the start or the end of the list, held still
-    // before the finger lifts.
+    // Until the list is at rest again after what the test just did. The
+    // Catalog says so itself, in ListRest.
     @MainActor
-    private func drag(_ app: XCUIApplication, towardEnd: Swift.Bool) {
-        let list = app.scrollViews.firstMatch
-        let low = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
-        let high = list.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
+    private func waitForRest(_ app: XCUIApplication, _ arguments: [String]) {
+        let label = app.staticTexts["list-rest"].firstMatch
+        let deadline = Date().addingTimeInterval(30)
+        var last = ""
+        repeat {
+            last = (try? label.snapshot().label) ?? ""
+            if let match = last.firstMatch(of: /resting (\d+)/), let rest = Int(match.1), rest > seen {
+                seen = rest
+                return
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while Date() < deadline
+        XCTFail("\(arguments) did not come to rest: \(last)")
+    }
+
+    // Half the screen toward the start or the end of the list. The list glides
+    // on for a few rows after the finger lifts. XCTest would also wait until the
+    // app that the coordinates belong to is idle. The coordinates of the home
+    // screen cover the same screen and leave the waiting to settled.
+    @MainActor
+    private func drag(towardEnd: Swift.Bool) {
+        let screen = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let low = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.8))
+        let high = screen.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.3))
         (towardEnd ? low : high).press(forDuration: 0.1, thenDragTo: towardEnd ? high : low,
                                        withVelocity: 800, thenHoldForDuration: 0.5)
     }
 
-    // The rows on screen once they stop moving, from the top. They must be
-    // the next ones each time.
+    // The rows on screen once the list is at rest, from the top.
     @MainActor
     private func settled(_ app: XCUIApplication, _ arguments: [String]) -> [Int] {
-        var rows = visible(app)
-        var still = false
-        for _ in 0..<12 {
-            Thread.sleep(forTimeInterval: 0.5)
-            let next = visible(app)
-            still = next == rows
-            rows = next
-            if still { break }
-        }
-        XCTAssertTrue(still, "\(arguments) kept moving: \(rows)")
+        waitForRest(app, arguments)
+        return ordered(app, arguments)
+    }
+
+    // The rows on screen from the top. They must be the next ones each time.
+    @MainActor
+    private func ordered(_ app: XCUIApplication, _ arguments: [String]) -> [Int] {
+        let rows = visible(app)
         XCTAssertFalse(rows.isEmpty, "\(arguments) shows no rows")
         XCTAssertEqual(rows, rows.first.map { Array($0..<($0 + rows.count)) }, "\(arguments) shows rows out of order")
         return rows

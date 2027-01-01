@@ -74,8 +74,56 @@ private final class Launch {
     }
 }
 
+/// Tells a UI test when the list is at rest: the scroll has ended, no rows are
+/// being read and the content has not moved for a tenth of a second. The number
+/// grows each time the list leaves that state, so that a test does not take the
+/// rest before its gesture for the one after it.
+@MainActor @Observable
+private final class ListRest {
+    private(set) var label = "busy 0"
+    @ObservationIgnored private var count = 0
+    @ObservationIgnored private var resting = false
+    @ObservationIgnored private var wait: Task<Void, Never>?
+    @ObservationIgnored var scrolling = false { didSet { changed() } }
+    @ObservationIgnored var reading = true { didSet { changed() } }
+
+    func changed() {
+        wait?.cancel()
+        wait = nil
+        if resting {
+            resting = false
+            count += 1
+            label = "busy \(count)"
+        }
+        guard !scrolling, !reading else { return }
+        wait = Task {
+            do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+            resting = true
+            label = "resting \(count)"
+        }
+    }
+}
+
+// A view of its own, so that the list is not drawn again for it.
+@MainActor
+private struct ListRestLabel: View {
+    let rest: ListRest
+    let model: DirectoryModel
+
+    var body: some View {
+        Text(rest.label)
+            .font(.system(size: 6))
+            .accessibilityIdentifier("list-rest")
+            .allowsHitTesting(false)
+            .onChange(of: model.revision) { rest.changed() }
+            .onChange(of: model.revision == nil || model.isFetching || model.isPlaceholderData || model.isPreviousData,
+                      initial: true) { rest.reading = $1 }
+    }
+}
+
 @MainActor
 private struct DirectoryScreen: View {
+    @State private var rest = ProcessInfo.processInfo.arguments.contains("-listRest") ? ListRest() : nil
     // Rows of two heights, to check a list whose rows above differ.
     private let tall = ProcessInfo.processInfo.arguments.contains("-tall")
     @State private var model: DirectoryModel
@@ -116,6 +164,9 @@ private struct DirectoryScreen: View {
                 }
                 .buttonStyle(.plain)
             }
+            .onScrollPhaseChange { _, phase in rest?.scrolling = phase != .idle }
+            .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y } action: { _, _ in rest?.changed() }
+            .overlay(alignment: .bottom) { if let rest { ListRestLabel(rest: rest, model: model) } }
             .navigationTitle("Catalog")
             .searchable(text: $text)
             .task(id: text) {
