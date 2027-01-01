@@ -116,7 +116,7 @@ private struct CatalogView: View {
                         }
                     }
                     .navigationDestination(for: Visit.self) { visit in
-                        Editor(visit: visit, surface: .stack)
+                        Editor(visit: visit, surface: .stack).stillForKeyboard()
                     }
                 }
                 .tabItem { Label("Catalog", systemImage: "list.bullet") }
@@ -135,6 +135,7 @@ private struct CatalogView: View {
                     .frame(maxWidth: 440)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
                     .padding()
+                    .stillForKeyboard()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
             if let post {
@@ -171,13 +172,29 @@ private struct CatalogView: View {
                 .frame(maxWidth: 440)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 24))
                 .padding()
+                .stillForKeyboard()
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .sheet(item: $session.navigation.sheet) { visit in
-            Editor(visit: visit, surface: .sheet)
+            Editor(visit: visit, surface: .sheet).stillForKeyboard()
                 .presentationDetents([.medium, .large])
         }
+    }
+}
+
+private extension View {
+    /// Keeps a form in place when the keyboard opens or closes. It starts at the
+    /// top, which the keyboard does not cover. The minimum of zero keeps it there
+    /// when it is higher than the screen, as it can be in landscape.
+    ///
+    /// If the closing keyboard moves the form while SwiftUI removes a view from
+    /// it, such as the Done button, Core Animation can report the start of an
+    /// animation twice but its end once. XCTest counts both, and then waits 60
+    /// seconds for the app to become idle at every step.
+    func stillForKeyboard() -> some View {
+        frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity, alignment: .top)
+            .ignoresSafeArea(.keyboard)
     }
 }
 
@@ -253,7 +270,7 @@ private struct Browser: View {
             .navigationTitle("Browse")
         } detail: {
             if let visit = session.navigation.selection {
-                Editor(visit: visit, surface: .split)
+                Editor(visit: visit, surface: .split).stillForKeyboard()
                     .navigationTitle("Details")
             } else {
                 ContentUnavailableView("Select a product", systemImage: "shippingbox")
