@@ -123,6 +123,7 @@ private struct ListRestLabel: View {
             .accessibilityIdentifier("list-rest")
             .allowsHitTesting(false)
             .onChange(of: model.revision) { rest.changed() }
+            .onChange(of: model.isFetching) { rest.changed() }
             .onAppear {
                 rest.isReading = isReading
                 rest.changed()
@@ -194,8 +195,15 @@ private struct DirectoryScreen: View {
             }
             .toolbar {
                 if let prepend = launch.prepend {
-                    Button("Sync +10") { Task { try await prepend(10); launch.manual?.refresh() } }
-                        .disabled(prepend.isRunning)
+                    Button("Sync +10") {
+                        Task {
+                            try await prepend(10)
+                            launch.manual?.refresh()
+                            // The new rows are outside the window, so the list may not change.
+                            rest?.changed()
+                        }
+                    }
+                    .disabled(prepend.isRunning)
                 }
             }
             .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } }), onDismiss: { launch.manual?.refresh() }) {
