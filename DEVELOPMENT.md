@@ -55,8 +55,9 @@ bash examples/catalog/apps/ios/check-canvas.sh my-iphone         # or one with t
 
 The scripts create a simulator with a name that does not exist yet. They leave
 the simulator booted, which saves the next check the start but takes memory.
-Shut it down with `xcrun simctl shutdown whit-ci-iphone`, and free its disk
-space with `xcrun simctl delete whit-ci-iphone`. The next run creates it again.
+In `ci.yaml`, only one of the named simulators stays booted at a time. Shut it
+down with `xcrun simctl shutdown whit-ci-iphone`, and free its disk space with
+`xcrun simctl delete whit-ci-iphone`. The next run creates it again.
 
 | Check | Run it after changing | It covers |
 | --- | --- | --- |

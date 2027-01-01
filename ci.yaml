@@ -9,7 +9,9 @@ pools:
   devices:
     slots: 1
   # The names of simulators. The first check that uses one creates it, and it
-  # stays booted for the next one.
+  # stays booted for the next one. With 16 GB, a Mac has no room for a second
+  # one: it swaps, and UI tests and apksim run into their time limits. Checks
+  # therefore first shut down the named simulators that they do not use.
   iphone:
     slots: [whit-ci-iphone]
   ipad:
@@ -47,6 +49,9 @@ checks:
   - name: catalog-ios
     use: [devices, iphone]
     steps:
+      - &no-ipad
+        name: memory
+        run: xcrun simctl shutdown whit-ci-ipad || true
       - name: check
         run: bash examples/catalog/apps/ios/check-catalog.sh "$CI_SLOT_IPHONE"
         timeout: 30m
@@ -54,6 +59,7 @@ checks:
   - name: canvas-ios
     use: [devices, iphone]
     steps:
+      - *no-ipad
       - name: test
         run: bash examples/catalog/apps/ios/check-canvas.sh "$CI_SLOT_IPHONE"
         timeout: 30m
@@ -61,6 +67,7 @@ checks:
   - name: restore-iphone
     use: [devices, iphone]
     steps:
+      - *no-ipad
       - name: test
         run: bash examples/restore/ios/test-ios.sh iphone all "$CI_SLOT_IPHONE"
         timeout: 20m
@@ -68,6 +75,8 @@ checks:
   - name: restore-ipad
     use: [devices, ipad]
     steps:
+      - name: memory
+        run: xcrun simctl shutdown whit-ci-iphone || true
       - name: test
         run: bash examples/restore/ios/test-ios.sh ipad all "$CI_SLOT_IPAD"
         timeout: 20m
@@ -76,6 +85,11 @@ checks:
   - name: input-ios
     use: devices
     steps:
+      - &no-simulator
+        name: memory
+        run: |
+          xcrun simctl shutdown whit-ci-iphone || true
+          xcrun simctl shutdown whit-ci-ipad || true
       - name: test
         run: bash examples/catalog/apps/ios/check-japanese.sh
         timeout: 30m
@@ -84,6 +98,7 @@ checks:
   - name: input-android
     use: devices
     steps:
+      - *no-simulator
       - name: test
         run: bash examples/catalog/apps/android/check-japanese.sh
         timeout: 30m
@@ -93,6 +108,7 @@ checks:
   - name: stories
     use: devices
     steps:
+      - *no-simulator
       - name: smoke
         run: bash stories/check-smoke.sh
         timeout: 45m
@@ -104,6 +120,7 @@ checks:
   - name: catalog-macos
     use: devices
     steps:
+      - *no-simulator
       - name: check
         run: bash examples/catalog/apps/macos/check.sh
         timeout: 30m
