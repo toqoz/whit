@@ -2,12 +2,18 @@
 # Each one runs scripts that also work without it. DEVELOPMENT.md lists what
 # they need and what they cover.
 
-groups:
-  # Simulators, the Android emulator and the desktop of this Mac. check-mac.sh
-  # allows one run at a time on a Mac, and waits if another checkout has it.
-  # The timeouts of these checks leave time for that.
+pools:
+  # Memory for one simulator or emulator in use at a time, and the desktop of
+  # this Mac. Raise it on a Mac with more memory, but first keep the checks that
+  # build the same Xcode project apart.
   devices:
-    concurrency: 1
+    slots: 1
+  # The names of simulators. The first check that uses one creates it, and it
+  # stays booted for the next one.
+  iphone:
+    slots: [whit-ci-iphone]
+  ipad:
+    slots: [whit-ci-ipad]
 
 checks:
   - name: rust
@@ -22,9 +28,8 @@ checks:
         run: python3 sync/model/mutations.py
         timeout: 30m
 
-  # The commands of `check-mac.sh swift`. They need no simulator, so they do not
-  # wait for the checks that do. The rust check runs tools/test_build.py, which
-  # type-checks the generated Swift.
+  # No simulator, so these do not wait for the checks that need one. The rust
+  # check runs tools/test_build.py, which type-checks the generated Swift.
   - name: swift
     steps:
       - name: package
@@ -40,51 +45,65 @@ checks:
         timeout: 30m
 
   - name: catalog-ios
-    group: devices
+    use: [devices, iphone]
     steps:
       - name: check
-        run: bash check-mac.sh -v catalog
-        timeout: 60m
+        run: bash examples/catalog/apps/ios/check-catalog.sh "$CI_SLOT_IPHONE"
+        timeout: 30m
+
+  - name: canvas-ios
+    use: [devices, iphone]
+    steps:
+      - name: test
+        run: bash examples/catalog/apps/ios/check-canvas.sh "$CI_SLOT_IPHONE"
+        timeout: 30m
+
+  - name: restore-iphone
+    use: [devices, iphone]
+    steps:
+      - name: test
+        run: bash examples/restore/ios/test-ios.sh iphone all "$CI_SLOT_IPHONE"
+        timeout: 20m
+
+  - name: restore-ipad
+    use: [devices, ipad]
+    steps:
+      - name: test
+        run: bash examples/restore/ios/test-ios.sh ipad all "$CI_SLOT_IPAD"
+        timeout: 20m
+
+  # Changes the keyboards, so it creates and deletes an iPhone of its own.
+  - name: input-ios
+    use: devices
+    steps:
+      - name: test
+        run: bash examples/catalog/apps/ios/check-japanese.sh
+        timeout: 30m
+
+  # Creates and deletes an emulator.
+  - name: input-android
+    use: devices
+    steps:
+      - name: test
+        run: bash examples/catalog/apps/android/check-japanese.sh
+        timeout: 30m
+
+  # Creates and deletes an iPhone of its own. The tests also run if the smoke
+  # check fails, as they tell whether the cleanup works.
+  - name: stories
+    use: devices
+    steps:
+      - name: smoke
+        run: bash stories/check-smoke.sh
+        timeout: 45m
+      - name: cleanup
+        run: cargo test --locked -p whit-stories
+        timeout: 15m
 
   # Uses the pointer and keyboard of this Mac for about a minute.
   - name: catalog-macos
-    group: devices
+    use: devices
     steps:
       - name: check
-        run: bash check-mac.sh -v macos
-        timeout: 60m
-
-  - name: canvas-ios
-    group: devices
-    steps:
-      - name: check
-        run: bash check-mac.sh -v canvas
-        timeout: 60m
-
-  - name: input-ios
-    group: devices
-    steps:
-      - name: check
-        run: bash check-mac.sh -v input-ios
-        timeout: 60m
-
-  - name: input-android
-    group: devices
-    steps:
-      - name: check
-        run: bash check-mac.sh -v input-android
-        timeout: 60m
-
-  - name: restore-ios
-    group: devices
-    steps:
-      - name: check
-        run: bash check-mac.sh -v restore
-        timeout: 60m
-
-  - name: stories
-    group: devices
-    steps:
-      - name: check
-        run: bash check-mac.sh -v stories
-        timeout: 60m
+        run: bash examples/catalog/apps/macos/check.sh
+        timeout: 30m

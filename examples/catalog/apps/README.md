@@ -114,7 +114,7 @@ builds a universal Release app and uses the screens with the Mac's own pointer
 and keyboard.
 
 ```sh
-bash check-mac.sh macos
+bash examples/catalog/apps/macos/check.sh
 ```
 
 ### Android
@@ -184,11 +184,11 @@ screen and does not persist it across activity recreation or process death.
 
 The [host checks](../README.md#run-the-contract-checks) exercise both layouts
 and deferred input through UniFFI. For the UI tests, run the following from this
-directory on the respective platform after generating the Xcode project or
-installing the debug APK on a dedicated API 35 emulator.
+directory. The second command needs a dedicated API 35 emulator with the debug
+APK installed.
 
 ```sh
-bash ../../../check-mac.sh canvas
+bash ios/check-canvas.sh
 python3 android/check-canvas.py
 ```
 

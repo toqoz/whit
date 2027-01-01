@@ -1,23 +1,15 @@
 #!/usr/bin/env bash
-# Run after xcodegen generate, with the same Xcode as the build.
+# Run the UI tests of the Canvas and the list on an iPhone simulator.
+#
+# Usage: bash check-canvas.sh [SIMULATOR]
+# tools/simulator.py explains the name. The simulator stays booted.
 set -euo pipefail
 cd "$(dirname "$0")"
 
-device=$(xcrun simctl list devices available --json | python3 -c '
-import json, re, sys
-
-choices = []
-for runtime, devices in json.load(sys.stdin)["devices"].items():
-    match = re.search(r"\.iOS-([0-9-]+)$", runtime)
-    if match:
-        version = tuple(map(int, match[1].split("-")))
-        for device in devices:
-            if version >= (18,) and device["name"].startswith("iPhone"):
-                choices.append((version, device["state"] == "Booted", device["udid"]))
-if not choices:
-    sys.exit("Install an iPhone simulator running iOS 18 or newer")
-print(max(choices)[2])
-')
+device=$(python3 ../../../../tools/simulator.py iPhone 18 "$@")
+rustup target add aarch64-apple-ios-sim
+bash ../../../../tools/xcodegen.sh generate
+xcrun simctl bootstatus "$device" -b
 
 xcodebuild -project Catalog.xcodeproj -scheme Catalog -configuration Debug \
     -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO \

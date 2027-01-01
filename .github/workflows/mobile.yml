@@ -8,6 +8,7 @@ on:
       - 'tracing/**'
       - 'uniffi/**'
       - 'tools/test_symbolize_macos.py'
+      - 'tools/xcodegen.sh'
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -32,6 +33,7 @@ on:
       - 'tracing/**'
       - 'uniffi/**'
       - 'tools/test_symbolize_macos.py'
+      - 'tools/xcodegen.sh'
       - 'query/**'
       - 'Cargo.toml'
       - 'Cargo.lock'
@@ -81,7 +83,7 @@ jobs:
               .github/workflows/mobile.yml \
               ':(exclude)examples/catalog/apps/android/check-restore.py' \
               ':(exclude)examples/catalog/apps/android/check-logbox.py' \
-              ':(exclude)examples/catalog/apps/android/check-japanese.py'; then
+              ':(exclude)examples/catalog/apps/android/check-japanese.*'; then
             echo "canvas=false" >> "$GITHUB_OUTPUT"
           else
             echo "canvas=true" >> "$GITHUB_OUTPUT"
@@ -234,7 +236,7 @@ jobs:
           unzip -Z1 "$apk" | grep -Fx 'lib/x86_64/libwhit_catalog.so'
   macos:
     # A Mac app needs no simulator or Apple silicon, so this runs in the Intel
-    # pool. `bash check-mac.sh macos` also runs its UI tests.
+    # pool. Without `build`, the script also runs the UI tests.
     runs-on: macos-15-intel
     timeout-minutes: 35
     steps:
@@ -252,13 +254,12 @@ jobs:
         run: |
           xcode=$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)
           export DEVELOPER_DIR="$xcode/Contents/Developer"
-          (cd examples/catalog/apps/macos && xcodegen generate)
-          bash examples/catalog/apps/macos/check.sh build "$RUNNER_TEMP/macos"
+          bash examples/catalog/apps/macos/check.sh build
   ios:
     # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a
     # runner, so pushes and pull requests no longer start this job. Run
-    # `bash check-mac.sh catalog canvas` on a Mac before pushing, or start this
-    # workflow by hand.
+    # the catalog-ios and canvas-ios checks of ci.yaml on a Mac before pushing,
+    # or start this workflow by hand.
     if: github.event_name == 'workflow_dispatch'
     # Apple silicon builds the Rust targets faster; x86_64-apple-ios is still
     # cross-compiled for the universal simulator library.
@@ -281,4 +282,5 @@ jobs:
         with:
           # Only main saves the cache, so pull requests cannot overwrite it.
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: bash check-mac.sh catalog canvas
+      - run: bash examples/catalog/apps/ios/check-catalog.sh
+      - run: bash examples/catalog/apps/ios/check-canvas.sh

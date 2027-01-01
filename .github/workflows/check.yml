@@ -115,7 +115,7 @@ jobs:
           ! grep -q "Kotlin skipped" "$RUNNER_TEMP/build.log"
       - run: CHECK_RUNS=3 bash examples/catalog/check.sh kotlin
   swift:
-    # The Swift package without SwiftUI. `bash check-mac.sh swift` runs these
+    # The Swift package without SwiftUI. The swift check in ci.yaml runs these
     # checks with SwiftUI and the Stories Xcode build. The rust jobs already
     # type-check the Swift that tools/test_build.py generates.
     runs-on: ubuntu-latest
