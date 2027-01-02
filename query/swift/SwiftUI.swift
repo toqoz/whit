@@ -202,10 +202,9 @@ public struct InfiniteQueryList<Key: Swift.Equatable, Row: Swift.Sendable, Failu
                 }
                 if phase != .tracking { tracking.userMoved = true }
             } else if phase == .idle {
-                #if os(iOS)
-                // A row kept in place during the gesture that is not back yet.
+                // A row kept in place during the scroll that is not back yet.
+                // macOS sometimes ignores a new position before the scroll ends.
                 if let pending { position.scrollTo(id: pending, anchor: .top) }
-                #endif
                 savePosition(read())
             }
         }

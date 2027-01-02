@@ -21,11 +21,10 @@ final class CatalogUITests: XCTestCase {
     @MainActor
     func testListKeepsItsPlaceWhileRowsLoad() {
         for driver in ["-observed", "-manual"] {
-            let app = launch(driver)
+            let app = launch(driver, "-listRest")
+            // A window loaded around the wrong row has replaced the first one by then.
+            var rest = waitForRest(after: -1, app, driver)
             let anchor = row(100_500, app)
-            XCTAssertTrue(anchor.waitForExistence(timeout: 15), driver)
-            // Leave time for a window loaded around the wrong row.
-            Thread.sleep(forTimeInterval: 2)
             XCTAssertTrue(anchor.exists && anchor.isHittable, "\(driver) moved away from its anchor")
 
             // One window has 250 rows of 48 points, 125 of them below the
@@ -35,7 +34,10 @@ final class CatalogUITests: XCTestCase {
             for (id, delta) in [(100_560, -960.0), (100_620, -960), (100_680, -960), (100_740, -960),
                                 (100_620, 960), (100_500, 960), (100_380, 960)] {
                 let next = row(id, app)
-                for _ in 0..<10 where !next.exists { list.scroll(byDeltaX: 0, deltaY: delta) }
+                for _ in 0..<10 where !next.exists {
+                    list.scroll(byDeltaX: 0, deltaY: delta)
+                    rest = waitForRest(after: rest, app, driver)
+                }
                 XCTAssertTrue(next.exists, "\(driver) skipped \(id)")
             }
             app.terminate()
@@ -129,6 +131,22 @@ final class CatalogUITests: XCTestCase {
         XCTAssertTrue(report.contains("Catalog LogBox demo") && report.contains("[whit:v2 component macho "), report)
         sheet.buttons["Done"].click()
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10))
+    }
+
+    // Until the list is at rest again after what the test just did. The
+    // Catalog says so itself, in ListRest. Returns the number of that rest.
+    @MainActor
+    private func waitForRest(after seen: Int, _ app: XCUIApplication, _ driver: String) -> Int {
+        let label = app.staticTexts["list-rest"].firstMatch
+        let deadline = Date().addingTimeInterval(30)
+        var last = ""
+        repeat {
+            last = (try? label.snapshot())?.label ?? ""
+            if let match = last.firstMatch(of: /resting (\d+)/), let rest = Int(match.1), rest > seen { return rest }
+            Thread.sleep(forTimeInterval: 0.05)
+        } while Date() < deadline
+        XCTFail("\(driver) did not come to rest: \(last)")
+        return seen
     }
 
     @MainActor
