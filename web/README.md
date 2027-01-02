@@ -137,6 +137,102 @@ The example has only synchronous calls. For asynchronous opening, show
 a loading or error view until a model exists, or include those states in
 the snapshot type. Read-only previews cannot authorize edits.
 
+## Keep one core for every tab
+
+A core owns an account's data: it reads for subscriptions, applies commands
+and writes. [The core](whit-core.ts) takes a `MessagePort` for each tab and
+does not know where it runs. [A tab](whit-core-tab.ts) sees a `Source` for
+each query and a `Promise` for each command. [The messages](whit-core-protocol.ts)
+between them are versioned.
+
+This is the foundation only. The core keeps its rows [in memory](whit-core-memory.ts),
+so they end with its worker. It does not sync, and the model behind it is
+TypeScript for now. Both files are hand-written until Whit Build generates
+them.
+
+```ts
+// core.ts, the worker's script
+serve(place => startCore({ ...place, build: 3, storage: memoryStorage(), model }))
+
+// in the page
+const create = (name: string) => new SharedWorker(new URL('./core.ts', import.meta.url), { name, type: 'module' })
+const tab = openTab({ account, host: sharedWorkerHost(account, create) })
+const notes = tab.source({ list: '' }, undefined)   // a Source, for observe()
+await tab.send({ append: { id, text } })            // resolves once the write is durable
+```
+
+### What a tab can rely on
+
+- **One writer.** A core holds the account's Web Lock for as long as it
+  lives and touches no data before it has the lock. On start it advances the
+  generation stored with the data. Every write checks the generation in its
+  own transaction and fails if a later core has started. A core that lost
+  the lock and wakes up later cannot write.
+- **A command is applied once.** The tab gives each command an `opId`. The
+  core records the result in the same transaction as the change and replies
+  after the write is durable. If the core is replaced before the reply
+  arrives, the tab sends the command again with the same `opId` and gets the
+  recorded result. A rejected promise means nothing was applied, except with
+  `applied: undefined` when the tab closed or must reload first. Use a new
+  `opId` once a command has settled. The record goes with the tab's next
+  command, or when the tab closes.
+- **A query is read once for all tabs.** The core reads it again after a
+  write to a table it declared, and sends the value only to tabs that have an
+  older one. A value that did not change is not sent. A snapshot the command
+  changed arrives before the command's reply.
+- **A source survives its core.** Each snapshot carries the core's generation
+  and a sequence. When another core takes over, the source keeps its last
+  value until the new core's first snapshot replaces it.
+- **Foreground.** The core is in the foreground while any tab is visible,
+  and hears from tabs when the network goes and returns (`onEnvironment`).
+
+### When something stops
+
+| What happens | How it is noticed | What follows |
+| --- | --- | --- |
+| A tab closes | The tab's Web Lock frees | The core drops its subscriptions and command records |
+| The core ends | The core's Web Lock frees | Each tab connects to a new core, subscribes again and sends unanswered commands again |
+| The core holds its lock and does not answer | No reply within `timeout` when the page is shown again | The tab connects again. If that fails it starts a core under another name, which steals the lock and advances the generation |
+| A tab is in the background | Not noticed | The core keeps its subscriptions, sends nothing new while it is hidden, and the latest values when it is shown. A slow tab is never disconnected |
+| A newer build starts | It announces itself to the holder | The old core finishes its write, tells its tabs (`outdated`) and releases the lock. An older build that starts later is told the same, also by the storage |
+| The storage refuses a write | The transaction fails | The command is rejected and the tab keeps its input |
+
+In WebKit a SharedWorker starts again when the tab that created it closes.
+The tabs see this as a core that ended.
+
+`tab.status` is a `Source` of `connecting`, `active`, `elsewhere`, `outdated`,
+`failed` or `closed`. Show `outdated` as a request to reload.
+
+### Without SharedWorker
+
+`workerHost` gives each tab a dedicated Worker with the same core. The first
+tab holds the account. A second tab gets the status `elsewhere` and refuses
+commands, and it takes over when the first closes. Show that the app is open
+in another tab. With `standby: 'read'` on the core, the waiting tab also
+reads the stored rows and follows the holder's writes, and `status.readOnly`
+is true. The memory storage has nothing to read there, since each worker has
+its own.
+
+### Replace the storage
+
+A [`Storage`](whit-core.ts) opens with a generation, reads declared rows and
+writes them with the generation check in one transaction. Its callbacks are
+synchronous, so a model declares the rows it needs before the transaction
+starts and reading any other row fails. `memoryStorage()` is the only one
+here. [The tests](test/core/disk.ts) put a small IndexedDB disk behind the
+same boundary, because a core that is replaced must find what the last one
+wrote.
+
+### Not covered yet
+
+- A core waiting for a holder does not notice if that holder stops answering
+  later.
+- A worker script that never loads is retried every `timeout` without a limit.
+- Text being composed and the time of an autosave are not part of the
+  messages.
+- These are scenario tests in a browser. No model check explores the
+  interleavings of two cores.
+
 ## Run the tests
 
 From this directory after `npm ci --ignore-scripts`:
@@ -148,3 +244,11 @@ npm test
 
 Alternatively set `CHROMIUM` to a local Chromium executable and skip the
 browser download. The tests start their own Vite server.
+
+[The core tests](test/core.test.mjs) open several pages of [one test page](test/core/index.html)
+in one browser profile. `WHIT_BROWSER=webkit` runs them in Playwright's WebKit,
+after `npx playwright-core install webkit`. That build is not Safari.
+
+To try the page by hand, run `npx vite` and open `/test/core/` in two tabs.
+`?build=2` acts as a newer release and `?host=dedicated` as a browser without
+SharedWorker. Web Locks need a secure context, so another device needs HTTPS.

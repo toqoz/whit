@@ -1,0 +1,103 @@
+import { openTab, sharedWorkerHost, workerHost, type CoreStatus } from '../../whit-core-tab.js'
+import type { Source } from '../../whit-web.js'
+import { disk } from './disk.js'
+import type { Command, Note } from './notes.js'
+
+// ?build=2 is a newer release. ?host=dedicated is a browser without SharedWorker.
+// ?standby=read lets a second dedicated tab read. ?timeout= is in ms.
+const params = new URL(location.href).searchParams
+const worker = `/test/core/worker.ts?${new URLSearchParams({
+  build: params.get('build') ?? '1', standby: params.get('standby') ?? 'closed'
+})}`
+const account = params.get('account') ?? 'test'
+
+const shared = params.get('host') !== 'dedicated' && typeof SharedWorker !== 'undefined'
+const tab = openTab({
+  account,
+  timeout: Number(params.get('timeout') ?? 10_000),
+  host: shared
+    ? sharedWorkerHost(account, name => new SharedWorker(worker, { name, type: 'module' }))
+    : workerHost(account, name => new Worker(worker, { name, type: 'module' }))
+})
+
+/** Keep one subscribed source per query, and count how often each published. */
+const held = new Map<string, { source: Source<unknown>; published: number }>()
+function hold<T>(query: unknown, initial: T) {
+  const key = JSON.stringify(query)
+  let entry = held.get(key)
+  if (!entry) {
+    const created = { source: tab.source<unknown>(query, initial), published: 0 }
+    held.set(key, entry = created)
+    created.source.subscribe(() => { created.published++ })
+  }
+  return entry as { source: Source<T>; published: number }
+}
+
+const element = (id: string) => document.getElementById(id)!
+function show<T>(source: Source<T>, render: (value: T) => void) {
+  source.subscribe(() => render(source.getSnapshot()))
+  render(source.getSnapshot())
+}
+show(tab.status, status => {
+  const text: Record<CoreStatus['state'], string> = {
+    connecting: 'Connecting…',
+    active: `Ready, generation ${status.generation}, ${shared ? 'shared' : 'dedicated'} worker`,
+    elsewhere: `Open in another tab${status.readOnly ? ', shown here read-only' : ''}`,
+    outdated: 'A newer version is open. Reload this tab.',
+    failed: 'The storage could not be opened.',
+    closed: 'Closed'
+  }
+  element('status').textContent = text[status.state]
+})
+show(hold<number>({ pending: true }, 0).source, count => {
+  element('pending').textContent = `${count} waiting to send`
+})
+show(hold<Note[] | undefined>({ list: '' }, undefined).source, notes => {
+  element('notes').replaceChildren(...(notes ?? []).map(note => {
+    const item = document.createElement('li')
+    item.textContent = `${note.id}: ${note.text}`
+    return item
+  }))
+})
+
+const form = element('append') as HTMLFormElement
+form.addEventListener('submit', async event => {
+  event.preventDefault()
+  const data = new FormData(form)
+  try {
+    await tab.send({ append: { id: data.get('id'), text: data.get('text') } })
+    element('failure').textContent = ''
+    form.text.value = ''
+  } catch (error) {
+    // The text stays in the field.
+    element('failure').textContent = `Not saved: ${(error as Error).message}`
+  }
+})
+
+let visibility: DocumentVisibilityState | undefined
+let stats = 0
+const app = {
+  status: () => tab.status.getSnapshot(),
+  list: (filter = '') => hold<Note[] | undefined>({ list: filter }, undefined).source.getSnapshot(),
+  published: (filter = '') => hold({ list: filter }, undefined).published,
+  pending: () => hold<number>({ pending: true }, 0).source.getSnapshot(),
+  /** Resolve to the text after the append, or to the reason it was refused. */
+  append: (id: string, text: string, fault: Partial<Command> = {}, opId?: string) =>
+    tab.send<{ text: string }>({ ...fault, append: { id, text } }, opId)
+      .then(result => result.text, error => `${error.reason}: ${error.message}`),
+  /** Read the worker's counters once. */
+  stats: () => new Promise(resolve => {
+    const source = tab.source<unknown>({ stats: ++stats }, undefined)
+    const stop = source.subscribe(() => { stop(); resolve(source.getSnapshot()) })
+  }),
+  commits: () => disk.commits(),
+  /** Headless pages are always visible, so a test says otherwise. */
+  setVisible(visible: boolean) {
+    if (!visibility) Object.defineProperty(document, 'visibilityState', { get: () => visibility })
+    visibility = visible ? 'visible' : 'hidden'
+    document.dispatchEvent(new Event('visibilitychange'))
+  },
+  close: () => tab.close()
+}
+Object.assign(globalThis, { app })
+export type App = typeof app

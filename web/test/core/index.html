@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Whit core</title>
+<style>
+  body { font: 16px system-ui; margin: 1rem; max-width: 40rem }
+  output { display: block; margin: .5rem 0 }
+  input { font: inherit }
+</style>
+<h1>Whit core</h1>
+<output id="status"></output>
+<output id="pending"></output>
+<form id="append">
+  <input name="id" value="a" size="4" aria-label="Note">
+  <input name="text" placeholder="Text to append" aria-label="Text">
+  <button>Append</button>
+</form>
+<output id="failure" role="alert"></output>
+<ul id="notes"></ul>
+<script type="module" src="./tab.ts"></script>
+</html>
