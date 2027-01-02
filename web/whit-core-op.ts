@@ -10,8 +10,13 @@
  * ```
  *
  * Only `refused` means that nothing was applied. A tab can say so for an
- * `unknown` command only after a core looked for its result and found none,
- * or after the one core that ever had it said it did nothing.
+ * `unknown` command only after a core recorded that it refused it, or after
+ * the one core that ever had it said it did nothing.
+ *
+ * The core's part of the bargain: for as long as it keeps records, it calls
+ * a command absent only if no core applied it, and it never applies one that
+ * it called absent. The tab cannot check that. The schedules in
+ * test/core/race.ts do.
  */
 export type Op =
   /** No core was sent this command. */
@@ -21,7 +26,8 @@ export type Op =
    * here with `Infinity`: an earlier tab may have sent it.
    */
   | { readonly state: 'unknown'; readonly sends: number }
-  | { readonly state: 'applied'; readonly value: unknown }
+  /** Without a result when a tab fetched it earlier and the core let it go. */
+  | { readonly state: 'applied'; readonly result?: { readonly value: unknown } }
   | { readonly state: 'refused' }
 
 export type OpEvent =
@@ -29,7 +35,9 @@ export type OpEvent =
   | { readonly type: 'sent' }
   /** A core applied it, now or earlier, and this is the result. */
   | { readonly type: 'result'; readonly value: unknown }
-  /** A core looked for a result, found none, wrote nothing and has no other copy waiting. */
+  /** A core applied it earlier and no longer has the result. */
+  | { readonly type: 'spent' }
+  /** A core recorded that the command is refused. No core applies it after that. */
   | { readonly type: 'absent' }
   /** A core did nothing with this attempt and did not look for a result. */
   | { readonly type: 'untouched' }
@@ -50,7 +58,8 @@ export function advance(op: Op, event: OpEvent): Op {
     case 'unknown':
       switch (event.type) {
         case 'sent': return { state: 'unknown', sends: op.sends + 1 }
-        case 'result': return { state: 'applied', value: event.value }
+        case 'result': return { state: 'applied', result: { value: event.value } }
+        case 'spent': return { state: 'applied' }
         case 'absent': return { state: 'refused' }
         // The one core that had it did nothing. With more sends, another may have.
         case 'untouched': return op.sends === 1 ? { state: 'refused' } : op
@@ -63,8 +72,14 @@ export function advance(op: Op, event: OpEvent): Op {
   }
 }
 
-/** A command that did not resolve: nothing was applied, or nobody can tell. */
-export type Unapplied = Extract<Op, { state: 'refused' | 'unknown' }>
+/** A command whose promise ends without a result. */
+export type Unresolved = Exclude<Op, { state: 'unsent' }>
 
-/** What a rejection tells the caller. `false` can come from `refused` alone. */
-export const appliedOf = (op: Unapplied): false | undefined => op.state === 'refused' ? false : undefined
+/**
+ * What a rejection tells the caller: true when the command was applied,
+ * false when it was not and will not be, undefined when nobody can tell.
+ * `false` can come from `refused` alone.
+ */
+export function appliedOf(op: Unresolved): boolean | undefined {
+  return op.state === 'applied' ? true : op.state === 'refused' ? false : undefined
+}

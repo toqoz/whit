@@ -28,9 +28,13 @@ export const notes: Model<Query, unknown, Command, { text: string }> = {
       .map(([id, text]) => ({ id, text: text as string }))
       .filter(note => note.text.includes(query.list))
   },
-  isQuery: value => typeof (value as { list?: unknown }).list === 'string' || (value as { pending?: unknown }).pending === true,
+  // Any JSON value can arrive here, null included.
+  isQuery(value) {
+    const query = value as { list?: unknown; pending?: unknown } | null
+    return typeof query?.list === 'string' || query?.pending === true
+  },
   isCommand(value) {
-    const append = (value as { append?: { id?: unknown; text?: unknown } }).append
+    const append = (value as { append?: { id?: unknown; text?: unknown } | null } | null)?.append
     return typeof append?.id === 'string' && typeof append.text === 'string'
   },
   writes: ({ append }): Need[] => [{ table: NOTES, key: append.id }, { table: OUTBOX, key: append.id }],

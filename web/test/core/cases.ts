@@ -144,7 +144,7 @@ export async function malformed() {
   core.connect(port2)
   const tab = holdTab(w.account)
   const command = (opId: unknown, more: object = {}) =>
-    ({ type: 'command', opId, attempt: 1, command: append('n', 'x'), ...more })
+    ({ type: 'command', opId, command: append('n', 'x'), ...more })
   for (const message of [
     null, 'hello', 7, {}, { type: 'hello' },
     { type: 'subscribe', id: 1, query: { list: '' } },
@@ -257,7 +257,7 @@ export async function corePending() {
   })
   await sleep(100)
   for (const opId of ['a', 'b', 'c']) {
-    port1.postMessage({ type: 'command', opId, attempt: 1, command: append('n', opId) })
+    port1.postMessage({ type: 'command', opId, command: append('n', opId) })
   }
   await sleep(100)
   const early = [...seen]
@@ -306,19 +306,29 @@ export async function unknownStaysUnknown() {
   return result
 }
 
-/** The core cannot post its reply. The tab's promise must still settle, and the command stay applied once. */
+/**
+ * The core cannot post its reply. It says that it cannot say, the tab asks
+ * again, and the promise settles at the command's deadline if never sooner.
+ */
 export async function replyCannotBePosted() {
   const w = world()
   let fail = true
-  const tab = w.tab(w.start({ failPost: message => fail && message.type === 'result' && message.ok }), { timeout: 300 })
+  const seen: string[] = []
+  const tab = w.tab(w.start({ failPost: message => fail && message.type === 'result' && message.ok }), {
+    timeout: 100, deadline: 700,
+    drop(message) {
+      if (message.type === 'result' && !message.ok) seen.push(String(message.applied))
+      return false
+    }
+  })
   await until(tab, 'active')
-  const first = await Promise.race([
-    tab.send<{ text: string }>(append('n', 'B'), 'post').then(result => result.text, failure),
-    sleep(1500).then(() => 'still waiting')
-  ])
+  const first = await tab.send<{ text: string }>(append('n', 'B'), 'post').then(result => result.text, failure)
   fail = false
   const again = await tab.send<{ text: string }>(append('n', 'B'), 'post').then(result => result.text, failure)
-  const result = { first, again, stored: await w.text('n'), state: tab.status.getSnapshot().state }
+  const result = {
+    first, again, stored: await w.text('n'), state: tab.status.getSnapshot().state,
+    cannotSay: seen.length > 1 && seen.every(applied => applied === 'null')
+  }
   w.close()
   return result
 }
@@ -348,7 +358,8 @@ const Channel = Object.getPrototypeOf(globalThis.BroadcastChannel) as typeof Bro
 
 /**
  * A write fails and the core says "not applied". Before that reply arrives,
- * the tab has sent the command again, and this time it is applied.
+ * the tab has sent the command again, and the storage works by then. The
+ * refusal is on record, so the later copy is refused too.
  */
 export async function refusalCrossesResend() {
   const w = world()
@@ -373,7 +384,173 @@ export async function refusalCrossesResend() {
   await until(tab, 'active')
   const sent = await tab.send<{ text: string }>(append('n', 'x')).then(result => result.text, failure)
   await sleep(400)
-  const result = { sent, stored: await w.text('n') }
+  const result = { sent, stored: await w.text('n') ?? null }
+  w.close()
+  return result
+}
+
+/**
+ * A tab waits for a reply that was lost. Another tab sends the same opId,
+ * gets the result and says so. The first tab's command, sent again, must
+ * find that it was applied, whether or not the storage works at that moment.
+ */
+export async function settledByAnotherTab(failing: boolean) {
+  const w = world()
+  const faults = { drop: true, fail: false }
+  const inner = storageOn(w.disk)
+  const storage: Storage = {
+    ...inner,
+    write(generation, needs, change) {
+      return inner.write(generation, needs, tx => {
+        const result = change(tx)
+        if (faults.fail && needs.some(need => need.table === 'notes')) {
+          faults.fail = false
+          throw new Error('disk full')
+        }
+        return result
+      })
+    }
+  }
+  const address = w.start({ storage })
+  const first = w.tab(address, { timeout: 300, drop: message => faults.drop && message.type === 'result' })
+  const second = w.tab(address)
+  await Promise.all([until(first, 'active'), until(second, 'active')])
+  const waiting = first.send<{ text: string }>(append('n', 'X'), 'k').then(result => result.text, failure)
+  while (await w.text('n') !== 'X') await sleep(10)
+  const other = await second.send<{ text: string }>(append('n', 'X'), 'k').then(result => result.text, failure)
+  // The second tab has told the core that it has the result.
+  await sleep(100)
+  faults.drop = false
+  faults.fail = failing
+  const result = { other, first: await waiting, stored: await w.text('n') }
+  w.close()
+  return result
+}
+
+/** Every refusal arrives later than the tab waits before it sends again. The promise must still settle. */
+export async function lateRefusals() {
+  const w = world()
+  const tab = w.tab(w.start(), { timeout: 80, delay: message => message.type === 'result' ? 210 : 0 })
+  await until(tab, 'active')
+  const result = await Promise.race([
+    tab.send({ ...append('n', 'x'), refuse: true }).then(() => 'resolved', failure),
+    sleep(2000).then(() => 'still waiting')
+  ])
+  w.close()
+  return result
+}
+
+/** A model's own check that throws is a command the core did not handle. */
+export async function checkThrows() {
+  const account = `throws-${crypto.randomUUID()}`
+  const core = startCore({
+    account, build: 1, storage: memoryStorage(), holderTimeout: 50,
+    model: { ...notes, isCommand: value => (value as { append: object }).append !== undefined }
+  })
+  const tab = openTab({
+    account, timeout: 30_000,
+    host: {
+      open() {
+        const { port1, port2 } = new MessageChannel()
+        core.connect(port2)
+        return { port: port1, close: () => port1.close() }
+      }
+    }
+  })
+  await until(tab, 'active')
+  const result = await Promise.race([
+    tab.send(null).then(() => 'resolved', failure),
+    sleep(1000).then(() => 'still waiting')
+  ])
+  tab.close()
+  return result
+}
+
+/** Limits that are not whole numbers above zero are refused at the start, by the tab and by the core. */
+export function badLimits() {
+  const tried = (start: () => unknown) => {
+    try {
+      start()
+      return 'started'
+    } catch (error) {
+      return (error as Error).name
+    }
+  }
+  const host = { open: () => { throw new Error('opened') } }
+  const values = [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '8' as unknown as number]
+  return {
+    tab: values.map(settled => tried(() => openTab({ account: 'bad', host, limits: { settled } }))),
+    core: values.map(pending => tried(() => startCore({
+      account: `bad-${crypto.randomUUID()}`, build: 1, storage: memoryStorage(), model: notes, limits: { pending }
+    })))
+  }
+}
+
+/** What became of a command is kept for the retention, to the millisecond, and swept while the core runs. */
+export async function retention() {
+  let now = 1_000_000
+  const w = world()
+  const address = w.start({ retention: 1000, now: () => now })
+  const ask = async () => {
+    const tab = w.tab(address)
+    await until(tab, 'active')
+    return tab.send<{ text: string }>(append('n', 'X'), 'k').then(result => result.text, failure)
+  }
+  const first = await ask()
+  await sleep(100)
+  now += 999
+  const before = await ask()
+  now += 1
+  // No sweep has run. The record is too old all the same.
+  const after = await ask()
+  now += 5000
+  await sleep(1300)
+  const result = {
+    first, before, after, stored: await w.text('n'),
+    kept: (await w.disk.read([{ table: 'whit.ops' }])).length
+  }
+  w.close()
+  return result
+}
+
+/** A command does not wait for ever: it has a deadline, and the caller can cancel it. */
+export async function deadlines() {
+  const w = world()
+  const silent = openTab({
+    account: w.account, timeout: 50, deadline: 300,
+    host: { open: () => ({ port: new MessageChannel().port1, close() {} }) }
+  })
+  const unanswered = await silent.send(append('n', 'x')).catch(failure)
+  silent.close()
+
+  let drop = true
+  const posts: { type: string; at: number }[] = []
+  const tab = w.tab(w.start(), {
+    timeout: 100, deadline: 4500, drop: message => drop && message.type === 'result',
+    tap: message => { if (message.type === 'command' || message.type === 'inquire') posts.push({ type: message.type, at: Date.now() }) }
+  })
+  await until(tab, 'active')
+  const lost = await tab.send<{ text: string }>(append('n', 'x'), 'd').then(result => result.text, failure)
+  const gaps = posts.slice(1).map((post, i) => post.at - posts[i]!.at)
+  drop = false
+  const again = await tab.send<{ text: string }>(append('n', 'x'), 'd').then(result => result.text, failure)
+
+  const control = new AbortController()
+  const gate = deferred()
+  const waiting = w.tab(w.start({ storage: storageOn(gated(w.disk, call => call === 'commit' ? gate.promise : undefined)) }))
+  const aborted = new AbortController()
+  aborted.abort()
+  const already = await waiting.send(append('n', 'y'), undefined, { signal: aborted.signal }).catch(failure)
+  const cancelled = waiting.send(append('n', 'z'), undefined, { signal: control.signal }).catch(failure)
+  control.abort()
+  const result = {
+    unanswered, lost, again, stored: await w.text('n'), already, cancelled: await cancelled,
+    commands: posts.filter(post => post.type === 'command').length,
+    inquiries: posts.filter(post => post.type === 'inquire').length > 0,
+    // Each wait is at least twice the one before: 100 ms, 200, 400, 800, 1600. A browser can run a timer late.
+    slower: gaps.length >= 5 && gaps.slice(0, 5).every((gap, i) => gap >= 100 * 2 ** i - 20)
+  }
+  gate.resolve()
   w.close()
   return result
 }

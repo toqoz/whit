@@ -8,9 +8,13 @@ export type TabMessage =
   | { type: 'hello'; protocol: number; account: string; tab: string; visible: boolean; online: boolean }
   | { type: 'subscribe'; id: number; query: unknown }
   | { type: 'unsubscribe'; id: number }
-  /** `attempt` counts the times this tab has posted the command. */
-  | { type: 'command'; opId: string; attempt: number; command: unknown }
-  /** The tab has the results of these commands. Only now may the core drop their records. */
+  | { type: 'command'; opId: string; command: unknown }
+  /** Ask what became of a command, without applying it. The core answers only if it has a record. */
+  | { type: 'inquire'; opId: string }
+  /**
+   * The tab has the results of these commands. The core may drop the results,
+   * and keeps the fact that the commands were applied.
+   */
   | { type: 'settled'; opIds: string[] }
   | { type: 'visible'; visible: boolean }
   | { type: 'online'; online: boolean }
@@ -28,20 +32,17 @@ export type CoreMessage =
   | { type: 'retired'; reason: Retired }
   /** `generation` is 0 from a core on standby. `sequence` rises within one core. */
   | { type: 'snapshot'; id: number; generation: number; sequence: number; value: unknown }
+  /** Sent after the write is durable. */
+  | { type: 'result'; opId: string; ok: true; value: unknown }
   /**
-   * Sent after the write is durable. `attempt` is the latest one this reply
-   * answers. A failure that answers an earlier attempt decides nothing, since
-   * a later copy of the command is still on its way to the core or in it.
+   * What the core knows of the command when it does not send a result:
+   * - true: it was applied, and a tab has fetched its result, which is gone.
+   * - false: it was not applied and never will be. The core has recorded the
+   *   refusal, so a later copy of the command is refused too.
+   * - `untouched`: this attempt did nothing, and the core did not look.
+   * - null: the core cannot say.
    */
-  | { type: 'result'; opId: string; attempt: number; ok: true; value: unknown }
-  /**
-   * `applied` is false only when the core looked for an earlier result of this
-   * `opId`, found none, wrote nothing and has no other copy of the command
-   * waiting. It is `untouched` when this attempt did nothing and the core did
-   * not look. It is null when the core cannot say, as when the command was
-   * applied and its result could not be sent.
-   */
-  | { type: 'result'; opId: string; attempt: number; ok: false; error: string; applied: false | 'untouched' | null }
+  | { type: 'result'; opId: string; ok: false; error: string; applied: boolean | 'untouched' | null }
   | { type: 'pong'; id: number }
 
 /**
@@ -89,13 +90,13 @@ export function parseWorkerName(name: string) {
 
 /** What one tab may ask of a core. Both sides apply the same numbers. */
 export interface Limits {
-  /** The length of a query or a command as JSON text. */
+  /** The size of a query or a command, in bytes of UTF-8 JSON text. */
   json: number
-  /** The length of a snapshot or a command's result as JSON text. */
+  /** The size of a snapshot or a command's result, in bytes of UTF-8 JSON text. */
   value: number
   /** Subscriptions of one tab. */
   subscriptions: number
-  /** Commands of one tab without a reply. */
+  /** Commands of one tab without a reply. Also the results a tab remembers. */
   pending: number
   /** Settled commands named in one message. */
   settled: number
@@ -103,10 +104,36 @@ export interface Limits {
 
 export const LIMITS: Limits = { json: 1 << 20, value: 1 << 24, subscriptions: 1024, pending: 1024, settled: 256 }
 
+/** The characters of an error's text that cross a port. */
+export const ERROR_LENGTH = 1024
+
+/** The limits with the given ones in place. Each is a whole number above zero. */
+export function limitsWith(given: Partial<Limits> = {}): Limits {
+  const limits = { ...LIMITS, ...given }
+  for (const name of Object.keys(LIMITS) as (keyof Limits)[]) {
+    if (!Number.isSafeInteger(limits[name]) || limits[name] < 1) {
+      throw new RangeError(`limits.${name} must be a whole number above zero, not ${String(limits[name])}`)
+    }
+  }
+  return limits
+}
+
+/** The bytes of a string as UTF-8. */
+function utf8(text: string) {
+  let bytes = text.length
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit < 0x80) continue
+    // Two units of a pair are four bytes together. JSON text has no lone ones: it escapes them.
+    bytes += unit < 0x800 || (unit >= 0xd800 && unit <= 0xdfff) ? 1 : 2
+  }
+  return bytes
+}
+
 /**
- * The length of a value as JSON text, if it is a JSON value no longer than
- * `most`: null, a boolean, a finite number, a string, or arrays and plain
- * objects of those, nested at most 64 deep. JSON.stringify would instead turn
+ * The size of a value as JSON text in UTF-8 bytes, if it is a JSON value no
+ * larger than `most`: null, a boolean, a finite number, a string, or arrays
+ * and plain objects of those, nested at most 64 deep. JSON.stringify would instead turn
  * NaN into null and drop what it does not know.
  */
 export function jsonSize(value: unknown, most: number, depth = 0): number | undefined {
@@ -114,7 +141,7 @@ export function jsonSize(value: unknown, most: number, depth = 0): number | unde
   if (value === null) size = 4
   else if (typeof value === 'boolean') size = value ? 4 : 5
   else if (typeof value === 'number') size = Number.isFinite(value) ? String(value).length : undefined
-  else if (typeof value === 'string') size = value.length > most ? undefined : JSON.stringify(value).length
+  else if (typeof value === 'string') size = value.length > most ? undefined : utf8(JSON.stringify(value))
   else if (typeof value !== 'object' || depth >= 64) size = undefined
   else if (Array.isArray(value)) {
     size = 2 + Math.max(0, value.length - 1)
@@ -130,7 +157,7 @@ export function jsonSize(value: unknown, most: number, depth = 0): number | unde
     size = 2 + Math.max(0, keys.length - 1)
     for (let i = 0; i < keys.length && size !== undefined && size <= most; i++) {
       const item = jsonSize((value as Record<string, unknown>)[keys[i]!], most - size, depth + 1)
-      size = item === undefined ? undefined : size + JSON.stringify(keys[i]).length + 1 + item
+      size = item === undefined ? undefined : size + utf8(JSON.stringify(keys[i])) + 1 + item
     }
   }
   return size !== undefined && size <= most ? size : undefined
@@ -174,7 +201,8 @@ const tabMessages: Record<TabMessage['type'], Shape[]> = {
   ],
   subscribe: [{ id: count, query: json('json') }],
   unsubscribe: [{ id: count }],
-  command: [{ opId: id, attempt: count, command: json('json') }],
+  command: [{ opId: id, command: json('json') }],
+  inquire: [{ opId: id }],
   settled: [{ opIds: list(id, limits => limits.settled) }],
   visible: [{ visible: flag }],
   online: [{ online: flag }],
@@ -187,10 +215,10 @@ const coreMessages: Record<CoreMessage['type'], Shape[]> = {
   retired: [{ reason: is('outdated', 'superseded', 'failed') }],
   snapshot: [{ id: count, generation: count, sequence: count, value: json('value') }],
   result: [
-    { opId: id, attempt: count, ok: is(true), value: json('value') },
+    { opId: id, ok: is(true), value: json('value') },
     {
-      opId: id, attempt: count, ok: is(false), error: value => typeof value === 'string',
-      applied: is(false, 'untouched', null)
+      opId: id, ok: is(false), error: value => typeof value === 'string' && value.length <= ERROR_LENGTH,
+      applied: is(true, false, 'untouched', null)
     }
   ],
   pong: [{ id: count }]
@@ -221,14 +249,12 @@ export const readCoreMessage = (data: unknown, limits: Limits) => read<CoreMessa
 export const readPeerMessage = (data: unknown) => read<PeerMessage>(peerMessages, data, LIMITS)
 
 /**
- * The opId and attempt of a command that `readTabMessage` refused for its
- * body alone. The core answers it, so that the tab's promise does not wait
- * for nothing.
+ * The opId of a command that `readTabMessage` refused for its body alone.
+ * The core answers it, so that the tab's promise does not wait for nothing.
  */
 export function refusedCommand(data: unknown) {
-  const fields = data as { type?: unknown; opId?: unknown; attempt?: unknown } | null
-  return typeof fields === 'object' && fields?.type === 'command' &&
-    id(fields.opId, LIMITS) && count(fields.attempt, LIMITS)
-    ? { opId: fields.opId as string, attempt: fields.attempt as number }
+  const fields = data as { type?: unknown; opId?: unknown } | null
+  return typeof fields === 'object' && fields?.type === 'command' && id(fields.opId, LIMITS)
+    ? fields.opId as string
     : undefined
 }

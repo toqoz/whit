@@ -37,7 +37,7 @@ export function gated(inner: Disk, hold: (call: keyof Disk) => Promise<void> | u
 }
 
 type Start = Partial<Pick<CoreOptions<never, never, never, never>,
-  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits'>> & {
+  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits' | 'retention' | 'now'>> & {
   storage?: Storage
   /** Make the core's postMessage throw for these messages, as for a value that cannot be copied. */
   failPost?: (message: CoreMessage) => boolean
@@ -92,14 +92,15 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
 
   /** `drop` removes messages on their way from the core to the tab, and `delay` holds them for some ms. */
   function host(
-    address: string, drop?: (message: CoreMessage) => boolean, delay?: (message: CoreMessage) => number
+    address: string, drop?: (message: CoreMessage) => boolean, delay?: (message: CoreMessage) => number,
+    tap?: (message: { type: string }) => void
   ): CoreHost {
     return {
       open(to) {
         const target = to.steal ? start({ ...cores.get(address)!.start, steal: true }) : to.address ?? address
         const { port1, port2 } = new MessageChannel()
         let tab = port1
-        if (drop || delay) {
+        if (drop || delay || tap) {
           const relay = new MessageChannel()
           port1.onmessage = ({ data }) => {
             if (drop?.(data)) return
@@ -107,7 +108,10 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
             if (wait) setTimeout(() => relay.port1.postMessage(data), wait)
             else relay.port1.postMessage(data)
           }
-          relay.port1.onmessage = ({ data }) => port1.postMessage(data)
+          relay.port1.onmessage = ({ data }) => {
+            tap?.(data)
+            port1.postMessage(data)
+          }
           tab = relay.port2
         }
         const { core, start: { failPost } } = cores.get(target)!
@@ -129,8 +133,10 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
   function tab(address: string, more: Partial<TabOptions> & {
     drop?: (message: CoreMessage) => boolean
     delay?: (message: CoreMessage) => number
+    /** Sees what the tab sends to the core. */
+    tap?: (message: { type: string }) => void
   } = {}) {
-    const opened = openTab({ account, timeout: 30_000, ...more, host: host(address, more.drop, more.delay) })
+    const opened = openTab({ account, timeout: 30_000, ...more, host: host(address, more.drop, more.delay, more.tap) })
     tabs.push(opened)
     return opened
   }

@@ -271,6 +271,24 @@ test(`one tab at a time without SharedWorker in ${engine}`, { timeout: 60000 }, 
     await lists(b, 'n=xy')
     assert.equal(await append(b, 'n', 'z'), 'xyz')
   })
+  await t.test('when only the holder\'s worker ends, its tab must send the command again itself', async () => {
+    const held = await generation(b)
+    const e = await open('host=dedicated')
+    await state(e, 'elsewhere')
+    // Only the worker of that generation ends, just before it commits.
+    const lost = b.evaluate(held => app.send('own', 'k', 'owner', { die: 'before', only: held }), held)
+    await state(e, 'active')
+    // The tab whose worker ended is second now. Nothing moves its command to the new holder.
+    assert.equal(await lost, 'elsewhere: applied=undefined')
+    await state(b, 'elsewhere')
+    assert.equal(await e.evaluate(() => app.stored('own')), undefined)
+    // Any tab that kept the input and the opId can send it again, and it is applied once.
+    assert.equal(await e.evaluate(() => app.send('own', 'k', 'owner')), 'k')
+    await e.close()
+    await state(b, 'active')
+    assert.equal(await b.evaluate(() => app.send('own', 'k', 'owner')), 'rejected: applied=true')
+    assert.equal(await b.evaluate(() => app.stored('own')), 'k')
+  })
   await t.test('a holder that answered and then stopped is replaced by the tab that returns', async () => {
     const e = await open('host=dedicated')
     await state(e, 'elsewhere')
@@ -283,7 +301,7 @@ test(`one tab at a time without SharedWorker in ${engine}`, { timeout: 60000 }, 
     // The tab of the core that stopped cannot tell whether its command was applied.
     assert.equal(await hung, 'elsewhere: the core that had this command is gone')
     await state(b, 'elsewhere')
-    await lists(e, 'n=xyz')
+    await lists(e, 'n=xyz own=k')
     assert.equal(await append(e, 'n', '?'), 'xyz?')
   })
   assert.deepEqual(errors, [])
@@ -382,11 +400,40 @@ test(`what a tab hears about its commands in ${engine}`, { timeout: 60000 }, asy
   })
   await t.test('a reply the core cannot post still settles the promise, and the command is applied once', async () => {
     assert.deepEqual(await inPage(t, 'replyCannotBePosted'), {
-      first: { reason: 'rejected', applied: 'undefined' }, again: 'B', stored: 'B', state: 'active'
+      first: { reason: 'timeout', applied: 'undefined' }, again: 'B', stored: 'B', state: 'active', cannotSay: true
     })
   })
-  await t.test('a refusal that crosses a later copy of the command does not decide it', async () => {
-    assert.deepEqual(await inPage(t, 'refusalCrossesResend'), { sent: 'x', stored: 'x' })
+  await t.test('a refusal holds for a later copy of the command that crosses it', async () => {
+    assert.deepEqual(await inPage(t, 'refusalCrossesResend'), {
+      sent: { reason: 'rejected', applied: 'false' }, stored: null
+    })
+  })
+  for (const failing of [false, true]) {
+    const when = failing ? ', while the storage fails' : ''
+    await t.test(`a result another tab fetched is not applied again for the tab still waiting${when}`, async () => {
+      assert.deepEqual(await inPage(t, 'settledByAnotherTab', failing), {
+        other: 'X', first: { reason: 'rejected', applied: 'true' }, stored: 'X'
+      })
+    })
+  }
+  await t.test('refusals that all arrive late still settle the promise', async () => {
+    assert.deepEqual(await inPage(t, 'lateRefusals'), { reason: 'rejected', applied: 'false' })
+  })
+  await t.test('a check of the model that throws refuses the command', async () => {
+    assert.deepEqual(await inPage(t, 'checkThrows'), { reason: 'rejected', applied: 'false' })
+  })
+  await t.test('a command is remembered for the retention and no longer', async () => {
+    assert.deepEqual(await inPage(t, 'retention'), {
+      first: 'X', before: { reason: 'rejected', applied: 'true' }, after: 'XX', stored: 'XX', kept: 0
+    })
+  })
+  await t.test('a command ends at its deadline or when it is cancelled, after asking more and more slowly', async () => {
+    assert.deepEqual(await inPage(t, 'deadlines'), {
+      unanswered: { reason: 'timeout', applied: 'false' },
+      lost: { reason: 'timeout', applied: 'undefined' }, again: 'x', stored: 'x',
+      already: { reason: 'cancelled', applied: 'false' }, cancelled: { reason: 'cancelled', applied: 'false' },
+      commands: 6, inquiries: true, slower: true
+    })
   })
   await t.test('a command the model refused was not applied', async () => {
     assert.deepEqual(await inPage(t, 'refusedByModel'), { reason: 'rejected', applied: 'false' })
@@ -422,6 +469,10 @@ test(`limits at the boundary in ${engine}`, { timeout: 60000 }, async t => {
       refused: [refused, refused, refused, refused], third: refused,
       subscribed: ['subscribed', 'subscribed', 'RangeError'], query: 'RangeError', stored: 'ab'
     })
+  })
+  await t.test('a limit must be a whole number above zero', async () => {
+    const all = Array(6).fill('RangeError')
+    assert.deepEqual(await inPage(t, 'badLimits'), { tab: all, core: all })
   })
   await t.test('a timeout must be a positive, finite time', async () => {
     const all = Array(4).fill('RangeError')
@@ -477,30 +528,35 @@ async function workerRace(t, seed) {
   const { open } = await profile(t)
   const next = random(seed)
   const pick = items => items[Math.floor(next() * items.length)]
-  const host = seed % 4 === 3 ? 'host=dedicated&' : ''
+  const dedicated = seed % 4 === 3
+  // With few results remembered, a tab soon forgets one and has to ask the core.
+  const query = `${dedicated ? 'host=dedicated&' : ''}${next() < 0.4 ? 'pending=4&' : ''}deadline=6000&`
   const log = []
   const seats = []
   const commands = []
   let builds = 1
   const state = seat => seat.page.evaluate(() => app.status().state).catch(() => 'closed')
   const seat = async build => {
-    const created = { page: await open(`${host}build=${build}`), build, open: true }
+    const created = { page: await open(`${query}build=${build}`), build, open: true }
+    // What a tab says it has can arrive late, after other tabs sent the same commands again.
+    await created.page.evaluate(() => { app.faults.settledDelay = 300 })
     seats.push(created)
     log.push(`open a tab of build ${build}`)
     return created
   }
   const send = (seat, command) => {
     command.waiting++
-    command.owner = seat
     log.push(`send ${command.opId ?? command.token}`)
-    seat.page.evaluate(([token, opId]) => app.send('n', token, opId ?? undefined), [command.token, command.opId])
+    seat.page.evaluate(([token, opId, refuse]) => app.send('n', token, opId ?? undefined, { refuse }),
+      [command.token, command.opId, command.refuse])
       // The tab closed with the command waiting.
       .catch(() => 'closed: applied=undefined')
       .then(outcome => {
         if (outcome.endsWith('applied=false')) command.refused = true
-        else if (!outcome.includes('applied=')) command.applied.add(seat)
+        // Applied, though with `applied=true` the result went to another tab.
+        else if (outcome.endsWith('applied=true') || !outcome.includes('applied=')) command.applied = true
         log.push(`${command.opId ?? command.token}: ${outcome}`)
-        if (!--command.waiting && command.owner === seat) command.owner = undefined
+        command.waiting--
       })
   }
   await seat(1)
@@ -509,6 +565,7 @@ async function workerRace(t, seed) {
     const opened = seats.filter(seat => seat.open)
     const active = []
     for (const seat of opened) if (await state(seat) === 'active') active.push(seat)
+    const on = (seat, work, arg) => seat.page.evaluate(work, arg).catch(() => {})
     if (roll < 0.1 && opened.length < 4) {
       if (next() < 0.25) builds++
       await seat(next() < 0.7 ? builds : Math.max(1, builds - 1))
@@ -517,31 +574,38 @@ async function workerRace(t, seed) {
       closing.open = false
       log.push('close a tab')
       await closing.page.close()
-    } else if (roll < 0.22 && opened.length) {
+    } else if (roll < 0.21) {
       log.push('lose the next reply')
-      await pick(opened).page.evaluate(() => { app.faults.dropNext++ }).catch(() => {})
-    } else if (roll < 0.34 && opened.length) {
+      await on(pick(opened), () => { app.faults.dropNext++ })
+    } else if (roll < 0.25) {
+      log.push('the next replies are slow')
+      await on(pick(opened), () => { app.faults.slowNext += 3 })
+    } else if (roll < 0.33) {
       const fault = pick([{ writes: 1 }, { posts: 1 }, { die: true }])
-      log.push(`fault ${JSON.stringify(fault)}`)
-      await pick(opened).page.evaluate(fault => app.fault(fault), fault).catch(() => {})
-    } else if (roll < 0.4 && opened.length) {
-      log.push('an old claim arrives')
-      await pick(opened).page.evaluate(index => { if (app.claims()) app.replay(index) },
-        Math.floor(next() * 100)).catch(() => {})
-    } else if (roll < 0.55) {
-      // The same opId again: never after "not applied", never while another tab
-      // waits for it, and after it resolved only in the tab that has the result.
-      const choices = commands.flatMap(command => {
-        if (!command.opId || command.refused) return []
-        const seats = command.owner ? [command.owner] : command.applied.size ? [...command.applied] : active
-        return seats.filter(seat => active.includes(seat)).map(seat => ({ command, seat }))
-      })
-      if (choices.length) {
-        const { command, seat } = pick(choices)
-        send(seat, command)
+      // One tab's own worker ends and no other, where each tab has its own.
+      if (fault.die && dedicated) {
+        log.push('end one worker')
+        await on(pick(opened), () => app.terminate())
+      } else {
+        log.push(`fault ${JSON.stringify(fault)}`)
+        await on(pick(opened), fault => app.fault(fault), fault)
       }
+    } else if (roll < 0.35) {
+      log.push('the cores forget')
+      await on(pick(opened), () => app.fault({ forget: true }))
+      for (const command of commands) command.expired = true
+    } else if (roll < 0.4) {
+      log.push('an old claim arrives')
+      await on(pick(opened), index => { if (app.claims()) app.replay(index) }, Math.floor(next() * 100))
+    } else if (roll < 0.58) {
+      // The same opId again from any tab: while another waits for it, after
+      // another has its result, and after it was refused.
+      const named = commands.filter(command => command.opId)
+      if (active.length && named.length) send(pick(active), pick(named))
     } else if (active.length) {
-      const command = { token: `<${commands.length}>`, waiting: 0, applied: new Set(), refused: false }
+      const command = {
+        token: `<${commands.length}>`, refuse: next() < 0.15, waiting: 0, applied: false, refused: false, expired: false
+      }
       if (next() < 0.6) command.opId = `op-${commands.length}`
       commands.push(command)
       send(pick(active), command)
@@ -552,7 +616,7 @@ async function workerRace(t, seed) {
   // The faults stop. End with a tab of the newest build and wait for everything to settle.
   for (const { page } of seats.filter(seat => seat.open)) {
     await page.evaluate(() => {
-      app.faults.dropNext = 0
+      app.faults.dropNext = app.faults.slowNext = 0
       app.fault({ clear: true })
     }).catch(() => {})
   }
@@ -578,11 +642,14 @@ async function workerRace(t, seed) {
     if (!end.endsWith('<end>')) violations.push(`the last write: ${end}`)
   }
   const text = await last.page.evaluate(() => app.stored('n')) ?? ''
-  for (const { token, opId, applied, refused } of commands) {
+  for (const { token, opId, refuse, applied, refused, expired } of commands) {
     const name = opId ?? token
     const times = text.split(token).length - 1
+    if (refuse && times) violations.push(`${name} is stored though the model refuses it`)
+    // Past the time the cores keep a record, the same opId is a new command.
+    if (expired) continue
     if (times > 1) violations.push(`${name} was applied ${times} times`)
-    if (applied.size && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
+    if (applied && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
     if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
   }
   // One core writes at a time: the generations only rise, and each has one writer.

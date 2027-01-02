@@ -6,13 +6,18 @@ import type { Command, Note } from './notes.js'
 // ?build=2 is a newer release. ?host=dedicated is a browser without SharedWorker.
 // ?standby=read lets a second dedicated tab read. ?timeout= is in ms.
 const params = new URL(location.href).searchParams
+// ?pending=4 makes a tab remember few results. ?deadline= is in ms.
+const limits = params.has('pending') ? { pending: Number(params.get('pending')) } : {}
 const worker = `/test/core/worker.ts?${new URLSearchParams({
-  build: params.get('build') ?? '1', standby: params.get('standby') ?? 'closed'
+  build: params.get('build') ?? '1', standby: params.get('standby') ?? 'closed',
+  ...(params.has('pending') ? { pending: params.get('pending')! } : {})
 })}`
 const account = params.get('account') ?? 'test'
 
 const shared = params.get('host') !== 'dedicated' && typeof SharedWorker !== 'undefined'
-const faults = { dropResults: false, dropNext: 0 }
+const faults = { dropResults: false, dropNext: 0, slowNext: 0, settledDelay: 0 }
+/** This tab's dedicated worker, if it has one. */
+let own: Worker | undefined
 /** Lose the core's replies to commands on their way to the tab, when a test says so. */
 function lossy(host: CoreHost): CoreHost {
   return {
@@ -24,9 +29,18 @@ function lossy(host: CoreHost): CoreHost {
           if (faults.dropNext) faults.dropNext--
           return
         }
+        // Later than the tab waits before it sends the command again.
+        if (data?.type === 'result' && faults.slowNext) {
+          faults.slowNext--
+          return void setTimeout(() => relay.port1.postMessage(data), 1000)
+        }
         relay.port1.postMessage(data)
       }
-      relay.port1.onmessage = ({ data }) => link.port.postMessage(data)
+      relay.port1.onmessage = ({ data }) => {
+        if (data?.type === 'settled' && faults.settledDelay) {
+          setTimeout(() => link.port.postMessage(data), Math.random() * faults.settledDelay)
+        } else link.port.postMessage(data)
+      }
       return { ...link, port: relay.port2 }
     }
   }
@@ -34,9 +48,11 @@ function lossy(host: CoreHost): CoreHost {
 const tab = openTab({
   account,
   timeout: Number(params.get('timeout') ?? 10_000),
+  ...(params.has('deadline') ? { deadline: Number(params.get('deadline')) } : {}),
+  limits,
   host: lossy(shared
     ? sharedWorkerHost(account, name => new SharedWorker(worker, { name, type: 'module' }))
-    : workerHost(account, name => new Worker(worker, { name, type: 'module' })))
+    : workerHost(account, name => own = new Worker(worker, { name, type: 'module' })))
 })
 
 /** Keep one subscribed source per query, and count how often each published. */
@@ -111,11 +127,13 @@ const app = {
   pending: () => hold<number>({ pending: true }, 0).source.getSnapshot(),
   early: () => sentEarly,
   /** Arm faults in every core worker: `{ writes: 1 }`, `{ posts: 1 }` or `{ die: true }`. `{ clear: true }` disarms. */
-  fault(fault: { writes?: number; posts?: number; die?: boolean; clear?: boolean }) {
+  fault(fault: { writes?: number; posts?: number; die?: boolean; clear?: boolean; forget?: boolean }) {
     const channel = new BroadcastChannel('whit-test-faults')
     channel.postMessage(fault)
     channel.close()
   },
+  /** End this tab's own dedicated worker, and no other. */
+  terminate: () => own?.terminate(),
   /** Claims of the account heard so far, and a way to make one arrive again. */
   claims: () => claims.length,
   replay: (index: number) => peers.postMessage(claims[index % claims.length]),
@@ -123,8 +141,8 @@ const app = {
   stored: async (id: string) => (await disk.read([{ table: 'notes', key: id }]))[0]?.[2] as string | undefined,
   faults,
   /** Like append, but tells how a refusal answered `applied`. */
-  send: (id: string, text: string, opId?: string) =>
-    tab.send<{ text: string }>({ append: { id, text } }, opId)
+  send: (id: string, text: string, opId?: string, fault: Partial<Command> = {}) =>
+    tab.send<{ text: string }>({ ...fault, append: { id, text } }, opId)
       .then(result => result.text, error => `${error.reason}: applied=${error.applied}`),
   /** Resolve to the text after the append, or to the reason it was refused. */
   append: (id: string, text: string, fault: Partial<Command> = {}, opId?: string) =>

@@ -7,9 +7,10 @@ import { sleep } from './world.js'
 
 /**
  * Start cores, steal the account, bring in a newer build, end cores without
- * warning, close tabs, lose replies, fail posts and writes, bring back old
- * claims of the account, and send commands and send them again with the same
- * opId, in an order drawn from a seed. Every call to the disk
+ * warning, close tabs, lose replies or hold them back, hold back what a tab
+ * says it has, fail posts and writes, bring back old claims of the account,
+ * move the clock past the time a record is kept, and send commands and send
+ * them again with the same opId from any tab, in an order drawn from a seed. Every call to the disk
  * waits until the schedule lets it go, so a core can stop at any of them
  * while the others move on.
  *
@@ -18,8 +19,9 @@ import { sleep } from './world.js'
  * - a write by the core that holds the account lock is never refused as stale
  * Checked once the schedule has run out, the faults stop and every call is let go:
  * - exactly one core is active, it has the highest build, and it can write
- * - no opId was applied more than once, and one that resolved exactly once
- * - an opId a tab heard "not applied" for is not in the note
+ * - no opId was applied more than once, and one that a tab heard was applied
+ *   exactly once, unless the clock passed the time its record is kept
+ * - an opId a tab heard "not applied" for is not in the note, with the same exception
  * - every promise of `send` has settled
  */
 
@@ -156,6 +158,7 @@ export async function race(seed: number, steps = 80) {
           locks: locksOf(address, mine),
           model: notes,
           holderTimeout: 100,
+          limits, retention: RETENTION, now: clock,
           onStop(reason) {
             if (mine.dead) return
             stops.push([address, reason])
@@ -178,9 +181,16 @@ export async function race(seed: number, steps = 80) {
   }
   const kills = new Map<string, () => void>()
 
+  // The cores' clock, which the schedule can move past the time they keep a record.
+  const RETENTION = 60_000
+  let shift = 0
+  const clock = () => Date.now() + shift
+  // With few results remembered, a tab soon forgets one and has to ask the core.
+  const limits = next() < 0.4 ? { pending: 4 } : {}
+
   /** Faults the schedule arms. Each takes effect once. */
   const faults = { commits: 0, posts: 0 }
-  interface Seat { tab: Tab; build: number; drops: number; open: boolean }
+  interface Seat { tab: Tab; build: number; drops: number; slow: number; open: boolean }
   const tabs: Seat[] = []
 
   function host(address: string, seat: () => Seat | undefined): CoreHost {
@@ -197,9 +207,18 @@ export async function race(seed: number, steps = 80) {
             mine.drops--
             return log.push(`dropped the reply to ${data.opId}`)
           }
+          // Later than the tab waits before it sends the command again.
+          if (data.type === 'result' && mine && mine.slow) {
+            mine.slow--
+            return void setTimeout(() => relay.port1.postMessage(data), 1200)
+          }
           relay.port1.postMessage(data)
         }
-        relay.port1.onmessage = ({ data }) => port1.postMessage(data)
+        relay.port1.onmessage = ({ data }) => {
+          // "I have these results" can arrive late, after other tabs sent the same commands again.
+          if (data.type === 'settled') setTimeout(() => port1.postMessage(data), Math.floor(next() * 300))
+          else port1.postMessage(data)
+        }
         // The core's own post can fail, as for a value that cannot be copied.
         cores.get(target)!.core.connect(Object.create(port2, {
           postMessage: {
@@ -222,8 +241,8 @@ export async function race(seed: number, steps = 80) {
 
   function seatAt(address: string, build: number) {
     const seat: Seat = {
-      build, drops: 0, open: true,
-      tab: openTab({ account, host: host(address, () => seat), timeout: 500 })
+      build, drops: 0, slow: 0, open: true,
+      tab: openTab({ account, host: host(address, () => seat), timeout: 500, deadline: 5000, limits })
     }
     // A subscription makes the core read between a commit and its reply, where it can stop.
     seat.tab.source({ list: '' }, undefined).subscribe(() => {})
@@ -234,50 +253,50 @@ export async function race(seed: number, steps = 80) {
   /** One command. Its token is in the note once for each time it was applied. */
   interface Sent {
     token: string
-    /** Given by the schedule, so that another tab can send the command again. */
+    /** Given by the schedule, so that any tab can send the command again. */
     opId?: string
-    /** Promises not settled yet, and the tab that has them. */
+    /** The model refuses this one, so it must never be stored. */
+    refuse: boolean
+    /** Promises not settled yet. */
     waiting: number
-    owner?: Seat
-    applied: Set<Seat>
+    applied: boolean
     refused: boolean
+    /** The cores' clock passed the time they keep its record. After that it may be applied again. */
+    expired: boolean
   }
   const sent: Sent[] = []
   function write(seat: Seat, entry?: Sent) {
     if (!entry) {
-      entry = { token: `<${sent.length}>`, waiting: 0, applied: new Set(), refused: false }
+      entry = {
+        token: `<${sent.length}>`, refuse: next() < 0.15, waiting: 0, applied: false, refused: false, expired: false
+      }
       if (next() < 0.6) entry.opId = `op-${sent.length}`
       sent.push(entry)
     } else log.push(`send ${entry.opId} again`)
     const command = entry
     command.waiting++
-    command.owner = seat
-    seat.tab.send({ append: { id: 'n', text: command.token } }, command.opId).then(
-      () => { command.applied.add(seat) },
+    seat.tab.send({ append: { id: 'n', text: command.token }, refuse: command.refuse }, command.opId).then(
+      () => { command.applied = true },
       (error: CoreError) => {
+        // Applied, though the result went to another tab.
+        if (error.applied === true) command.applied = true
         if (error.applied === false) {
           command.refused = true
           log.push(`${command.opId ?? command.token} was refused: ${error.message}`)
         }
       }
-    ).finally(() => { if (!--command.waiting && command.owner === seat) command.owner = undefined })
+    ).finally(() => { command.waiting-- })
   }
 
   /**
-   * Send a command again with its opId, as an app does that kept it. Never
-   * after "not applied", which ends that opId, never while another tab still
-   * waits for it, and after it resolved only in the tab that has the result.
+   * Send a command again with its opId from any tab, as an app does that kept
+   * it: while another tab waits for it, after another tab has its result, and
+   * after it was refused.
    */
   function again() {
     const open = tabs.filter(seat => seat.open && seat.tab.status.getSnapshot().state === 'active')
-    const choices = sent.flatMap(entry => {
-      if (!entry.opId || entry.refused) return []
-      const seats = entry.owner ? [entry.owner] : entry.applied.size ? [...entry.applied] : open
-      return seats.filter(seat => open.includes(seat)).map(seat => ({ entry, seat }))
-    })
-    if (!choices.length) return
-    const { entry, seat } = pick(choices)
-    write(seat, entry)
+    const named = sent.filter(entry => entry.opId)
+    if (open.length && named.length) write(pick(open), pick(named))
   }
 
   // Claims of the account as they were made, to bring back later.
@@ -306,9 +325,15 @@ export async function race(seed: number, steps = 80) {
       log.push('close a tab')
       seat.open = false
       seat.tab.close()
-    } else if (roll < 0.64 && open.length) {
+    } else if (roll < 0.63 && open.length) {
       pick(open).drops++
-    } else if (roll < 0.67) {
+    } else if (roll < 0.65 && open.length) {
+      pick(open).slow += 3
+    } else if (roll < 0.66) {
+      log.push('the cores forget')
+      shift += RETENTION + 1
+      for (const entry of sent) entry.expired = true
+    } else if (roll < 0.68) {
       faults.posts++
     } else if (roll < 0.7) {
       faults.commits++
@@ -332,7 +357,7 @@ export async function race(seed: number, steps = 80) {
   for (const call of held.splice(0)) call.go()
   kills.clear()
   faults.commits = faults.posts = 0
-  for (const seat of tabs) seat.drops = 0
+  for (const seat of tabs) seat.drops = seat.slow = 0
   const open = tabs.filter(seat => seat.open)
   const states = () => open.map(({ tab }) => tab.status.getSnapshot().state)
   const settled = () => states().filter(state => state === 'active').length >= 1 &&
@@ -363,13 +388,16 @@ export async function race(seed: number, steps = 80) {
     if (last !== 'applied') violations.push(`the last write: ${last}`)
   }
   const text = (await disk.read([{ table: 'notes', key: 'n' }]))[0]?.[2] as string | undefined ?? ''
-  for (const { token, opId, applied, refused, waiting } of sent) {
+  for (const { token, opId, refuse, applied, refused, waiting, expired } of sent) {
     const name = opId ?? token
     const times = text.split(token).length - 1
-    if (times > 1) violations.push(`${name} was applied ${times} times`)
-    if (applied.size && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
-    if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
     if (waiting) violations.push(`a promise for ${name} never settled`)
+    if (refuse && times) violations.push(`${name} is stored though the model refuses it`)
+    // Past the time the cores keep a record, the same opId is a new command.
+    if (expired) continue
+    if (times > 1) violations.push(`${name} was applied ${times} times`)
+    if (applied && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
+    if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
   }
   const final = states()
   for (const { tab } of tabs) tab.close()

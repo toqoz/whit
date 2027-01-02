@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  LIMITS, PROTOCOL, duration, jsonSize, readCoreMessage, readPeerMessage, readTabMessage
+  LIMITS, PROTOCOL, duration, jsonSize, limitsWith, readCoreMessage, readPeerMessage, readTabMessage
 } from '../whit-core-protocol.ts'
 
 const tab = data => readTabMessage(data, LIMITS) !== undefined
@@ -21,6 +21,14 @@ test('a JSON value is null, a boolean, a finite number, a string, or arrays and 
   ]) assert.equal(jsonSize(value, 1000), undefined, String(value))
 })
 
+test('a limit is a whole number above zero', () => {
+  assert.deepEqual(limitsWith(), LIMITS)
+  assert.equal(limitsWith({ settled: 1 }).settled, 1)
+  for (const value of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, '8', null, 2 ** 60]) {
+    for (const name of Object.keys(LIMITS)) assert.throws(() => limitsWith({ [name]: value }), RangeError, `${name} ${value}`)
+  }
+})
+
 test('the size of a JSON value is the length of its text, and stops at the limit', () => {
   for (const value of [null, true, 12.5, 'a"b', [1, 'two', null], { a: 1, 'b c': [true] }]) {
     assert.equal(jsonSize(value, 1000), JSON.stringify(value).length)
@@ -34,11 +42,11 @@ test('the size of a JSON value is the length of its text, and stops at the limit
 
 test('a tab message has every field, of its type and within the limits', () => {
   const hello = { type: 'hello', protocol: PROTOCOL, account: 'a', tab: id, visible: true, online: true }
-  const command = { type: 'command', opId: id, attempt: 1, command: { append: { id: 'n', text: 'x' } } }
+  const command = { type: 'command', opId: id, command: { append: { id: 'n', text: 'x' } } }
   for (const message of [
     hello, command,
     { type: 'subscribe', id: 1, query: { list: '' } }, { type: 'unsubscribe', id: 1 },
-    { type: 'settled', opIds: [id] }, { type: 'visible', visible: false }, { type: 'online', online: true },
+    { type: 'settled', opIds: [id] }, { type: 'inquire', opId: id }, { type: 'visible', visible: false }, { type: 'online', online: true },
     { type: 'ping', id: 0 },
     // Another protocol is let through for the core to refuse by its number.
     { type: 'hello', protocol: PROTOCOL + 1 }
@@ -47,8 +55,8 @@ test('a tab message has every field, of its type and within the limits', () => {
     null, 'hello', [], {}, { type: 'other' },
     { ...hello, tab: 5 }, { ...hello, visible: 'yes' }, { ...hello, account: '' }, { ...hello, protocol: Number.NaN },
     { ...hello, protocol: '1' }, { type: 'hello', protocol: Number.POSITIVE_INFINITY },
-    { ...command, opId: '' }, { ...command, opId: 7 }, { type: 'command', opId: id, attempt: 1 },
-    { ...command, attempt: undefined }, { ...command, attempt: 1.5 },
+    { ...command, opId: '' }, { ...command, opId: 7 }, { type: 'command', opId: id },
+    { type: 'inquire' }, { type: 'inquire', opId: 5 },
     { ...command, command: { append: { id: 'n', text: Number.NaN } } },
     { ...command, command: undefined }, { ...command, command: 'x'.repeat(LIMITS.json) },
     { type: 'subscribe', id: 1 }, { type: 'subscribe', id: 1.5, query: {} }, { type: 'subscribe', id: -1, query: {} },
@@ -61,10 +69,11 @@ test('a tab message has every field, of its type and within the limits', () => {
 
 test('a core message has every field, and a value that is JSON within the limit', () => {
   const snapshot = { type: 'snapshot', id: 1, generation: 1, sequence: 1, value: [] }
-  const result = { type: 'result', opId: id, attempt: 1, ok: true, value: null }
-  const failed = { type: 'result', opId: id, attempt: 1, ok: false, error: 'no', applied: null }
+  const result = { type: 'result', opId: id, ok: true, value: null }
+  const failed = { type: 'result', opId: id, ok: false, error: 'no', applied: null }
   for (const message of [
-    snapshot, result, failed, { ...failed, applied: false }, { ...failed, applied: 'untouched' },
+    snapshot, result, failed, { ...failed, applied: false }, { ...failed, applied: true },
+    { ...failed, applied: 'untouched' },
     { type: 'welcome', instance: id, generation: 1 },
     { type: 'standby', instance: id, silent: false, readable: true },
     { type: 'standby', instance: id, silent: false, readable: true, address: 'whit:a' },
@@ -73,11 +82,11 @@ test('a core message has every field, and a value that is JSON within the limit'
   const { value: _, ...bare } = snapshot
   for (const message of [
     null, {}, { type: 'other' },
-    bare, { type: 'result', opId: id, attempt: 1, ok: true }, { ...result, attempt: undefined },
+    bare, { type: 'result', opId: id, ok: true },
     { ...snapshot, value: 'x'.repeat(LIMITS.value) }, { ...result, value: 'x'.repeat(LIMITS.value) },
     { ...snapshot, value: Number.NaN }, { ...result, value: { f: undefined } },
     { ...snapshot, sequence: 1.5 }, { ...snapshot, generation: Number.POSITIVE_INFINITY },
-    { ...failed, applied: true }, { ...failed, applied: undefined }, { ...failed, error: 5 },
+    { ...failed, applied: 'yes' }, { ...failed, applied: undefined }, { ...failed, error: 5 },
     { ...result, ok: 'yes' },
     { type: 'welcome', instance: id, generation: '1' }, { type: 'welcome', generation: 1 },
     { type: 'standby', instance: id, silent: 0, readable: true },
@@ -105,4 +114,22 @@ test('a duration is a finite number above zero', () => {
   for (const value of ['10', true, null, undefined, Number.NaN, 0, -1, Number.POSITIVE_INFINITY, 2 ** 31, [10]]) {
     assert.throws(() => duration('timeout', value), RangeError, String(value))
   }
+})
+
+test('sizes are UTF-8 bytes of the JSON text', () => {
+  const bytes = value => new TextEncoder().encode(JSON.stringify(value)).length
+  for (const value of [
+    'ascii', '漢字', 'é', '😀', 'a"b\\c\n\u0001', '\ud83d', { '漢': ['😀', 'é'] }, ['\u2028', '\u007f']
+  ]) assert.equal(jsonSize(value, 1e6), bytes(value), JSON.stringify(value))
+  // 400,000 characters, and 1,200,002 bytes.
+  assert.equal(jsonSize('漢'.repeat(400_000), LIMITS.json), undefined)
+  assert.equal(jsonSize('漢'.repeat(349_524), LIMITS.json), 1_048_574)
+  assert.equal(jsonSize('漢'.repeat(349_525), LIMITS.json), undefined)
+  assert.ok(!tab({ type: 'command', opId: id, command: '漢'.repeat(400_000) }))
+})
+
+test('the text of an error is bounded', () => {
+  const failed = { type: 'result', opId: id, ok: false, applied: null, error: 'x'.repeat(5000) }
+  assert.ok(!core(failed))
+  assert.ok(core({ ...failed, error: 'x'.repeat(1024) }))
 })

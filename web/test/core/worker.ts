@@ -9,12 +9,16 @@ const build = Number(params.get('build') ?? 1)
 const scope = globalThis as unknown as { close(): void }
 
 identity.writer = crypto.randomUUID()
+const RETENTION = 60_000
+let shift = 0
 
 // A page arms faults for every core worker of the profile. Each takes effect once.
 const armed = { writes: 0, posts: 0 }
 new BroadcastChannel('whit-test-faults').onmessage = ({ data }) => {
   if (data.die) return scope.close()
   if (data.clear) armed.writes = armed.posts = 0
+  // Move this core's clock past the time it keeps a record.
+  if (data.forget) shift += RETENTION + 1
   armed.writes += data.writes ?? 0
   armed.posts += data.posts ?? 0
 }
@@ -73,6 +77,9 @@ const start = (place: Place) => startCore({
   storage: faulty(storageOn(disk)),
   standby: params.get('standby') === 'read' ? 'read' : 'closed',
   holderTimeout: Number(params.get('holderTimeout') ?? 300),
+  retention: RETENTION,
+  now: () => Date.now() + shift,
+  limits: params.has('pending') ? { pending: Number(params.get('pending')) } : {},
   onEnvironment: next => { environment = next },
   model: {
     reads: (query: Query | { stats: number }) => 'stats' in query ? [] : notes.reads(query),
@@ -80,7 +87,7 @@ const start = (place: Place) => startCore({
     read: (rows, query) => 'stats' in query
       ? { reads: Object.fromEntries(reads), environment }
       : notes.read(rows, query),
-    isQuery: value => 'stats' in (value as object) || notes.isQuery!(value),
+    isQuery: value => (typeof value === 'object' && value !== null && 'stats' in value) || notes.isQuery!(value),
     isCommand: notes.isCommand,
     writes: notes.writes,
     apply(tx, command: Command) {
