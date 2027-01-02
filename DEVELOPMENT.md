@@ -32,47 +32,60 @@ need one. The Swift checks on macOS took about 25 minutes on the Intel Macs,
 so they run here too, and the Check workflow runs Swift on Linux only. Run
 them on a Mac before pushing a change they cover.
 
+[ci.yaml](ci.yaml) lists them for [`ci`](https://github.com/toqoz/ci), which
+runs them for the commit you have checked out, in a working tree of its own,
+and sets a commit status for each.
+
 ```sh
-bash check-mac.sh                 # all eight
-bash check-mac.sh restore         # or name the ones to run
-bash check-mac.sh -v catalog      # print everything, as CI does
+nix run github:toqoz/ci                                  # all checks, prints "run 1 queued"
+nix run github:toqoz/ci -- --check restore-iphone        # or name the ones to run
+nix run github:toqoz/ci -- wait 1
+nix run github:toqoz/ci -- logs 1 --check restore-iphone
 ```
 
-It prints each step and the result. When a check fails it prints the end of
-that check's log and where the whole log is. A second run on the same Mac
-waits and starts when the first ends, because both would use the same
-simulator and replace each other's app. It prints the PID of the run it
-waits for, and again every minute. A full run takes about 11 to 15 minutes,
-so a run can wait that long. When several runs wait, they start one at a
-time in no set order, and each can wait for all the others.
+`ci` has one queue for the Mac, and the checks that use simulators take turns,
+so they never replace each other's app. To try something that is not committed,
+run the command of a check yourself. Nothing keeps it apart from a run of `ci`
+or another checkout then, so do not use the same simulator at the same time.
+
+```sh
+bash examples/catalog/apps/ios/check-canvas.sh                   # the newest installed iPhone
+bash examples/catalog/apps/ios/check-canvas.sh my-iphone         # or one with this name
+```
+
+The scripts create a simulator with a name that does not exist yet. They leave
+the simulator booted, which saves the next check the start but takes memory.
+In `ci.yaml`, only one of the named simulators stays booted at a time. Shut it
+down with `xcrun simctl shutdown whit-ci-iphone`, and free its disk space with
+`xcrun simctl delete whit-ci-iphone`. The next run creates it again.
 
 | Check | Run it after changing | It covers |
 | --- | --- | --- |
-| `swift` | `query/swift`, `restore/swift`, `tracing/swift`, `Package.swift`, the Swift that the CLI generates, the Catalog's Swift client, or `stories/ios` and the Swift that Stories generates | The Swift package tests, the Swift that [tools/test_build.py](tools/test_build.py) generates and the Catalog's Swift client, all on macOS with SwiftUI, and the [Stories example](examples/stories) built with Xcode. On Linux, the Check workflow runs the package tests and the Catalog's Swift client without SwiftUI, and runs `tools/test_build.py` in `check.sh`. `bash check.sh` also runs `tools/test_build.py`, so running both scripts on one Mac runs it twice |
-| `catalog` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
-| `macos` | The CLI, `query/swift`, `canvas/swift`, `tracing/swift`, or the Catalog component and its app | A universal Release build of the Catalog for macOS and its UI tests in a Mac window. They use the Mac's pointer and keyboard for about a minute. macOS can ask whether `testmanagerd` may enable the ABC input source. That is Xcode's test runner typing text. The Whit Build workflow repeats the build on the Intel Mac |
-| `canvas` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor, stays there after a sync, keeps its rows when its window moves during a drag either way, also with rows of two heights, and stops on rows in order after a flick |
+| `swift` | `query/swift`, `restore/swift`, `tracing/swift`, `Package.swift`, the Catalog's Swift client, or `stories/ios` and the Swift that Stories generates | The Swift package tests and the Catalog's Swift client, both on macOS with SwiftUI, and the [Stories example](examples/stories) built with Xcode. On Linux, the Check workflow runs the package tests and the Catalog's Swift client without SwiftUI, and runs [tools/test_build.py](tools/test_build.py) in `check.sh`. The `rust` check does that on the Mac, so this one leaves it out |
+| `catalog-ios` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
+| `catalog-macos` | The CLI, `query/swift`, `canvas/swift`, `tracing/swift`, or the Catalog component and its app | A universal Release build of the Catalog for macOS and its UI tests in a Mac window. They use the Mac's pointer and keyboard for about a minute. macOS can ask whether `testmanagerd` may enable the ABC input source. That is Xcode's test runner typing text. The Whit Build workflow repeats the build on the Intel Mac |
+| `canvas-ios` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor, stays there after a sync, keeps its rows when its window moves during a drag either way, also with rows of two heights, and stops on rows in order after a flick |
 | `input-ios` | `EditBinding`, `FieldText.swift` or the iOS `NoteField` files | A field whose text another screen changes while Japanese is being converted. The Japanese input workflow also runs it on the Intel Mac |
 | `input-android` | `rememberEdit`, `FieldText.kt` or the Android `NoteField` files | The same with Gboard on an Android emulator. The workflow also runs it on Linux |
-| `restore` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad |
+| `restore-iphone`, `restore-ipad` | `restore/swift`, `restore/tests`, `examples/restore/ios` or `Package.swift` | The RestoreLab UI tests on an iPhone and an iPad, one check for each |
 | `stories` | `stories` | Both platforms through the installed CLI, the saved iPhone and its cleanup, also with a tall stage (`WHIT_TEST_STAGE`, which only the samples read). Also needs the Android SDK and the Android CLI |
 
-[The script](check-mac.sh) is also what the Whit Build, Whit Restore and
-Stories workflows run on a Mac when started by hand. Everything else still
+The Whit Build, Whit Restore and Stories workflows run the same scripts on a
+Mac when started by hand. Everything else still
 runs on Linux and the Intel Mac for every pull request.
 
 ### What the Mac checks need
 
-The script installs none of these except the Rust targets. It uses the
-selected Xcode and the newest installed simulator runtime, and pins neither.
-It last passed with Xcode 27.3 and iOS 27.2.
+The scripts install none of these except the Rust targets. They use the
+selected Xcode and the newest installed simulator runtime, and pin neither.
+They last passed with Xcode 27.3 and iOS 27.3.
 
 | Needed | By | Notes |
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
 | Xcode 26 or newer with the iOS SDK | `swift` | It builds the Stories example for the simulator but starts none |
-| Xcode with an iOS simulator runtime | All but `macos` and `swift` | `catalog` and `canvas` pick an iPhone on iOS 18 or newer, `restore` an iPhone and an iPad on iOS 17 or newer. `stories` has [its own list](stories/README.md#setup) |
-| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog`, `macos`, `canvas`, `input-ios`, `restore` | CI pins 2.49.1 |
+| Xcode with an iOS simulator runtime | All but `catalog-macos`, `input-android` and `swift` | iOS 18 or newer. The `restore` checks also run on iOS 17. A new named simulator is an iPhone 17 or an iPad (A16). `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog-ios`, `catalog-macos`, `canvas-ios`, `input-ios`, `restore-iphone`, `restore-ipad` | CI pins 2.49.1 |
 | JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `build-tools;36.0.0`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | [gradlew](gradlew) downloads Gradle. Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36`, `platforms;android-37.1` and `build-tools;36.0.0` | `stories` | Set `ANDROID_HOME`. The example in [examples/stories](examples/stories) needs `android-37.1` |
@@ -82,19 +95,19 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
-| `~/Library/Containers/dev.whit.catalog` and `dev.whit.catalog.macuitests.xctrunner` | `macos` | The sandboxed files of the Mac app and its test runner |
+| `~/Library/Containers/dev.whit.catalog` and `dev.whit.catalog.macuitests.xctrunner` | `catalog-macos` | The sandboxed files of the Mac app and its test runner |
 | `~/.gradle` | `input-android` | Gradle itself and the libraries of the build |
-| `~/.rustup` | `catalog`, `macos`, `canvas`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `x86_64-apple-darwin` and `aarch64-linux-android` targets, added on the first run |
-| The newest installed iPhone simulator | `catalog`, `canvas` | The Catalog app, and for `canvas` its UI test runner, left installed |
+| `~/.rustup` | `catalog-ios`, `catalog-macos`, `canvas-ios`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `x86_64-apple-darwin` and `aarch64-linux-android` targets, added on the first run |
+| An iPhone simulator named whit-ci-iphone | `catalog-ios`, `canvas-ios`, `restore-iphone` | Created by the first check and left booted, with the Catalog and RestoreLab apps and their UI test runners |
+| An iPad simulator named whit-ci-ipad | `restore-ipad` | The same for the RestoreLab app |
 | An iPhone simulator named Whit Japanese input | `input-ios` | Created with a Japanese keyboard and deleted afterwards |
 | A temporary Android emulator on port 5584 | `input-android` | Created and deleted by the check. Other emulators and devices are left alone |
-| The newest installed iPhone and iPad simulators | `restore` | The RestoreLab app and its UI test runner, left installed |
-| `~/Library/Developer/Xcode/DerivedData` | `canvas`, `input-ios`, `restore` | The build and the test results |
+| `~/Library/Developer/Xcode/DerivedData` | `canvas-ios`, `input-ios`, `restore-iphone`, `restore-ipad` | The build and the test results |
 | `~/.android/cli/packs` | `stories` | The apksim pack, about 280 MB, downloaded by the Android CLI on first use |
 | `~/Library/Caches/whit/stories` | `stories` | What [Stories keeps](stories/README.md#what-stays-on-your-mac). The check uses and removes its own iPhone |
 | `~/.cargo` and `target/` | All | Cargo's registry and build output |
 
-`catalog` ends the Catalog app on purpose, 20 times in the Release fixture,
+`catalog-ios` ends the Catalog app on purpose, 20 times in the Release fixture,
 to check that the panic survives. The fixture detaches its crash port first,
 so macOS shows no "Catalog quit unexpectedly" window. Some of the reports
 still reach `/Library/Logs/DiagnosticReports`.
@@ -125,8 +138,8 @@ cargo test -p whit-stories -- --ignored
 ```
 
 [CI](.github/workflows/stories.yml) also checks Compose on apksim and an
-Android 15 emulator. `bash check-mac.sh stories` checks both platforms on one
-Mac with the installed CLI, and does the same with the
+Android 15 emulator. The `stories` check covers both platforms on one Mac
+with the installed CLI, and does the same with the
 [example app](examples/stories). Run the workflow by hand to measure startup
 times.
 
@@ -372,7 +385,7 @@ the field's own operation is drawn once. The first command also types into a
 test explores typing in two fields at once under both
 [policies](examples/catalog/src/edits.rs) for text typed over an old version.
 
-These use no keyboard. `bash check-mac.sh input-ios input-android` converts
+These use no keyboard. The `input-ios` and `input-android` checks convert
 Japanese text on the platforms' own keyboards while another screen changes
 the text, which no other check covers.
 

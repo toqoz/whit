@@ -1,29 +1,26 @@
 #!/usr/bin/env bash
-# Run after xcodegen generate. Needs no simulator.
+# Build a universal Release app and run the UI tests on this Mac. They use its
+# pointer and keyboard for about a minute, so leave both alone.
 #
-# Usage: bash check.sh build|test DERIVED_DATA
-# build: a universal Release app. test: the UI tests on this Mac, which use its
-# pointer and keyboard for about a minute.
+# Usage: bash check.sh [build]
+# build: without the UI tests.
 set -euo pipefail
-[[ $# -eq 2 ]] || { echo "Usage: bash check.sh build|test DERIVED_DATA" >&2; exit 2; }
-derived=$2
+[[ $# -eq 0 || "$*" == build ]] || { echo "Usage: bash check.sh [build]" >&2; exit 2; }
 cd "$(dirname "$0")"
 
-case "$1" in
-    build)
-        rustup target add aarch64-apple-darwin x86_64-apple-darwin
-        xcodebuild -project Catalog.xcodeproj -scheme Catalog -configuration Release \
-            -destination 'generic/platform=macOS' -derivedDataPath "$derived" \
-            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
-        app="$derived/Build/Products/Release/Catalog.app"
-        for arch in arm64 x86_64; do
-            xcrun lipo "$app/Contents/MacOS/Catalog" -verify_arch "$arch"
-        done
-        codesign --verify --strict "$app"
-        ;;
-    test)
-        xcodebuild -project Catalog.xcodeproj -scheme Catalog -configuration Debug \
-            -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$derived" test
-        ;;
-    *) echo "Usage: bash check.sh build|test DERIVED_DATA" >&2; exit 2 ;;
-esac
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+bash ../../../../tools/xcodegen.sh generate
+xcodebuild -project Catalog.xcodeproj -scheme Catalog -configuration Release \
+    -destination 'generic/platform=macOS' -derivedDataPath "$work" \
+    ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO build
+app="$work/Build/Products/Release/Catalog.app"
+for arch in arm64 x86_64; do
+    xcrun lipo "$app/Contents/MacOS/Catalog" -verify_arch "$arch"
+done
+codesign --verify --strict "$app"
+[[ $# -eq 0 ]] || exit 0
+
+xcodebuild -project Catalog.xcodeproj -scheme Catalog -configuration Debug \
+    -destination "platform=macOS,arch=$(uname -m)" -derivedDataPath "$work" test

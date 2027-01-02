@@ -19,21 +19,6 @@ def xcrun(*args, env=None):
     return subprocess.check_output(["xcrun", *args], env=env, text=True, timeout=180)
 
 
-def iphone():
-    devices = json.loads(xcrun("simctl", "list", "devices", "available", "--json"))["devices"]
-    choices = []
-    for runtime, models in devices.items():
-        match = re.search(r"\.iOS-([0-9-]+)$", runtime)
-        if not match:
-            continue
-        version = tuple(map(int, match[1].split("-")))
-        for model in models:
-            if version >= (18,) and model["name"].startswith("iPhone"):
-                choices.append((version, model["state"] == "Booted", model["udid"]))
-    assert choices, "No available iPhone simulator with iOS 18 or later"
-    return max(choices)[2]
-
-
 def terminal(directory, token, output):
     # Only one launch is in flight. Consuming its private file keeps stderr
     # independent of console forwarding, even for an immediate crash.
@@ -131,12 +116,11 @@ def check_delivery(usable, trials):
         raise RuntimeError(f"Only {usable}/{trials} exits met both the sink and OSLog checks")
 
 
-def check(products, *, release, trials):
+def check(products, device, *, release, trials):
     app = products / "Catalog.app"
     dsym = products / "Catalog.app.dSYM"
     uuid = xcrun("dwarfdump", "--uuid", app / "Catalog").split()[1]
     assert uuid in xcrun("dwarfdump", "--uuid", dsym)
-    device = iphone()
     xcrun("simctl", "bootstatus", device, "-b")
     xcrun("simctl", "install", device, app)
     meters = {}
@@ -178,9 +162,10 @@ def check(products, *, release, trials):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("products", type=Path)
+    parser.add_argument("device", help="the identifier of the simulator")
     parser.add_argument("--release", action="store_true")
     parser.add_argument("--fatal-trials", type=int, default=0)
     args = parser.parse_args()
     if args.fatal_trials < 0 or (args.fatal_trials and not args.release):
         parser.error("--fatal-trials requires a Release fixture and a nonnegative count")
-    check(args.products, release=args.release, trials=args.fatal_trials)
+    check(args.products, args.device, release=args.release, trials=args.fatal_trials)

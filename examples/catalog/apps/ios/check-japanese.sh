@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Convert Japanese text on a simulator of its own while another screen changes
-# the note. Run after xcodegen generate, with the same Xcode as the build.
+# the note. It changes the keyboards, so it deletes the simulator afterwards.
 set -euo pipefail
 cd "$(dirname "$0")"
+
+case "$(uname -m)" in arm64) target=aarch64-apple-ios-sim ;; *) target=x86_64-apple-ios ;; esac
+rustup target add "$target"
+bash ../../../../tools/xcodegen.sh generate
 
 runtime=$(xcrun simctl list runtimes available --json | python3 -c '
 import json, sys

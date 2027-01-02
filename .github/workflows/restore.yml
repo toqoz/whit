@@ -1,7 +1,8 @@
 name: Whit Restore
 # GitHub's arm64 Macs often cancel a job that waited 15 minutes for a runner,
-# so nothing starts this workflow on its own. Run `bash check-mac.sh restore`
-# on a Mac before pushing, or start this workflow by hand.
+# so nothing starts this workflow on its own. Run the restore-iphone and
+# restore-ipad checks of ci.yaml on a Mac before pushing, or start this workflow
+# by hand.
 on:
   workflow_dispatch:
 permissions:
@@ -38,5 +39,5 @@ jobs:
           echo "85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b  xcodegen.zip" | shasum -a 256 -c -
           unzip -q xcodegen.zip
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      # The Check workflow and `bash check-mac.sh swift` run the Swift package tests.
+      # The Check workflow and the swift check of ci.yaml run the Swift package tests.
       - run: bash examples/restore/ios/test-ios.sh ${{ matrix.device }} ${{ matrix.shard }}

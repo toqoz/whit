@@ -30,7 +30,7 @@ jobs:
         with:
           persist-credentials: false
       # The Check workflow runs the other tests of this crate, and
-      # `bash check-mac.sh swift` the ones that need Xcode.
+      # the swift check of ci.yaml the ones that need Xcode.
       # The ignored tests below also run the Gradle init script with the
       # runner's JDK.
       - name: Check the page and both connections with test components
@@ -43,7 +43,7 @@ jobs:
         # Linux covers each Android runtime alone. GitHub's arm64 Macs often
         # cancel a job that waited 15 minutes for a runner, so only a run
         # started by hand adds the Mac job, which covers both platforms, the
-        # saved iPhone and the installed CLI. Run `bash check-mac.sh stories`
+        # saved iPhone and the installed CLI. Run the stories check of ci.yaml
         # on a Mac before pushing instead.
         mode: ${{ fromJSON((inputs.startup || 'none') != 'none' && format('["{0}"]', inputs.startup) || github.event_name == 'workflow_dispatch' && '["android","emulator","both"]' || '["android","emulator"]') }}
     env:
@@ -128,7 +128,11 @@ jobs:
         env:
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
           WHIT_STORIES_SCREENS: ${{ runner.temp }}/screens
-        run: bash check-mac.sh stories
+        run: bash stories/check-smoke.sh
+      # Also after a failure, as it tells whether the cleanup works.
+      - name: Check process and iPhone cleanup on macOS
+        if: ${{ !cancelled() && matrix.mode == 'both' }}
+        run: cargo test --locked -p whit-stories
       - uses: actions/upload-artifact@v4
         if: always() && matrix.mode != 'ios'
         with:
