@@ -168,14 +168,24 @@ await tab.send({ append: { id, text } })            // resolves once the write i
   generation stored with the data. Every write checks the generation in its
   own transaction and fails if a later core has started. A core that lost
   the lock and wakes up later cannot write.
+- **Only the holder advances the generation.** A core reads the generation,
+  asks the lock manager whether the lock is still its own, and then advances
+  from the value it read. If it was robbed in between, the advance fails or
+  the thief advances past it. A write by the core that holds the lock is
+  therefore never refused as stale.
 - **A command is applied once.** The tab gives each command an `opId`. The
   core records the result in the same transaction as the change and replies
   after the write is durable. If the core is replaced before the reply
   arrives, the tab sends the command again with the same `opId` and gets the
-  recorded result. A rejected promise means nothing was applied, except with
-  `applied: undefined` when the tab closed or must reload first. Use a new
-  `opId` once a command has settled. The record goes with the tab's next
-  command, or when the tab closes.
+  recorded result. Commands reach the core in the order of the `send` calls.
+- **A rejection says whether anything was applied.** `error.applied` is
+  false when nothing was: the model refused, the write failed after the core
+  found no earlier result, or the command never left the tab. It is
+  undefined when a core may have applied the command and the tab cannot
+  tell, for example when the storage fails while a command is sent again.
+  Then send it again with the same `opId`. Use a new `opId` only after a
+  command resolved or was rejected with `applied: false`. The record of a
+  resolved command goes with the tab's next command, or when the tab closes.
 - **A query is read once for all tabs.** The core reads it again after a
   write to a table it declared, and sends the value only to tabs that have an
   older one. A value that did not change is not sent. A snapshot the command
@@ -194,7 +204,8 @@ await tab.send({ append: { id, text } })            // resolves once the write i
 | The core ends | The core's Web Lock frees | Each tab connects to a new core, subscribes again and sends unanswered commands again |
 | The core holds its lock and does not answer | No reply within `timeout` when the page is shown again | The tab connects again. If that fails it starts a core under another name, which steals the lock and advances the generation |
 | A tab is in the background | Not noticed | The core keeps its subscriptions, sends nothing new while it is hidden, and the latest values when it is shown. A slow tab is never disconnected |
-| A newer build starts | It announces itself to the holder | The old core finishes its write, tells its tabs (`outdated`) and releases the lock. An older build that starts later is told the same, also by the storage |
+| The holder stops answering while another core waits | The waiting core asks again when its tab is shown, and gets no answer | Its tab starts a core that steals the lock |
+| A newer build starts | It announces itself to every core | An old core that holds the account finishes its write, tells its tabs (`outdated`) and releases the lock. One that waits gives up its place. An older build that starts later is told the same, also by the storage |
 | The storage refuses a write | The transaction fails | The command is rejected and the tab keeps its input |
 
 In WebKit a SharedWorker starts again when the tab that created it closes.
@@ -207,31 +218,43 @@ The tabs see this as a core that ended.
 
 `workerHost` gives each tab a dedicated Worker with the same core. The first
 tab holds the account. A second tab gets the status `elsewhere` and refuses
-commands, and it takes over when the first closes. Show that the app is open
-in another tab. With `standby: 'read'` on the core, the waiting tab also
+commands, including any it took before it knew, and it takes over when the
+first closes. Show that the app is open in another tab. With `standby: 'read'` on the core, the waiting tab also
 reads the stored rows and follows the holder's writes, and `status.readOnly`
 is true. The memory storage has nothing to read there, since each worker has
 its own.
 
 ### Replace the storage
 
-A [`Storage`](whit-core.ts) opens with a generation, reads declared rows and
-writes them with the generation check in one transaction. Its callbacks are
+A [`Storage`](whit-core.ts) reports its generation, advances it from an
+observed value, reads declared rows and writes them with the generation
+check in one transaction. Its callbacks are
 synchronous, so a model declares the rows it needs before the transaction
 starts and reading any other row fails. `memoryStorage()` is the only one
 here. [The tests](test/core/disk.ts) put a small IndexedDB disk behind the
 same boundary, because a core that is replaced must find what the last one
 wrote.
 
+### Limits
+
+Queries and commands are JSON values. Both sides check every message and
+ignore one that is malformed. A tab refuses a query or command over 1 MiB as
+JSON text, more than 1,024 subscriptions and more than 1,024 commands without
+a reply, and names at most 256 settled commands in one message. The core
+applies the same numbers to each tab. Pass `limits` to `openTab` and
+`startCore` to change them, with the same values on both. `timeout` and
+`holderTimeout` must be positive, finite times.
+
 ### Not covered yet
 
-- A core waiting for a holder does not notice if that holder stops answering
-  later.
+- A core that ends before it first answers a tab is noticed only after
+  `timeout`.
 - A worker script that never loads is retried every `timeout` without a limit.
 - Text being composed and the time of an autosave are not part of the
   messages.
-- These are scenario tests in a browser. No model check explores the
-  interleavings of two cores.
+- The tests are scenarios and [random schedules](test/core/race.ts) in a
+  browser. They sample the orders in which cores start, steal, hand over,
+  end and write. No model check covers all of them.
 
 ## Run the tests
 

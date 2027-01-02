@@ -8,8 +8,13 @@ export type Row = [table: string, key: string, value?: unknown]
  * the generation and applies every row, or does neither.
  */
 export interface Disk {
-  /** Refuse a build lower than a stored one. Otherwise advance the generation and return it. */
-  open(build: number): Promise<number>
+  generation(): Promise<number>
+  /**
+   * Advance the generation and return it, unless it is no longer `observed`
+   * (`StaleGeneration`), `signal` has aborted (`AbortError`) or a higher
+   * build has written the rows (`OutdatedBuild`).
+   */
+  open(build: number, observed: number, signal: AbortSignal): Promise<number>
   read(needs: Need[]): Promise<Row[]>
   commit(generation: number, rows: Row[]): Promise<void>
 }
@@ -24,7 +29,12 @@ export function memoryDisk(): Disk {
   let generation = 0
   let stored = 0
   return {
-    async open(build) {
+    generation: async () => generation,
+    async open(build, observed, signal) {
+      if (signal.aborted) throw named('AbortError', 'the core lost the account while it opened the storage')
+      if (observed !== generation) {
+        throw named('StaleGeneration', `the generation is ${generation}, no longer ${observed}`)
+      }
       if (build < stored) throw named('OutdatedBuild', `build ${stored} has written this data; build ${build} may not`)
       stored = build
       return ++generation
@@ -98,7 +108,8 @@ export function storageOn(disk: Disk): Storage {
   }
 
   return {
-    open: build => disk.open(build),
+    generation: () => disk.generation(),
+    open: (build, observed, signal) => disk.open(build, observed, signal),
     async read<T>(needs: Need[], view: (rows: Rows) => T) {
       return view(rows(needs, await disk.read(needs)).tx)
     },

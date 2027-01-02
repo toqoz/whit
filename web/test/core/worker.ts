@@ -21,7 +21,8 @@ const die = () => {
 /** End the worker around a commit, as a crash would. */
 function faulty(inner: Storage): Storage {
   return {
-    open: async build => current = await inner.open(build),
+    generation: inner.generation,
+    open: async (...args) => current = await inner.open(...args),
     read: inner.read,
     async write(generation, needs, change) {
       const result = await inner.write(generation, needs, tx => {

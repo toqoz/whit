@@ -1,0 +1,109 @@
+import { startCore, type Core, type CoreOptions, type Storage } from '../../whit-core.js'
+import { memoryDisk, storageOn, type Disk } from '../../whit-core-memory.js'
+import type { CoreMessage, Retired } from '../../whit-core-protocol.js'
+import { openTab, type CoreHost, type Tab, type TabOptions } from '../../whit-core-tab.js'
+import { notes } from './notes.js'
+
+export const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
+
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>(yes => { resolve = yes })
+  return { promise, resolve }
+}
+
+/** Wait for a tab's state, or give up and say which state it has. */
+export function until(tab: Tab, state: string, ms = 3000) {
+  return new Promise<string>(resolve => {
+    const check = () => {
+      if (tab.status.getSnapshot().state !== state) return
+      stop()
+      clearTimeout(timer)
+      resolve(state)
+    }
+    const stop = tab.status.subscribe(check)
+    const timer = setTimeout(() => { stop(); resolve(tab.status.getSnapshot().state) }, ms)
+    check()
+  })
+}
+
+/** Hold a disk's calls back until the test lets each one go. */
+export function gated(inner: Disk, hold: (call: keyof Disk) => Promise<void> | undefined): Disk {
+  const wrap = <K extends keyof Disk>(call: K) => (async (...args: unknown[]) => {
+    await hold(call)
+    return (inner[call] as (...args: unknown[]) => unknown)(...args)
+  }) as Disk[K]
+  return { generation: wrap('generation'), open: wrap('open'), read: wrap('read'), commit: wrap('commit') }
+}
+
+type Start = Partial<Pick<CoreOptions<never, never, never, never>,
+  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits'>> & { storage?: Storage }
+
+/**
+ * Cores in this page, addressed like SharedWorkers. A core that lost the
+ * account starts again at its address, as `serve` does in a worker.
+ */
+export function world(options: { shared?: boolean; holderTimeout?: number } = {}) {
+  const shared = options.shared ?? true
+  const account = `world-${crypto.randomUUID()}`
+  const disk = memoryDisk()
+  const cores = new Map<string, { core: Core; start: Start }>()
+  const stops: [address: string, reason: Retired][] = []
+  const tabs: Tab[] = []
+
+  function start(start: Start = {}) {
+    const address = `core-${cores.size + 1}`
+    const run = (steal: boolean) => cores.set(address, {
+      start,
+      core: startCore({
+        holderTimeout: options.holderTimeout ?? 50,
+        ...start,
+        account,
+        build: start.build ?? 1,
+        storage: start.storage ?? storageOn(disk),
+        model: notes,
+        address: shared ? address : undefined,
+        steal,
+        onStop(reason) {
+          stops.push([address, reason])
+          if (reason === 'superseded') run(false)
+        }
+      })
+    })
+    run(start.steal ?? false)
+    return address
+  }
+
+  /** `drop` removes messages on their way from the core to the tab. */
+  function host(address: string, drop?: (message: CoreMessage) => boolean): CoreHost {
+    return {
+      open(to) {
+        const target = to.steal ? start({ ...cores.get(address)!.start, steal: true }) : to.address ?? address
+        const { port1, port2 } = new MessageChannel()
+        let tab = port1
+        if (drop) {
+          const relay = new MessageChannel()
+          port1.onmessage = ({ data }) => { if (!drop(data)) relay.port1.postMessage(data) }
+          relay.port1.onmessage = ({ data }) => port1.postMessage(data)
+          tab = relay.port2
+        }
+        cores.get(target)!.core.connect(port2)
+        return { port: tab, address: shared ? target : undefined, close: () => tab.close() }
+      }
+    }
+  }
+
+  function tab(address: string, more: Partial<TabOptions> & { drop?: (message: CoreMessage) => boolean } = {}) {
+    const opened = openTab({ account, timeout: 30_000, ...more, host: host(address, more.drop) })
+    tabs.push(opened)
+    return opened
+  }
+
+  return {
+    account, disk, stops, start, tab,
+    core: (address: string) => cores.get(address)!.core,
+    /** The text of a note as stored, without asking a core. */
+    text: async (id: string) => (await disk.read([{ table: 'notes', key: id }]))[0]?.[2] as string | undefined,
+    close() { for (const tab of tabs) tab.close() }
+  }
+}

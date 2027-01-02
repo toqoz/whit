@@ -74,6 +74,11 @@ form.addEventListener('submit', async event => {
   }
 })
 
+// ?early=id:text appends before any core has answered.
+const early = params.get('early')?.split(':')
+const sentEarly = early && tab.send<{ text: string }>({ append: { id: early[0], text: early[1] } })
+  .then(result => result.text, error => `${error.reason}: applied=${error.applied}`)
+
 let visibility: DocumentVisibilityState | undefined
 let stats = 0
 const app = {
@@ -81,6 +86,7 @@ const app = {
   list: (filter = '') => hold<Note[] | undefined>({ list: filter }, undefined).source.getSnapshot(),
   published: (filter = '') => hold({ list: filter }, undefined).published,
   pending: () => hold<number>({ pending: true }, 0).source.getSnapshot(),
+  early: () => sentEarly,
   /** Resolve to the text after the append, or to the reason it was refused. */
   append: (id: string, text: string, fault: Partial<Command> = {}, opId?: string) =>
     tab.send<{ text: string }>({ ...fault, append: { id, text } }, opId)

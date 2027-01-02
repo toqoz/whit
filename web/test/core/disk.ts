@@ -36,22 +36,26 @@ function named(name: string, message: string) {
 }
 
 export const disk: Disk & { commits(): Promise<Commit[]> } = {
-  async open(build) {
-    let outdated = false
+  generation: () => transact<number>('readonly', (tx, result) => {
+    const read = tx.objectStore('meta').get('state')
+    read.onsuccess = () => result(read.result?.generation ?? 0)
+  }),
+  async open(build, observed, signal) {
+    let refusal: Error | undefined
     return transact<number>('readwrite', (tx, result) => {
       const meta = tx.objectStore('meta')
       const read = meta.get('state')
       read.onsuccess = () => {
         const state = read.result ?? { build: 0, generation: 0 }
-        if (build < state.build) {
-          outdated = true
-          return tx.abort()
-        }
-        meta.put({ build, generation: state.generation + 1 }, 'state')
-        result(state.generation + 1)
+        if (signal.aborted) refusal = named('AbortError', 'the core lost the account')
+        else if (state.generation !== observed) refusal = named('StaleGeneration', `no longer at ${observed}`)
+        else if (build < state.build) refusal = named('OutdatedBuild', `a newer build than ${build} has written this data`)
+        if (refusal) return tx.abort()
+        meta.put({ build, generation: observed + 1 }, 'state')
+        result(observed + 1)
       }
     }).catch(error => {
-      throw outdated ? named('OutdatedBuild', `a newer build than ${build} has written this data`) : error
+      throw refusal ?? error
     })
   },
   read(needs: Need[]) {

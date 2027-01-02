@@ -102,6 +102,13 @@ test(`two tabs on one core in ${engine}`, { timeout: 60000 }, async t => {
     assert.equal(await generation(c), await generation(b))
     assert.equal(await append(c, 'n3', 'c'), 'c')
     await lists(b, 'n1=xy+ n2=z!? n3=c')
+
+    // Edits sent at the same moment are all applied, in some order.
+    const texts = await Promise.all([append(b, 'n4', '1'), append(c, 'n4', '2'), append(b, 'n4', '3')])
+    assert.deepEqual(texts.map(text => text.length).sort(), [1, 2, 3])
+    const final = texts.find(text => text.length === 3)
+    assert.deepEqual([...final].sort(), ['1', '2', '3'])
+    for (const page of [b, c]) await lists(page, `n1=xy+ n2=z!? n3=c n4=${final}`)
   })
   assert.deepEqual(errors, [])
 })
@@ -114,29 +121,37 @@ for (const host of ['shared', 'dedicated']) {
     const first = await generation(a)
     assert.equal(await append(a, 'n', 'x'), 'x')
 
-    await t.test('after the commit and before the reply, the command sent again is not applied twice', async () => {
-      assert.equal(await append(a, 'n', 'y', { die: 'after', only: first }), 'xy')
-      assert.equal(await generation(a), first + 1)
-      await lists(a, 'n=xy')
+    /** The rows each commit wrote to a note and to the outbox, by generation. */
+    const writes = async id => (await a.evaluate(() => app.commits())).flatMap(commit => {
+      const rows = commit.rows.filter(row => row[0] !== 'whit.ops' && row[1] === id).map(row => row[0])
+      return rows.length ? [`${commit.generation}${commit.accepted ? '' : ' refused'}: ${rows.sort().join('+')}`] : []
     })
-    await t.test('before the commit, the next core applies it once', async () => {
-      assert.equal(await append(a, 'n', 'z', { die: 'before', only: first + 1 }), 'xyz')
+    await t.test('after the commit and before the reply, the command sent again is not applied twice', async () => {
+      // A note nothing has touched: its text and its outbox row must both come from this one commit.
+      assert.equal(await append(a, 'after', 'y', { die: 'after', only: first }), 'y')
+      assert.equal(await generation(a), first + 1)
+      await lists(a, 'after=y n=x')
+      await a.waitForFunction(() => app.pending() === 2)
+      assert.deepEqual(await writes('after'), [`${first}: notes+outbox`])
+    })
+    await t.test('before the commit, nothing is stored until the next core applies it once', async () => {
+      assert.equal(await append(a, 'before', 'z', { die: 'before', only: first + 1 }), 'z')
       assert.equal(await generation(a), first + 2)
-      await lists(a, 'n=xyz')
-      await a.waitForFunction(() => app.pending() === 1)
+      await lists(a, 'after=y before=z n=x')
+      await a.waitForFunction(() => app.pending() === 3)
+      assert.deepEqual(await writes('before'), [`${first + 2}: notes+outbox`])
     })
     if (host === 'shared') {
       await t.test('another tab follows to the next core with its subscriptions', async () => {
         const b = await open()
-        await lists(b, 'n=xyz')
-        const ended = append(b, 'n', '!', { die: 'after', only: first + 2 })
-        assert.equal(await ended, 'xyz!')
+        await lists(b, 'after=y before=z n=x')
+        assert.equal(await append(b, 'n', '!', { die: 'after', only: first + 2 }), 'x!')
         for (const page of [a, b]) {
-          await lists(page, 'n=xyz!')
+          await lists(page, 'after=y before=z n=x!')
           assert.equal(await generation(page), first + 3)
         }
-        assert.equal(await append(a, 'n', '?'), 'xyz!?')
-        await lists(b, 'n=xyz!?')
+        assert.equal(await append(a, 'n', '?'), 'x!?')
+        await lists(b, 'after=y before=z n=x!?')
       })
     }
     assert.deepEqual(errors, [])
@@ -243,13 +258,33 @@ test(`one tab at a time without SharedWorker in ${engine}`, { timeout: 60000 }, 
     await lists(c, 'n=xy')
     assert.match(await append(c, 'n', 'c'), /^elsewhere: /)
   })
+  const d = await open('host=dedicated&early=n:early')
+  await t.test('a command sent before the tab knew is refused, not kept for later', async () => {
+    await state(d, 'elsewhere')
+    assert.equal(await d.evaluate(() => app.early()), 'elsewhere: applied=false')
+  })
   await t.test('when the first tab closes, a waiting tab takes over', async () => {
-    await c.close()
+    await Promise.all([c.close(), d.close()])
     await a.close()
     await state(b, 'active')
     assert.equal(await generation(b), first + 1)
     await lists(b, 'n=xy')
     assert.equal(await append(b, 'n', 'z'), 'xyz')
+  })
+  await t.test('a holder that answered and then stopped is replaced by the tab that returns', async () => {
+    const e = await open('host=dedicated')
+    await state(e, 'elsewhere')
+    const held = await generation(b)
+    const hung = append(b, 'n', '!', { hang: 4000, only: held })
+    await e.waitForTimeout(200)
+    await e.evaluate(() => app.setVisible(true))
+    await state(e, 'active')
+    assert.equal(await generation(e), held + 1)
+    // The tab of the core that stopped cannot tell whether its command was applied.
+    assert.equal(await hung, 'elsewhere: the core that had this command is gone')
+    await state(b, 'elsewhere')
+    await lists(e, 'n=xyz')
+    assert.equal(await append(e, 'n', '?'), 'xyz?')
   })
   assert.deepEqual(errors, [])
 })
@@ -301,5 +336,88 @@ test(`a core outside any worker in ${engine}`, { timeout: 60000 }, async t => {
     one: 'x', twice: 'x', again: 'x', refused: 'rejected: refused', late: 'StaleGeneration', after: 'xy',
     seen: [{ id: 'n', text: 'xy' }], generations: [0, 2], old: 'outdated'
   })
+  assert.deepEqual(errors, [])
+})
+
+/** Run one case of test/core/cases.ts in a page, where the cores share the page's thread. */
+async function inPage(t, name, ...args) {
+  const { open, errors } = await profile(t)
+  const page = await open()
+  const result = await page.evaluate(async ([name, args]) =>
+    (await import('/test/core/cases.ts'))[name](...args), [name, args])
+  assert.deepEqual(errors, [])
+  return result
+}
+
+test(`the account and its generation in ${engine}`, { timeout: 60000 }, async t => {
+  for (const at of ['generation', 'open']) {
+    await t.test(`a core robbed while it waits in ${at}() never advances the generation`, async () => {
+      assert.deepEqual(await inPage(t, 'stolenWhileOpening', at), {
+        state: 'active', first: 'x', second: 'xy', same: true, stored: true, stops: ['core-1 superseded']
+      })
+    })
+  }
+  await t.test('the holder does not retire on the claim of a core that was robbed', async () => {
+    assert.deepEqual(await inPage(t, 'staleClaim'), { text: 'x', same: true, stops: 0 })
+  })
+  for (const order of [[1, 2], [2, 1]]) {
+    await t.test(`builds ${order.join(' then ')} wait together and the newer one gets the account`, async () => {
+      assert.deepEqual(await inPage(t, 'bothWaiting', order), ['active', 'outdated'])
+    })
+  }
+})
+
+test(`what a tab hears about its commands in ${engine}`, { timeout: 60000 }, async t => {
+  await t.test('a command applied before a lost reply is not called unapplied when the storage then fails', async () => {
+    assert.deepEqual(await inPage(t, 'resentIntoFailure'), {
+      first: { reason: 'rejected', applied: 'undefined' }, stored: 'x', again: 'x', after: 'x'
+    })
+  })
+  await t.test('a command the model refused was not applied', async () => {
+    assert.deepEqual(await inPage(t, 'refusedByModel'), { reason: 'rejected', applied: 'false' })
+  })
+  await t.test('a command sent from a status listener follows the ones already waiting', async () => {
+    assert.deepEqual(await inPage(t, 'orderAtWelcome'), { a: 'A', b: 'AB', stored: 'AB' })
+  })
+  await t.test('a tab shown while it connects is sent changes', async () => {
+    assert.deepEqual(await inPage(t, 'shownWhileConnecting'), {
+      foreground: true, list: [{ id: 'n', text: 'x' }]
+    })
+  })
+})
+
+test(`limits at the boundary in ${engine}`, { timeout: 60000 }, async t => {
+  await t.test('the core answers only well-formed messages', async () => {
+    assert.deepEqual(await inPage(t, 'malformed'), {
+      seen: ['welcome', 'result large applied=null', 'result good ok', 'pong'], stored: 'x'
+    })
+  })
+  await t.test('the core keeps a bounded number of commands waiting for one tab', async () => {
+    assert.deepEqual(await inPage(t, 'corePending'), {
+      early: ['c applied=null'], seen: ['c applied=null', 'a ok', 'b ok'], stored: 'ab'
+    })
+  })
+  await t.test('a tab refuses what it cannot send and leaves no promise waiting', async () => {
+    const refused = { reason: 'rejected', applied: 'false' }
+    assert.deepEqual(await inPage(t, 'tabLimits'), {
+      refused: [refused, refused, refused, refused], third: refused,
+      subscribed: ['subscribed', 'subscribed', 'RangeError'], query: 'RangeError', stored: 'ab'
+    })
+  })
+  await t.test('a timeout must be a positive, finite time', async () => {
+    const all = Array(4).fill('RangeError')
+    assert.deepEqual(await inPage(t, 'badTimeouts'), { tab: all, core: all })
+  })
+})
+
+// WHIT_RACE_SEEDS=2000 tries more schedules. WHIT_RACE_FIRST picks where they start.
+test(`cores started, robbed, replaced and ended in a random order in ${engine}`, { timeout: 600000 }, async t => {
+  const { open, errors } = await profile(t)
+  const page = await open()
+  const first = Number(process.env.WHIT_RACE_FIRST ?? 1)
+  const count = Number(process.env.WHIT_RACE_SEEDS ?? 120)
+  const failed = await page.evaluate(async ([first, count]) =>
+    (await import('/test/core/race.ts')).races(first, count), [first, count])
+  assert.deepEqual(failed.map(({ seed, violations }) => ({ seed, violations })), [])
   assert.deepEqual(errors, [])
 })

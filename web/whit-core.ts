@@ -1,6 +1,7 @@
 import {
-  PROTOCOL, channelName, coreLock, instanceLock, parseWorkerName, tabLock,
-  type CoreMessage, type PeerMessage, type Retired, type TabMessage
+  LIMITS, PROTOCOL, channelName, coreLock, duration, instanceLock, jsonLength, parseWorkerName,
+  readPeerMessage, readTabMessage, tabLock,
+  type CoreMessage, type Limits, type PeerMessage, type Retired, type TabMessage
 } from './whit-core-protocol.js'
 
 /** One row, or with no key every row of the table. */
@@ -24,12 +25,16 @@ export interface Tx extends Rows {
  * one transaction at a time.
  */
 export interface Storage {
+  /** The generation stored now. The core reads it once it holds the account lock. */
+  generation(): Promise<number>
   /**
-   * Advance the generation and return it. The core calls this once, holding
-   * the account lock. Reject with an error named `OutdatedBuild` when a
-   * higher build has written the data.
+   * In one transaction, advance the generation from `observed` and return
+   * the new one. Reject with an error named `StaleGeneration` if the stored
+   * generation is no longer `observed`, `AbortError` if `signal` has aborted
+   * by then, and `OutdatedBuild` if a higher build has written the data.
+   * A core that lost its lock while it waited here must not advance.
    */
-  open(build: number): Promise<number>
+  open(build: number, observed: number, signal: AbortSignal): Promise<number>
   read<T>(needs: Need[], view: (rows: Rows) => T): Promise<T>
   /**
    * Run `change` and make its writes durable together, or none of them if it
@@ -64,6 +69,7 @@ export interface CoreOptions<Query, Snapshot, Command, Result> {
   standby?: 'closed' | 'read'
   /** How long to wait for the holder to answer before calling it silent, in ms. */
   holderTimeout?: number
+  limits?: Partial<Limits>
   locks?: LockManager
   /** Foreground while any tab is visible. Online follows the last report of a tab. */
   onEnvironment?(environment: { foreground: boolean; online: boolean }): void
@@ -84,6 +90,8 @@ interface Connection {
   tab?: string
   visible: boolean
   subscriptions: Map<number, Subscription>
+  /** Commands accepted and not yet answered. */
+  running: number
 }
 
 interface Entry {
@@ -110,6 +118,8 @@ export function startCore<Query, Snapshot, Command, Result>(
   const { account, build, storage, model, address } = options
   const locks = options.locks ?? navigator.locks
   const readable = options.standby === 'read'
+  const limits = { ...LIMITS, ...options.limits }
+  const holderTimeout = duration('holderTimeout', options.holderTimeout ?? 2000)
   const instance = crypto.randomUUID()
   const channel = new BroadcastChannel(channelName(account))
   const connections = new Set<Connection>()
@@ -121,6 +131,9 @@ export function startCore<Query, Snapshot, Command, Result>(
   /** This core holds the account lock, even if it has not opened the storage yet. */
   let holding = false
   let holder: { address?: string } | 'silent' | undefined
+  /** The holder answered the last question put to it. */
+  let answered = false
+  let silence: ReturnType<typeof setTimeout> | undefined
   let generation = 0
   let sequence = 0
   let online = true
@@ -136,10 +149,54 @@ export function startCore<Query, Snapshot, Command, Result>(
     return next
   }
 
-  const post = (to: Connection, message: CoreMessage) => to.port.postMessage(message)
+  function post(to: Connection, message: CoreMessage) {
+    try {
+      to.port.postMessage(message)
+    } catch (error) {
+      // A value from the model that cannot be copied. The tab keeps what it has.
+      console.error(error)
+    }
+  }
   const tell = (message: PeerMessage) => channel.postMessage(message)
+  const named = (error: unknown) => (error as { name?: string } | null)?.name
 
-  void locks.request(instanceLock(account, instance), () => life)
+  const instanceName = instanceLock(account, instance)
+  void locks.request(instanceName, () => life)
+
+  /** Aborts when another core steals the account lock from this one. */
+  const ownership = new AbortController()
+
+  /**
+   * Whether the account lock is still this core's. The question goes to the
+   * lock manager and back, so a theft before it was asked is known by then.
+   */
+  async function holds() {
+    const { held = [] } = await locks.query()
+    if (ownership.signal.aborted || state !== 'waiting') return false
+    // Locks name the worker that holds them. This core's own lock tells which one that is.
+    const mine = held.find(lock => lock.name === instanceName)?.clientId
+    const owner = held.find(lock => lock.name === coreLock(account))?.clientId
+    return mine === undefined || owner === mine
+  }
+
+  /**
+   * Advance the generation, but only as the holder of the lock. A core that
+   * was robbed before it observed the generation sees so in `holds`. One
+   * robbed after that finds the generation moved, or moves it first and is
+   * then passed by the thief, which starts from the moved one.
+   */
+  async function open() {
+    for (;;) {
+      const observed = await storage.generation()
+      if (!await holds()) return undefined
+      try {
+        return await storage.open(build, observed, ownership.signal)
+      } catch (error) {
+        // A core that lost the lock advanced in between. Go after it.
+        if (named(error) !== 'StaleGeneration') throw error
+      }
+    }
+  }
 
   const waiting = new AbortController()
   locks.request(coreLock(account), options.steal ? { steal: true } : { signal: waiting.signal }, async () => {
@@ -147,38 +204,59 @@ export function startCore<Query, Snapshot, Command, Result>(
     holding = true
     tell({ type: 'held', instance, build, address })
     // Nothing reads or writes before this.
-    const opened = await queue(() => storage.open(build))
+    const opened = await queue(open)
     if (state !== 'waiting') return
+    if (opened === undefined) return void retire('superseded')
     generation = opened
     state = 'active'
     for (const connection of connections) greet(connection)
     forget()
     await life
   }).catch((error: unknown) => {
-    const name = (error as { name?: string } | null)?.name
+    const name = named(error)
     // AbortError: another core stole the lock.
+    if (name === 'AbortError') ownership.abort()
     void retire(name === 'OutdatedBuild' ? 'outdated' : name === 'AbortError' ? 'superseded' : 'failed')
     if (name !== 'OutdatedBuild' && name !== 'AbortError') console.error(error)
   })
 
-  const silence = setTimeout(() => {
-    if (state !== 'waiting' || holding || holder) return
-    holder = 'silent'
-    for (const connection of connections) greet(connection)
-  }, options.holderTimeout ?? 2000)
-  if (!options.steal) tell({ type: 'arrive', instance, build })
+  /**
+   * Ask who holds the account. No answer in time means the holder is stuck.
+   * An answer to an earlier question does not count for this one.
+   */
+  function probe() {
+    if (state !== 'waiting' || holding) return
+    clearTimeout(silence)
+    answered = false
+    tell({ type: 'arrive', instance, build })
+    silence = setTimeout(() => {
+      if (state !== 'waiting' || holding || answered) return
+      holder = 'silent'
+      for (const connection of connections) greet(connection)
+    }, holderTimeout)
+  }
+  if (!options.steal) probe()
 
-  channel.onmessage = ({ data }: MessageEvent<PeerMessage>) => {
-    if (state === 'stopped') return
+  channel.onmessage = (event: MessageEvent) => {
+    const data = readPeerMessage(event.data)
+    if (!data || state === 'stopped') return
     if (data.type === 'arrive') {
-      if (!holding) return
-      if (data.build > build) void retire('outdated')
-      else tell({ type: 'held', instance, build, address })
+      // A newer build exists. This one must not write again, and must not take the account later.
+      if (data.build > build) return void retire('outdated')
+      if (holding) tell({ type: 'held', instance, build, address })
+      // The older core may have started listening after this one arrived.
+      else if (data.build < build) tell({ type: 'arrive', instance, build })
     } else if (data.type === 'held') {
       if (data.build > build) return void retire('outdated')
-      if (holding) return void retire('superseded')
+      // An older build holds the account. Ask it to hand over.
+      if (data.build < build) return tell({ type: 'arrive', instance, build })
+      // A core that was robbed and does not know it yet still says this.
+      // The lock tells a holder when it is robbed, not another core's word.
+      if (holding) return
+      answered = true
+      const known = holder !== undefined && holder !== 'silent' && holder.address === data.address
       holder = { address: data.address }
-      for (const connection of connections) greet(connection)
+      if (!known) for (const connection of connections) greet(connection)
     } else if (!holding && readable) {
       for (const entry of queries.values()) {
         if (entry.needs.some(need => data.tables.includes(need.table))) void queue(() => refresh(entry))
@@ -240,13 +318,17 @@ export function startCore<Query, Snapshot, Command, Result>(
   }
 
   function stale(error: unknown) {
-    if ((error as { name?: string } | null)?.name === 'StaleGeneration') void retire('superseded')
+    if (named(error) === 'StaleGeneration') void retire('superseded')
     else console.error(error)
   }
 
   function subscribe(connection: Connection, id: number, query: unknown) {
     if (state !== 'active' && !(state === 'waiting' && readable)) return
     unsubscribe(connection, id)
+    const length = jsonLength(query)
+    if (length === undefined || length > limits.json || connection.subscriptions.size >= limits.subscriptions) {
+      return console.warn('whit: a subscription beyond the limits was ignored')
+    }
     const key = JSON.stringify(query)
     let entry = queries.get(key)
     if (!entry) {
@@ -298,6 +380,8 @@ export function startCore<Query, Snapshot, Command, Result>(
     const { opId, settled } = message
     const command = message.command as Command
     const written = new Set<string>()
+    /** The transaction looked for an earlier result and found none. */
+    let unseen = false
     let reply: CoreMessage
     try {
       const needs = [OPS_ROW(opId), ...settled.map(OPS_ROW), ...model.writes(command)]
@@ -306,6 +390,7 @@ export function startCore<Query, Snapshot, Command, Result>(
         // The record and the change commit together, so a command sent again finds its result.
         const record = tx.get(OPS, opId) as { value: Result } | undefined
         if (record) return record.value
+        unseen = true
         const value = model.apply({
           get: (table, key) => tx.get(table, key),
           all: table => tx.all(table),
@@ -318,9 +403,13 @@ export function startCore<Query, Snapshot, Command, Result>(
       reply = { type: 'result', opId, ok: true, value }
     } catch (error) {
       // A core of an older generation says nothing. The tab asks the next one.
-      if ((error as { name?: string } | null)?.name === 'StaleGeneration') return void retire('superseded')
+      if (named(error) === 'StaleGeneration') return void retire('superseded')
       written.clear()
-      reply = { type: 'result', opId, ok: false, error: error instanceof Error ? error.message : String(error) }
+      // Without a look at the records, an earlier core may have applied this command.
+      reply = {
+        type: 'result', opId, ok: false, applied: unseen ? false : null,
+        error: error instanceof Error ? error.message : String(error)
+      }
     }
     if (written.size) {
       for (const entry of [...queries.values()]) {
@@ -328,10 +417,13 @@ export function startCore<Query, Snapshot, Command, Result>(
       }
       tell({ type: 'changed', instance, tables: [...written] })
     }
+    connection.running--
     post(connection, reply)
   }
 
-  function receive(connection: Connection, message: TabMessage) {
+  function receive(connection: Connection, data: unknown) {
+    const message = readTabMessage(data, limits)
+    if (!message) return console.warn('whit: a malformed message from a tab was ignored')
     if (message.type === 'hello') {
       if (message.protocol !== PROTOCOL || message.account !== account) {
         return post(connection, { type: 'retired', reason: 'outdated' })
@@ -349,10 +441,17 @@ export function startCore<Query, Snapshot, Command, Result>(
     switch (message.type) {
       case 'subscribe': return subscribe(connection, message.id, message.query)
       case 'unsubscribe': return unsubscribe(connection, message.id)
-      case 'command':
-        if (state === 'active') void queue(() => run(connection, message))
-        else post(connection, { type: 'result', opId: message.opId, ok: false, error: 'another core holds the account' })
-        return
+      case 'command': {
+        const length = jsonLength(message.command)
+        const refusal = state !== 'active' ? 'another core holds the account'
+          : length === undefined || length > limits.json ? 'the command is not JSON within the size limit'
+          : connection.running >= limits.pending ? 'too many commands are waiting'
+          : undefined
+        // Nothing was looked up, so this does not say whether an earlier core applied it.
+        if (refusal) return post(connection, { type: 'result', opId: message.opId, ok: false, error: refusal, applied: null })
+        connection.running++
+        return void queue(() => run(connection, message))
+      }
       case 'visible':
         connection.visible = message.visible
         if (message.visible) for (const subscription of connection.subscriptions.values()) deliver(subscription)
@@ -360,7 +459,10 @@ export function startCore<Query, Snapshot, Command, Result>(
       case 'online':
         online = message.online
         return environmentChanged()
-      case 'ping': return post(connection, { type: 'pong', id: message.id })
+      case 'ping':
+        // The tab is back. While this core waits, ask whether the holder still answers.
+        probe()
+        return post(connection, { type: 'pong', id: message.id })
     }
   }
 
@@ -380,9 +482,9 @@ export function startCore<Query, Snapshot, Command, Result>(
 
   return {
     connect(port) {
-      const connection: Connection = { port, visible: false, subscriptions: new Map() }
+      const connection: Connection = { port, visible: false, subscriptions: new Map(), running: 0 }
       connections.add(connection)
-      port.onmessage = ({ data }: MessageEvent<TabMessage>) => {
+      port.onmessage = ({ data }: MessageEvent) => {
         try {
           receive(connection, data)
         } catch (error) {
