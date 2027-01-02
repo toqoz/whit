@@ -1,5 +1,6 @@
 //! The real Driver, Runner and outbox together, run the way the standard
-//! Worker runs a job, once over SQLite and once over rows in memory. Reports come from the actual batch, not from
+//! Worker runs a job: over SQLite, over rows in memory, and over rows in
+//! memory behind awaited transactions. Reports come from the actual batch, not from
 //! a chosen outcome. Two keys, one second per tick, backoffs of one and two
 //! seconds for deliveries and jobs, and budgets for every external input.
 //!
@@ -7,9 +8,9 @@
 //! waits for its reply or a pull runs. Between jobs the state is a snapshot
 //! of the outbox rows, the Driver and the Runner's retries.
 use super::super::*;
-use crate::memory::{Memory, Rows};
-use crate::{Backend, Decision, Error, Key as Target, Outbox, Prepare, Push, Revision, Runner};
-use crate::{Step, Store, SyncTx, Tx};
+use crate::memory::{AsyncMemory, Memory, Rows};
+use crate::{AsyncStore, Backend, Batch, Decision, Declare, Declared, Error, Key as Target};
+use crate::{Outbox, Prepare, Push, Revision, Runner, Step, Store, SyncTx, Tx};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use whit_machine::{Graph, explore};
@@ -100,8 +101,27 @@ enum Await {
     Pull,
 }
 
-/// A store whose outbox the model can copy and put back.
-trait Rewind: Store + Sized {
+/// What a push step tells the model, and what the model answers.
+enum Told {
+    /// A request for this key is ready to send.
+    Request(usize),
+    /// The reply was settled, or the delivery dropped, with this result.
+    Settled(Reply, bool),
+}
+
+enum Answer {
+    Reply(Reply),
+    /// No reply yet: the job waits here.
+    Pause,
+    Continue,
+    /// The step failed.
+    Stop,
+}
+
+/// A store whose outbox the model can copy and put back, driven to the
+/// end of each call. A store with awaited transactions is polled until
+/// the call resolves.
+trait Rewind: Sized {
     type Saved: Clone + Default;
     fn open(dir: &std::path::Path) -> Self;
     fn save(&self) -> Self::Saved;
@@ -109,6 +129,130 @@ trait Rewind: Store + Sized {
     /// Each row as its `seq`, its target, and everything that decides its
     /// future. The numbers a row happened to get are left out of the last.
     fn rows(saved: &Self::Saved) -> Vec<(i64, String, String)>;
+    fn schedule(&self, k: usize);
+    /// A pull imports the removal of this key's request, frozen or not.
+    fn remove(&self, k: usize);
+    /// One push step. Whether the model paused or stopped it.
+    fn deliver(&self, batch: &mut Batch, model: &mut dyn FnMut(Told) -> Answer) -> bool;
+}
+
+fn key_of(request: &str) -> usize {
+    KEYS.iter().position(|k| *k == request).unwrap()
+}
+
+/// [`Rewind::schedule`], [`Rewind::remove`] and [`Rewind::deliver`] for
+/// any synchronous store.
+fn schedule<S: Store>(db: &S, k: usize) {
+    let write = |tx: &Tx<'_, S>| Ok(NOTES.schedule(tx, KEYS[k].to_string(), "user")?);
+    assert!(db.write(write).is_ok());
+}
+
+fn remove<S: Store>(db: &S, k: usize) {
+    let remove = |tx: &Tx<'_, S>| {
+        if let Some(row) = tx.find("notes", &Target::Text(KEYS[k].into()))? {
+            tx.remove(row.seq)?;
+        }
+        Ok(())
+    };
+    assert!(db.write(remove).is_ok());
+}
+
+fn deliver<S>(db: &S, batch: &mut Batch, model: &mut dyn FnMut(Told) -> Answer) -> bool
+where
+    S: Store<Error = <<S as Store>::Backend as Backend>::Error>,
+{
+    let mut pending = NOTES.deliveries(db, &Remote, batch);
+    while let Some(delivery) = pending.next().unwrap_or_else(|_| panic!("scan")) {
+        let reply = match model(Told::Request(key_of(delivery.request().0))) {
+            Answer::Reply(reply) => reply,
+            _ => return true,
+        };
+        let saved = reply == Reply::Drop || delivery.settle(reply).is_ok();
+        if !matches!(model(Told::Settled(reply, saved)), Answer::Continue) {
+            return true;
+        }
+    }
+    false
+}
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
+}
+
+fn describe(saved: &Rows) -> Vec<(i64, String, String)> {
+    let row = |(seq, row): (&i64, &crate::memory::Stored)| {
+        let entry = &row.entry;
+        let rest = (entry.revision, &entry.owner, &entry.frozen, entry.immutable);
+        let future = format!("{:?}", (&row.target, rest, &row.checkpoint));
+        (*seq, format!("{:?}", row.target), future)
+    };
+    saved.outbox.iter().map(row).collect()
+}
+
+/// The callbacks of [`Remote`] read no application data.
+impl Declare<String, String, Reply> for Remote {
+    type Needs = Vec<String>;
+    fn prepare_needs(&self, _: &String) -> Declared<Vec<String>> {
+        Declared::default()
+    }
+    fn apply_needs(&self, _: &String, _: &String, _: &Reply) -> Declared<Vec<String>> {
+        Declared::default()
+    }
+}
+
+impl Rewind for AsyncMemory<()> {
+    type Saved = Rows;
+    fn open(_: &std::path::Path) -> Self {
+        Self::default()
+    }
+    fn save(&self) -> Rows {
+        self.memory().rows()
+    }
+    fn restore(&self, saved: &Rows) {
+        self.memory().set_rows(saved.clone());
+    }
+    fn rows(saved: &Rows) -> Vec<(i64, String, String)> {
+        describe(saved)
+    }
+    fn schedule(&self, k: usize) {
+        let key = KEYS[k].to_string();
+        let needs = Declared::default().and(NOTES.row(&key));
+        let write = self.write(needs, |tx| NOTES.schedule(tx, key, "user"));
+        assert!(block_on(write).is_ok());
+    }
+    fn remove(&self, k: usize) {
+        let target = Target::Text(KEYS[k].into());
+        let needs = Declared::default().and(NOTES.row(&KEYS[k].to_string()));
+        let write = self.write(needs, |tx| {
+            if let Some(row) = tx.find("notes", &target)? {
+                tx.remove(row.seq)?;
+            }
+            Ok(())
+        });
+        assert!(block_on(write).is_ok());
+    }
+    fn deliver(&self, batch: &mut Batch, model: &mut dyn FnMut(Told) -> Answer) -> bool {
+        block_on(async {
+            let mut pending = NOTES.deliveries_async(self, &Remote, batch);
+            while let Some(delivery) = pending.next().await.unwrap_or_else(|_| panic!("scan")) {
+                let reply = match model(Told::Request(key_of(delivery.request().0))) {
+                    Answer::Reply(reply) => reply,
+                    _ => return true,
+                };
+                let saved = reply == Reply::Drop || delivery.settle(reply).await.is_ok();
+                if !matches!(model(Told::Settled(reply, saved)), Answer::Continue) {
+                    return true;
+                }
+            }
+            false
+        })
+    }
 }
 
 impl Rewind for Memory {
@@ -123,13 +267,16 @@ impl Rewind for Memory {
         self.set_rows(saved.clone());
     }
     fn rows(saved: &Rows) -> Vec<(i64, String, String)> {
-        let row = |(seq, row): (&i64, &crate::memory::Stored)| {
-            let entry = &row.entry;
-            let rest = (entry.revision, &entry.owner, &entry.frozen, entry.immutable);
-            let future = format!("{:?}", (&row.target, rest, &row.checkpoint));
-            (*seq, format!("{:?}", row.target), future)
-        };
-        saved.outbox.iter().map(row).collect()
+        describe(saved)
+    }
+    fn schedule(&self, k: usize) {
+        schedule(self, k);
+    }
+    fn remove(&self, k: usize) {
+        remove(self, k);
+    }
+    fn deliver(&self, batch: &mut Batch, model: &mut dyn FnMut(Told) -> Answer) -> bool {
+        deliver(self, batch, model)
     }
 }
 
@@ -201,6 +348,20 @@ mod sqlite {
                 (seq, format!("{:?}", r[2]), format!("{:?}", &r[2..]))
             };
             rows.iter().map(row).collect()
+        }
+
+        fn schedule(&self, k: usize) {
+            super::schedule(self, k);
+        }
+        fn remove(&self, k: usize) {
+            super::remove(self, k);
+        }
+        fn deliver(
+            &self,
+            batch: &mut super::Batch,
+            model: &mut dyn FnMut(super::Told) -> super::Answer,
+        ) -> bool {
+            super::deliver(self, batch, model)
         }
     }
 }
@@ -274,7 +435,7 @@ impl<B: Backend> Push<B, String, String> for Remote {
     }
 }
 
-impl<S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>> World<S> {
+impl<S: Rewind> World<S> {
     fn new(limits: &Limits) -> Self {
         let ms = Arc::new(AtomicU64::new(0));
         let clock = Arc::new(SimClock {
@@ -405,7 +566,7 @@ struct Inputs<'a, S> {
     running: bool,
 }
 
-impl<S: Store> Inputs<'_, S> {
+impl<S: Rewind> Inputs<'_, S> {
     fn now(&self) -> Instant {
         base() + Duration::from_millis(self.clock.load(Ordering::SeqCst))
     }
@@ -415,8 +576,7 @@ impl<S: Store> Inputs<'_, S> {
         match action {
             Write(k) => {
                 self.budget.writes -= 1;
-                let write = |tx: &Tx<'_, S>| Ok(NOTES.schedule(tx, KEYS[k].to_string(), "user")?);
-                assert!(self.db.write(write).is_ok());
+                self.db.schedule(k);
                 if !h.owed[k] {
                     // A new row: nothing about an earlier one carries over.
                     h.forget(k);
@@ -463,7 +623,7 @@ fn reply_failure(reply: Reply) -> Option<Failure> {
 /// world between jobs once it completes, or the paused job.
 fn run<S>(start: &World<S>, actions: &[Action], db: &S, limits: &Limits) -> World<S>
 where
-    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+    S: Rewind,
 {
     let mut w = start.fork();
     db.restore(&w.saved);
@@ -514,62 +674,71 @@ where
         let Some(next) = next else { break None };
         match next {
             Step::Push(batch) => {
-                let mut pending = NOTES.deliveries(db, &Remote, batch);
-                while let Some(delivery) = pending.next().unwrap_or_else(|_| panic!("scan")) {
-                    let k = KEYS.iter().position(|k| k == delivery.request().0).unwrap();
-                    let h = &mut *inputs.history;
-                    let ms = inputs.clock.load(Ordering::SeqCst);
-                    assert!(
-                        h.owed[k],
-                        "Pending failed after {:?} + {actions:?}: {} was attempted",
-                        start.key(),
-                        KEYS[k]
-                    );
-                    if let Some(at) = h.not_before[k] {
+                let mut sending = 0;
+                let mut current = false;
+                let mut waiting = None;
+                let mut model = |told: Told| match told {
+                    Told::Request(k) => {
+                        sending = k;
+                        let h = &mut *inputs.history;
+                        let ms = inputs.clock.load(Ordering::SeqCst);
                         assert!(
-                            ms >= at,
-                            "NotBefore failed after {:?} + {actions:?}: {} was early",
+                            h.owed[k],
+                            "Pending failed after {:?} + {actions:?}: {} was attempted",
                             start.key(),
                             KEYS[k]
                         );
-                    }
-                    h.frozen[k].get_or_insert(h.writes[k]);
-                    let reply = loop {
-                        match actions_left.next() {
-                            None => break 'job Some(Await::Reply(k)),
-                            Some(Reply(r)) => break r,
-                            Some(input) => inputs.apply(input),
+                        if let Some(at) = h.not_before[k] {
+                            assert!(
+                                ms >= at,
+                                "NotBefore failed after {:?} + {actions:?}: {} was early",
+                                start.key(),
+                                KEYS[k]
+                            );
                         }
-                    };
-                    let current = inputs.history.frozen[k] == Some(inputs.history.writes[k]);
-                    let result = if reply == Reply::Drop {
-                        drop(delivery);
-                        Ok(())
-                    } else {
-                        delivery.settle(reply)
-                    };
-                    let h = &mut *inputs.history;
-                    let ms = inputs.clock.load(Ordering::SeqCst);
-                    if reply != Reply::Done {
-                        inputs.budget.faults -= 1;
+                        h.frozen[k].get_or_insert(h.writes[k]);
+                        let reply = loop {
+                            match actions_left.next() {
+                                None => {
+                                    waiting = Some(Await::Reply(k));
+                                    return Answer::Pause;
+                                }
+                                Some(Reply(r)) => break r,
+                                Some(input) => inputs.apply(input),
+                            }
+                        };
+                        current = inputs.history.frozen[k] == Some(inputs.history.writes[k]);
+                        Answer::Reply(reply)
                     }
-                    match reply {
-                        Reply::Done => {
-                            h.owed[k] = !current;
-                            h.forget(k);
+                    Told::Settled(reply, saved) => {
+                        let k = sending;
+                        let h = &mut *inputs.history;
+                        let ms = inputs.clock.load(Ordering::SeqCst);
+                        if reply != Reply::Done {
+                            inputs.budget.faults -= 1;
                         }
-                        Reply::Retry | Reply::Drop => {
-                            h.failures[k] = (h.failures[k] + 1).min(2);
-                            h.not_before[k] = Some(ms + SECOND * u64::from(h.failures[k]));
+                        match reply {
+                            Reply::Done => {
+                                h.owed[k] = !current;
+                                h.forget(k);
+                            }
+                            Reply::Retry | Reply::Drop => {
+                                h.failures[k] = (h.failures[k] + 1).min(2);
+                                h.not_before[k] = Some(ms + SECOND * u64::from(h.failures[k]));
+                            }
+                            Reply::Transient | Reply::Outage => {}
                         }
-                        Reply::Transient | Reply::Outage => {}
+                        if let Some(f) = reply_failure(reply) {
+                            assert!(!saved);
+                            failure = Some(StepFailure::Push(f));
+                            return Answer::Stop;
+                        }
+                        assert!(saved);
+                        Answer::Continue
                     }
-                    if let Some(f) = reply_failure(reply) {
-                        assert!(result.is_err());
-                        failure = Some(StepFailure::Push(f));
-                        break 'job None;
-                    }
-                    assert!(result.is_ok());
+                };
+                if db.deliver(batch, &mut model) {
+                    break 'job waiting;
                 }
             }
             Step::Pull(_) => {
@@ -589,13 +758,7 @@ where
                     }
                     Pulled::Remove(k) => {
                         inputs.budget.removals -= 1;
-                        let remove = |tx: &Tx<'_, S>| {
-                            if let Some(row) = tx.find("notes", &Target::Text(KEYS[k].into()))? {
-                                tx.remove(row.seq)?;
-                            }
-                            Ok(())
-                        };
-                        assert!(db.write(remove).is_ok());
+                        db.remove(k);
                         inputs.history.owed[k] = false;
                         inputs.history.forget(k);
                         pulled = true;
@@ -640,7 +803,7 @@ where
     w
 }
 
-impl<S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>> World<S> {
+impl<S: Rewind> World<S> {
     fn input(&self, action: Action, db: &S) -> Self {
         let mut w = self.fork();
         db.restore(&w.saved);
@@ -738,7 +901,7 @@ struct Key {
 
 fn key<S>(w: &World<S>) -> Key
 where
-    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+    S: Rewind,
 {
     let idle_ok = w.job.is_some() || {
         let mut probe = w.driver.clone();
@@ -765,7 +928,7 @@ where
 
 fn check<S>(name: &str, limits: Limits, state_limit: usize) -> Graph<Key, Action>
 where
-    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+    S: Rewind,
 {
     let dir = tempfile::tempdir_in(if std::path::Path::new("/dev/shm").is_dir() {
         "/dev/shm"
@@ -856,7 +1019,7 @@ fn deliveries_with_the_real_runner_in_memory() {
 /// changing the runner, `cargo test --release -p whit-sync --lib runner -- --ignored`.
 fn wide<S>()
 where
-    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+    S: Rewind,
 {
     for scan_limit in [Some(1), None] {
         check::<S>(
@@ -889,4 +1052,23 @@ fn deliveries_with_the_real_runner_and_wider_budgets() {
 #[ignore = "slow"]
 fn deliveries_with_the_real_runner_and_wider_budgets_in_memory() {
     wide::<Memory>();
+}
+
+/// A store whose transactions are awaited decides the same: the graph is
+/// as large as the one of the synchronous store, and it passes the same
+/// checks.
+#[test]
+fn deliveries_with_the_real_runner_in_an_awaited_store() {
+    let awaited = check::<AsyncMemory<()>>("RunnerDriverAwaited", small(), 1 << 16);
+    let memory = check::<Memory>("RunnerDriverMemory", small(), 1 << 16);
+    assert_eq!(
+        (awaited.len(), awaited.edges().count()),
+        (memory.len(), memory.edges().count())
+    );
+}
+
+#[test]
+#[ignore = "slow"]
+fn deliveries_with_the_real_runner_and_wider_budgets_in_an_awaited_store() {
+    wide::<AsyncMemory<()>>();
 }

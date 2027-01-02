@@ -3,12 +3,14 @@
 //! operation IDs even when the newest body equals an earlier body.
 //!
 //! The scenario knows no storage. It runs on every [`Fixture`]: a SQLite
-//! file and rows in memory.
+//! file and rows in memory. A second copy of it awaits its store, and
+//! must send the same requests and leave the same rows.
 use std::cell::Cell;
 use std::sync::Arc;
-use whit_sync::memory::{Memory, MemoryTx};
+use whit_sync::memory::{AsyncMemory, DeclaredTx, Memory, MemoryTx};
 use whit_sync::{
-    Backend, Batch, Decision, Error, Key, Outbox, Prepare, Pull, Push, Revision, Store, SyncTx, Tx,
+    AsyncStore, Backend, Batch, Decision, Declare, Declared, Error, Key, Outbox, Prepare, Pull,
+    Push, Revision, Store, SyncTx, Tx,
 };
 
 use Action::*;
@@ -47,6 +49,27 @@ impl DocBackend for Memory<Doc> {
     fn put(tx: &MemoryTx<Doc>, doc: &Doc) -> Result<(), Error> {
         *tx.app_mut()? = doc.clone();
         Ok(())
+    }
+}
+
+/// Behind awaited transactions, the document is the value named "doc".
+impl DocBackend for AsyncMemory<Doc> {
+    fn doc(tx: &DeclaredTx<'_, Doc>) -> Result<Doc, Error> {
+        Ok(tx.value("doc")?.unwrap_or_default())
+    }
+    fn put(tx: &DeclaredTx<'_, Doc>, doc: &Doc) -> Result<(), Error> {
+        tx.set_value("doc", Some(doc.clone()))
+    }
+}
+
+/// Both callbacks read the document, whatever the reply.
+impl Declare<i64, Request, Action> for Notes {
+    type Needs = Vec<String>;
+    fn prepare_needs(&self, _: &i64) -> Declared<Vec<String>> {
+        Declared::app(vec!["doc".into()])
+    }
+    fn apply_needs(&self, _: &i64, _: &Request, _: &Action) -> Declared<Vec<String>> {
+        Declared::app(vec!["doc".into()])
     }
 }
 
@@ -222,11 +245,45 @@ impl State {
     }
 }
 
-fn replay<S: Fixture>(path: &[Action]) -> Result<State, S::Error> {
+/// The only row there can be, as (revision, frozen revision, payload).
+type Row = Option<(i64, Option<i64>, Option<String>)>;
+
+/// The edits sent in order, the document, and the stored row.
+type Seen = (Vec<u8>, Doc, Row);
+
+/// What the inputs oblige the stored row to be.
+fn expected_row(state: State) -> Row {
+    (state.latest != state.settled).then(|| {
+        let frozen = state
+            .frozen
+            .map(|edit| i64::from(state.row_revision - (state.latest - edit)));
+        let payload = state
+            .frozen
+            .map(|edit| serde_json::to_string(&request(edit)).unwrap());
+        (i64::from(state.row_revision), frozen, payload)
+    })
+}
+
+/// The stored row of the note, checked to be the only one.
+fn stored_row<T: SyncTx>(tx: &T) -> Result<Row, T::Error> {
+    let queued = tx.page("notes", 0, i64::MAX, usize::MAX)?;
+    let row = tx.find("notes", &Key::Integer(1))?;
+    assert_eq!(queued.len(), usize::from(row.is_some()));
+    Ok(row.map(|row| {
+        let (frozen, payload) = row
+            .frozen
+            .map(|frozen| (frozen.revision, String::from_utf8(frozen.payload).unwrap()))
+            .unzip();
+        (row.revision, frozen, payload)
+    }))
+}
+
+fn replay<S: Fixture>(path: &[Action]) -> Result<(State, Seen), S::Error> {
     let home = S::home();
     let mut db = S::open(&home);
     FEED.commit(&db, 0, 7, |_| Ok(()))?;
     let mut state = State::default();
+    let mut sends = Vec::new();
     let mut actions = path.iter().copied().peekable();
     while let Some(action) = actions.next() {
         if action == Edit {
@@ -240,6 +297,7 @@ fn replay<S: Fixture>(path: &[Action]) -> Result<State, S::Error> {
         let delivery = scan.next()?.expect("missing queued edit");
         let sent = *state.frozen.get_or_insert(state.latest);
         assert_eq!(delivery.request(), (&1, &request(sent)), "{path:?}");
+        sends.push(delivery.request().1.0);
 
         // Keep the actual borrowed delivery alive across edits during I/O.
         while actions.next_if_eq(&Edit).is_some() {
@@ -282,36 +340,116 @@ fn replay<S: Fixture>(path: &[Action]) -> Result<State, S::Error> {
     }
 
     let doc = db.read(|tx| S::Backend::doc(tx))?;
-    assert_eq!((doc.edit, doc.body), request(state.latest), "{path:?}");
+    assert_eq!(
+        (doc.edit, doc.body.clone()),
+        request(state.latest),
+        "{path:?}"
+    );
     assert_eq!(doc.receipt, state.settled, "{path:?}");
     assert_eq!(FEED.position(&db)?, 7, "{path:?}");
-    // The only row there can be, as (revision, frozen revision, payload).
-    let rows = db.read(|tx: &Tx<'_, S>| {
-        let queued = tx.page("notes", 0, i64::MAX, usize::MAX)?;
-        let row = tx.find("notes", &Key::Integer(1))?;
-        assert_eq!(queued.len(), usize::from(row.is_some()), "{path:?}");
-        Ok(row.map(|row| {
-            let (frozen, payload) = row
-                .frozen
-                .map(|frozen| (frozen.revision, String::from_utf8(frozen.payload).unwrap()))
-                .unzip();
-            (row.revision, frozen, payload)
-        }))
-    })?;
-    let expected = (state.latest != state.settled).then(|| {
-        let frozen = state
-            .frozen
-            .map(|edit| i64::from(state.row_revision - (state.latest - edit)));
-        let payload = state
-            .frozen
-            .map(|edit| serde_json::to_string(&request(edit)).unwrap());
-        (i64::from(state.row_revision), frozen, payload)
-    });
-    assert_eq!(rows, expected, "{path:?}");
-    Ok(state)
+    let rows = db.read(|tx: &Tx<'_, S>| stored_row(tx))?;
+    assert_eq!(rows, expected_row(state), "{path:?}");
+    Ok((state, (sends, doc, rows)))
 }
 
-fn a_reply_only_settles_its_frozen_edit<S: Fixture>() {
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
+}
+
+/// [`replay`] over a store whose transactions are awaited. Every callback
+/// declares what it reads.
+async fn replay_awaited(path: &[Action]) -> Result<(State, Seen), Error> {
+    let db = AsyncMemory::<Doc>::default();
+    FEED.commit_async(&db, 0, 7, Declared::default(), |_| Ok(()))
+        .await?;
+    let edit = async |state: &mut State| {
+        state.latest += 1;
+        state.row_revision += 1;
+        let (edit, body) = request(state.latest);
+        let needs = Declared::app(vec!["doc".into()]).and(NOTES.row(&1));
+        db.write(needs, |tx| {
+            let mut doc = AsyncMemory::doc(tx)?;
+            (doc.edit, doc.body) = (edit, body);
+            AsyncMemory::put(tx, &doc)?;
+            NOTES.schedule(tx, 1, "user")
+        })
+        .await
+    };
+    let mut state = State::default();
+    let mut sends = Vec::new();
+    let mut actions = path.iter().copied().peekable();
+    while let Some(action) = actions.next() {
+        if action == Edit {
+            edit(&mut state).await?;
+            continue;
+        }
+        assert_eq!(action, Send);
+        let mut batch = Batch::default();
+        let notes = Notes::default();
+        let mut scan = NOTES.deliveries_async(&db, &notes, &mut batch);
+        let delivery = scan.next().await?.expect("missing queued edit");
+        let sent = *state.frozen.get_or_insert(state.latest);
+        assert_eq!(delivery.request(), (&1, &request(sent)), "{path:?}");
+        sends.push(delivery.request().1.0);
+
+        while actions.next_if_eq(&Edit).is_some() {
+            edit(&mut state).await?;
+        }
+        let Some(reply) = actions.next() else {
+            state.sending = true;
+            break;
+        };
+        if reply == LoseReplyAndReopen {
+            // The rows stay. Everything else of this run is gone.
+            continue;
+        }
+        let expected = if sent == state.latest {
+            Revision::Current
+        } else {
+            Revision::Superseded
+        };
+        let result = delivery.settle(reply).await;
+        assert_eq!(
+            notes.applied.take(),
+            Some((request(sent), expected)),
+            "{path:?}"
+        );
+        if reply == Rollback {
+            assert_eq!(result.unwrap_err().to_string(), "roll back receipt");
+        } else {
+            result?;
+            if reply != Retry {
+                state.settled = sent;
+                if sent == state.latest {
+                    state.row_revision = 0;
+                }
+                state.frozen = None;
+            }
+        }
+    }
+
+    assert_eq!(FEED.position_async(&db).await?, 7, "{path:?}");
+    let (doc, rows) = db.memory().read(|tx| {
+        let doc = tx.app().get("doc").cloned().unwrap_or_default();
+        Ok((doc, stored_row(tx)?))
+    })?;
+    assert_eq!(
+        (&doc.edit, &doc.body),
+        (&state.latest, &request(state.latest).1)
+    );
+    assert_eq!(doc.receipt, state.settled, "{path:?}");
+    assert_eq!(rows, expected_row(state), "{path:?}");
+    Ok((state, (sends, doc, rows)))
+}
+
+/// Explore every order of edits, sends and replies with `replay`.
+fn explore(replay: impl Fn(&[Action]) -> State) {
     let graph = whit_machine::explore(
         (Vec::new(), State::default()),
         64,
@@ -323,7 +461,7 @@ fn a_reply_only_settles_its_frozen_edit<S: Fixture>() {
                 .map(|a| {
                     let mut next = path.clone();
                     next.push(a);
-                    let observed = replay::<S>(&next).unwrap_or_else(|e| panic!("{next:?}: {e}"));
+                    let observed = replay(&next);
                     (a, (next, observed))
                 })
                 .collect()
@@ -352,10 +490,33 @@ fn a_reply_only_settles_its_frozen_edit<S: Fixture>() {
     );
 }
 
+fn a_reply_only_settles_its_frozen_edit<S: Fixture>() {
+    explore(|path| match replay::<S>(path) {
+        Ok((state, _)) => state,
+        Err(error) => panic!("{path:?}: {error}"),
+    });
+}
+
+/// The awaited store sends the same edits in the same order as the
+/// synchronous one and leaves the same document and the same row, for
+/// every order of inputs.
+#[test]
+fn an_awaited_store_takes_the_same_path() {
+    explore(|path| {
+        let awaited = block_on(replay_awaited(path));
+        let synchronous = replay::<Shared>(path);
+        assert_eq!(awaited, synchronous, "{path:?}");
+        match awaited {
+            Ok((state, _)) => state,
+            Err(error) => panic!("{path:?}: {error}"),
+        }
+    });
+}
+
 // Reopen, retry and a failed transaction lead to the same abstract state.
 // Also exercise a full recovery without merging those histories.
 fn replay_after_reopen_and_a_rolled_back_receipt<S: Fixture>() {
-    let Ok(state) = replay::<S>(&[
+    let Ok((state, _)) = replay::<S>(&[
         Edit,
         Send,
         Edit,

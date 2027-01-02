@@ -9,6 +9,10 @@ impl Pull {
         Self(stream)
     }
 
+    pub(crate) fn stream(&self) -> &'static str {
+        self.0
+    }
+
     pub fn position<S: Store>(&self, store: &S) -> Result<i64, S::Error> {
         store.read(|tx| Ok(tx.position(self.0)?.unwrap_or(0)))
     }

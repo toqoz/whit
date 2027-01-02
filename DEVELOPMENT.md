@@ -243,10 +243,11 @@ fails the test.
 
 The [Runner model](sync/src/driver/model/runner.rs) drives the real Driver,
 Runner and outbox together the way the standard Worker runs a job, so
-every report comes from an actual batch. It runs over SQLite and over rows
-in memory, and the two graphs must have the same size: the outbox's
-decisions, in `sync/src/lib.rs` and [the scan](sync/src/scan.rs), do not
-depend on the store. Two keys, a scan limit of one and
+every report comes from an actual batch. It runs over SQLite, over rows
+in memory, and over rows in memory behind awaited transactions. The three
+graphs must have the same size: the outbox's decisions, in
+`sync/src/lib.rs` and [the scan](sync/src/scan.rs), depend neither on the
+store nor on whether it is awaited. Two keys, a scan limit of one and
 budgets for writes, delivery and pull faults, a remote removal, a refresh and
 a resume. Inputs and one-second ticks can also arrive while a delivery waits
 for its reply or a pull runs. A step can also drop a delivery unsettled. A

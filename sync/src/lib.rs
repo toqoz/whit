@@ -1,9 +1,11 @@
 #![doc = include_str!("../README.md")]
 #![forbid(unsafe_code)]
 
+mod awaited;
 #[cfg(feature = "tracing")]
 mod diagnostics;
 mod driver;
+mod engine;
 pub mod memory;
 mod pull;
 mod scan;
@@ -11,18 +13,21 @@ mod scan;
 mod sqlite;
 mod storage;
 mod worker;
+pub use awaited::AsyncDeliveries;
 use driver::{Alarm, Failures, NotBefore};
 pub use driver::{
     Backoff, Clock, Driver, Event, Failure, Job, JobKind, Next, PushReport, Report, StepFailure,
     SystemClock,
 };
+pub use engine::{AsyncEngine, AsyncHandle, AsyncHandler, Sleep};
 pub use pull::Pull;
-use scan::{Ask, Reserved, Scan};
+use scan::{Ask, Committed, Reserved, Scan};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{OutboxScheduled, SCHEMA, Sqlite};
 use storage::invalid;
 pub use storage::{
-    Backend, Entry, Error, Frozen, Key, OutboxKey, Queued, Store, StoredCheckpoint, SyncTx, Tx,
+    AsyncStore, Backend, Declare, Declared, Entry, Error, Frozen, Key, OutboxKey, Queued, Read,
+    Store, StoredCheckpoint, SyncTx, Tx,
 };
 pub use worker::{Engine, Handle, Handler, Options, PullOutcome, RefreshOutcome, Worker};
 
@@ -47,8 +52,8 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
-    time::Instant,
 };
+pub use web_time::Instant;
 
 fn encode<R: Serialize, E: From<Error>>(value: &R) -> Result<Vec<u8>, E> {
     serde_json::to_vec(value).map_err(|_| Error::Invalid("cannot encode operation").into())
@@ -60,6 +65,59 @@ fn held<T: SyncTx>(tx: &T, seq: i64, revision: i64, owner: &str) -> Result<bool,
     let frozen = tx.get(seq)?.filter(|row| row.owner == owner);
     let frozen = frozen.and_then(|row| row.frozen);
     Ok(frozen.is_some_and(|frozen| frozen.revision == revision))
+}
+
+/// One read transaction: the checkpoint of the request a delivery froze.
+fn stored_checkpoint<T: SyncTx>(
+    tx: &T,
+    seq: i64,
+    revision: i64,
+    owner: &str,
+) -> Result<StoredCheckpoint, T::Error> {
+    if !held(tx, seq, revision, owner)? {
+        return Err(Error::Invalid("delivery is no longer queued").into());
+    }
+    tx.checkpoint(seq)
+}
+
+fn decode_checkpoint<T: DeserializeOwned>(
+    stored: StoredCheckpoint,
+    version: i64,
+) -> Result<Option<T>, Error> {
+    match stored {
+        (None, None) => Ok(None),
+        (Some(actual), Some(bytes)) if actual == version && version > 0 => {
+            serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|_| Error::Invalid("invalid delivery checkpoint"))
+        }
+        _ => Err(Error::Invalid("unsupported delivery checkpoint")),
+    }
+}
+
+fn encode_checkpoint<T: Serialize>(version: i64, value: &T) -> Result<Vec<u8>, Error> {
+    if version <= 0 {
+        return Err(Error::Invalid("invalid checkpoint version"));
+    }
+    serde_json::to_vec(value).map_err(|_| Error::Invalid("cannot encode checkpoint"))
+}
+
+/// The start of a write transaction: replace the checkpoint of the
+/// request a delivery froze.
+fn store_checkpoint<T: SyncTx>(
+    tx: &T,
+    (seq, revision): (i64, i64),
+    owner: &str,
+    version: i64,
+    bytes: &[u8],
+) -> Result<(), T::Error> {
+    // Progress in another format is never overwritten.
+    let current = held(tx, seq, revision, owner)?;
+    let (format, _) = tx.checkpoint(seq)?;
+    if !current || format.is_some_and(|format| format != version) {
+        return Err(Error::Invalid("stale or unsupported checkpoint").into());
+    }
+    tx.set_checkpoint(seq, Some((version, bytes)))
 }
 
 /// K names persisted rows through [`OutboxKey`]. R is a persisted wire
@@ -366,12 +424,20 @@ where
                         return Ok(None);
                     }
                 }
-                Ask::Reserve { id, key } => {
+                Ask::Reserve => {
+                    let key = self.scan.reserving();
                     let outcome = self
                         .store
-                        .write(|tx| self.queue.reserve(tx, &key, self.push))?;
-                    match self.scan.reserved(self.batch, id, outcome) {
-                        Reserved::Deliver(attempt) => {
+                        .write(|tx| self.queue.reserve(tx, key, self.push));
+                    let outcome = match Committed::by(outcome) {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            self.scan.refused();
+                            return Err(error);
+                        }
+                    };
+                    match self.scan.reserved(self.batch, outcome) {
+                        Reserved::Deliver(key, attempt) => {
                             return Ok(Some(Delivery {
                                 #[cfg(feature = "tracing")]
                                 trace: diagnostics::Attempt::new(),
@@ -409,13 +475,7 @@ pub struct Delivery<'a, D, K, R> {
     attempt: Attempt<R>,
 }
 
-impl<K, R, S, P> Delivery<'_, Deliveries<'_, K, R, S, P>, K, R>
-where
-    K: OutboxKey,
-    R: Serialize + DeserializeOwned,
-    S: Store,
-    P: Push<S::Backend, K, R, Error = S::Error>,
-{
+impl<D, K, R> Delivery<'_, D, K, R> {
     /// Parent a synchronous transport with in_scope or an async one with Instrument.
     #[cfg(feature = "tracing")]
     pub fn span(&self) -> tracing::Span {
@@ -427,7 +487,15 @@ where
     pub fn request(&self) -> (&K, &R) {
         (&self.key, &self.attempt.request)
     }
+}
 
+impl<K, R, S, P> Delivery<'_, Deliveries<'_, K, R, S, P>, K, R>
+where
+    K: OutboxKey,
+    R: Serialize + DeserializeOwned,
+    S: Store,
+    P: Push<S::Backend, K, R, Error = S::Error>,
+{
     /// Resume an app-defined, versioned checkpoint for this exact frozen
     /// request. An unknown or malformed checkpoint is an error, never a
     /// reason to restart the operation as if it had no remote effects.
@@ -439,21 +507,11 @@ where
         let _span = tracing::debug_span!(target: "whit_sync", parent: &self.trace.span, "sync.load_checkpoint").entered();
         let (seq, revision) = (self.attempt.seq, self.attempt.revision);
         let owner = self.pending.push.owner();
-        let (format, bytes) = self.pending.store.read(|tx| {
-            if !held(tx, seq, revision, owner)? {
-                return Err(Error::Invalid("delivery is no longer queued").into());
-            }
-            tx.checkpoint(seq)
-        })?;
-        match (format, bytes) {
-            (None, None) => Ok(None),
-            (Some(actual), Some(bytes)) if actual == version && version > 0 => {
-                serde_json::from_slice(&bytes)
-                    .map(Some)
-                    .map_err(|_| invalid::<S::Backend, _>("invalid delivery checkpoint"))
-            }
-            _ => Err(invalid::<S::Backend, _>("unsupported delivery checkpoint")),
-        }
+        let stored = self
+            .pending
+            .store
+            .read(|tx| stored_checkpoint(tx, seq, revision, owner))?;
+        Ok(decode_checkpoint(stored, version).map_err(<S::Backend as Backend>::Error::from)?)
     }
 
     /// Persist progress and any associated domain receipt atomically.
@@ -469,21 +527,12 @@ where
         let _span =
             tracing::debug_span!(target: "whit_sync", parent: &self.trace.span, "sync.checkpoint")
                 .entered();
-        if version <= 0 {
-            return Err(invalid::<S::Backend, _>("invalid checkpoint version"));
-        }
-        let bytes = serde_json::to_vec(value)
-            .map_err(|_| invalid::<S::Backend, S::Error>("cannot encode checkpoint"))?;
-        let (seq, revision) = (self.attempt.seq, self.attempt.revision);
+        let bytes =
+            encode_checkpoint(version, value).map_err(<S::Backend as Backend>::Error::from)?;
+        let id = (self.attempt.seq, self.attempt.revision);
         let owner = self.pending.push.owner();
         self.pending.store.write(|tx| {
-            // Progress in another format is never overwritten.
-            let current = held(tx, seq, revision, owner)?;
-            let (format, _) = tx.checkpoint(seq)?;
-            if !current || format.is_some_and(|format| format != version) {
-                return Err(invalid::<S::Backend, _>("stale or unsupported checkpoint"));
-            }
-            tx.set_checkpoint(seq, Some((version, &bytes)))?;
+            store_checkpoint(tx, id, owner, version, &bytes)?;
             apply(tx)
         })
     }
@@ -503,7 +552,7 @@ where
         trace.settled(&decision);
         pending
             .batch
-            .settled(pending.queue.name, &self.attempt, decision?)
+            .settled(pending.queue.name, &self.attempt, Committed::by(decision)?)
     }
 }
 
@@ -546,6 +595,9 @@ pub struct Batch {
     scan_limit: Option<u32>,
     scans: HashMap<&'static str, u32>,
     exhausted: bool,
+    /// The caller of an awaited scan gave it up before it had scanned its
+    /// queue. Nothing in this run takes that back.
+    unfinished: bool,
     clock: Option<Deadlines>,
 }
 
@@ -571,10 +623,11 @@ struct Deadlines {
 }
 
 impl Batch {
-    /// A scan or concurrent wake was deferred by the budget. Schedule a
-    /// fresh run after the driver finishes. This does not guarantee backlog.
+    /// A scan or concurrent wake was deferred by the budget, or the
+    /// caller of an awaited scan gave up while it was under way. Schedule
+    /// a fresh run after the driver finishes. This does not guarantee backlog.
     pub fn exhausted(&self) -> bool {
-        self.exhausted
+        self.exhausted || self.unfinished
     }
 
     /// The earliest alarm the runner holds for a failed delivery,
@@ -608,8 +661,9 @@ impl Batch {
         &mut self,
         queue: &'static str,
         attempt: &Attempt<R>,
-        decision: Decision<E>,
+        decision: Committed<Decision<E>>,
     ) -> Result<(), E> {
+        let decision = decision.into_inner();
         self.unsettled = None;
         let id = (attempt.seq, attempt.revision);
         match decision {
@@ -999,7 +1053,5 @@ impl Drop for Run<'_> {
     }
 }
 
-#[cfg(test)]
-mod async_sketch;
 #[cfg(all(test, feature = "sqlite"))]
 mod tests;

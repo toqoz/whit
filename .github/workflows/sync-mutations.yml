@@ -6,6 +6,7 @@ on:
       - 'sync/src/driver.rs'
       - 'sync/src/lib.rs'
       - 'sync/src/scan.rs'
+      - 'sync/src/awaited.rs'
       - 'sync/src/storage.rs'
       - 'sync/src/memory.rs'
       - 'sync/src/sqlite.rs'

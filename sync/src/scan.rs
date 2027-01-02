@@ -15,8 +15,14 @@ pub(crate) const PAGE: usize = 64;
 pub(crate) struct Scan<K> {
     queue: &'static str,
     work: std::vec::IntoIter<(i64, K, i64)>,
+    /// The row whose reservation was asked for and not yet reported. A
+    /// caller that gave up in between is asked for it again.
+    reserving: Option<(i64, K, i64)>,
     after: i64,
     through: i64,
+    /// The round that is starting has spent its scan of the budget, and
+    /// its boundary is being read.
+    began: bool,
     /// The boundary of the round that is starting has been read.
     bounded: bool,
     rescan: bool,
@@ -26,25 +32,43 @@ pub(crate) struct Scan<K> {
 }
 
 /// The storage access a scan needs next.
-pub(crate) enum Ask<K> {
+pub(crate) enum Ask {
     /// Read the queue's last `seq`, then call [`Scan::bounded`].
     Boundary,
     /// Read this page, then call [`Scan::paged`].
     Page { after: i64, through: i64 },
-    /// Reserve `key` in a write, then call [`Scan::reserved`] with `id`.
-    Reserve { id: (i64, i64), key: K },
+    /// Reserve [`Scan::reserving`] in a write, then call
+    /// [`Scan::reserved`], or [`Scan::refused`] if the write failed.
+    Reserve,
     /// Nothing more in this run.
     Done,
 }
 
 /// What a committed reservation means for the caller.
-pub(crate) enum Reserved<R> {
-    /// Hand this request to the transport.
-    Deliver(Attempt<R>),
+pub(crate) enum Reserved<K, R> {
+    /// Hand this request for this key to the transport.
+    Deliver(K, Attempt<R>),
     /// Tell `Push::on_prepare_rejected`, then ask again.
     Rejected(&'static str),
     /// Ask again.
     Skipped,
+}
+
+/// What a write decided, once its store has committed it. Only the
+/// store's own answer makes one. What a callback computed inside a
+/// transaction counts for nothing until then: the store can still undo
+/// it, and a caller that never got the answer does not know which.
+pub(crate) struct Committed<T>(T);
+
+impl<T> Committed<T> {
+    /// From the answer of `Store::write` or `AsyncStore::write`.
+    pub(crate) fn by<E>(answer: Result<T, E>) -> Result<Self, E> {
+        answer.map(Self)
+    }
+
+    pub(crate) fn into_inner(self) -> T {
+        self.0
+    }
 }
 
 impl<K: OutboxKey> Scan<K> {
@@ -52,31 +76,49 @@ impl<K: OutboxKey> Scan<K> {
         Self {
             queue,
             work: Vec::new().into_iter(),
+            reserving: None,
             after: 0,
             through: 0,
+            began: false,
             bounded: false,
             rescan: false,
             unseen: HashSet::new(),
         }
     }
 
-    pub(crate) fn ask(&mut self, batch: &mut Batch) -> Ask<K> {
+    /// The key to reserve, after [`Ask::Reserve`].
+    pub(crate) fn reserving(&self) -> &K {
+        let (_, key, _) = self
+            .reserving
+            .as_ref()
+            .expect("a reservation was asked for");
+        key
+    }
+
+    /// What the scan needs next. Asking again without an answer asks for
+    /// the same thing and changes nothing, so a caller that gave up while
+    /// its store worked goes on where it was.
+    pub(crate) fn ask(&mut self, batch: &mut Batch) -> Ask {
+        if self.reserving.is_some() {
+            return Ask::Reserve;
+        }
         for (seq, key, revision) in self.work.by_ref() {
             if batch.blocked.contains(&(seq, revision)) || batch.deferred(seq, revision) {
                 continue;
             }
-            return Ask::Reserve {
-                id: (seq, revision),
-                key,
-            };
+            self.reserving = Some((seq, key, revision));
+            return Ask::Reserve;
         }
         // Freeze the scan boundary too: a busy producer can keep adding
         // new keys while the transport is suspended.
         if self.after == 0 && !self.bounded {
-            if !batch.begin_scan(self.queue) {
-                return Ask::Done;
+            if !self.began {
+                if !batch.begin_scan(self.queue) {
+                    return Ask::Done;
+                }
+                self.unseen = batch.retries_of(self.queue);
+                self.began = true;
             }
-            self.unseen = batch.retries_of(self.queue);
             return Ask::Boundary;
         }
         Ask::Page {
@@ -87,6 +129,7 @@ impl<K: OutboxKey> Scan<K> {
 
     pub(crate) fn bounded(&mut self, through: i64) {
         self.through = through;
+        self.began = false;
         self.bounded = true;
     }
 
@@ -122,14 +165,25 @@ impl<K: OutboxKey> Scan<K> {
             Ok(false)
         }
     }
+}
 
+impl<K> Scan<K> {
+    /// The write of a reservation failed, and nothing of it is stored.
+    /// The scan goes on with the next row, as it always did.
+    pub(crate) fn refused(&mut self) {
+        self.reserving = None;
+    }
+
+    /// The store has committed the reservation. This is the only place
+    /// that counts one or lets it be announced.
     pub(crate) fn reserved<R>(
         &mut self,
         batch: &mut Batch,
-        id: (i64, i64),
-        outcome: Reservation<R>,
-    ) -> Reserved<R> {
-        let attempt = match outcome {
+        outcome: Committed<Reservation<R>>,
+    ) -> Reserved<K, R> {
+        let (seq, key, revision) = self.reserving.take().expect("a reservation was asked for");
+        let id = (seq, revision);
+        let attempt = match outcome.into_inner() {
             Reservation::Ready(attempt) => attempt,
             Reservation::Skipped => {
                 batch.forget(id);
@@ -173,6 +227,6 @@ impl<K: OutboxKey> Scan<K> {
         // This attempt is what the delivery's alarm was for.
         batch.take_alarm(id);
         batch.unsettled = Some((self.queue, id));
-        Reserved::Deliver(attempt)
+        Reserved::Deliver(key, attempt)
     }
 }
