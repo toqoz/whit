@@ -8,8 +8,10 @@ export type TabMessage =
   | { type: 'hello'; protocol: number; account: string; tab: string; visible: boolean; online: boolean }
   | { type: 'subscribe'; id: number; query: unknown }
   | { type: 'unsubscribe'; id: number }
-  /** `settled` names earlier commands whose replies arrived, so the core can drop their records. */
-  | { type: 'command'; opId: string; command: unknown; settled: string[] }
+  /** `attempt` counts the times this tab has posted the command. */
+  | { type: 'command'; opId: string; attempt: number; command: unknown }
+  /** The tab has the results of these commands. Only now may the core drop their records. */
+  | { type: 'settled'; opIds: string[] }
   | { type: 'visible'; visible: boolean }
   | { type: 'online'; online: boolean }
   | { type: 'ping'; id: number }
@@ -26,13 +28,20 @@ export type CoreMessage =
   | { type: 'retired'; reason: Retired }
   /** `generation` is 0 from a core on standby. `sequence` rises within one core. */
   | { type: 'snapshot'; id: number; generation: number; sequence: number; value: unknown }
-  /** Sent after the write is durable. */
-  | { type: 'result'; opId: string; ok: true; value: unknown }
+  /**
+   * Sent after the write is durable. `attempt` is the latest one this reply
+   * answers. A failure that answers an earlier attempt decides nothing, since
+   * a later copy of the command is still on its way to the core or in it.
+   */
+  | { type: 'result'; opId: string; attempt: number; ok: true; value: unknown }
   /**
    * `applied` is false only when the core looked for an earlier result of this
-   * `opId`, found none and wrote nothing. It is null when the core could not look.
+   * `opId`, found none, wrote nothing and has no other copy of the command
+   * waiting. It is `untouched` when this attempt did nothing and the core did
+   * not look. It is null when the core cannot say, as when the command was
+   * applied and its result could not be sent.
    */
-  | { type: 'result'; opId: string; ok: false; error: string; applied: false | null }
+  | { type: 'result'; opId: string; attempt: number; ok: false; error: string; applied: false | 'untouched' | null }
   | { type: 'pong'; id: number }
 
 /**
@@ -48,9 +57,13 @@ export type PeerMessage =
    * A core wants the account, or asks whether its holder still answers. A
    * core with a lower build retires, whether it holds the account or waits.
    */
-  | { type: 'arrive'; instance: string; build: number }
-  /** The sender holds the account lock. */
-  | { type: 'held'; instance: string; build: number; address?: string }
+  | { type: 'arrive'; instance: string; build: number; probe: number }
+  /**
+   * The sender holds the account lock. With `to` and `probe` it answers that
+   * question of that core, which proves it alive now. Without them it only
+   * announces that it took the lock.
+   */
+  | { type: 'held'; instance: string; build: number; address?: string; to?: string; probe?: number }
   /** The holder committed a write to these tables. */
   | { type: 'changed'; instance: string; tables: string[] }
 
@@ -78,6 +91,8 @@ export function parseWorkerName(name: string) {
 export interface Limits {
   /** The length of a query or a command as JSON text. */
   json: number
+  /** The length of a snapshot or a command's result as JSON text. */
+  value: number
   /** Subscriptions of one tab. */
   subscriptions: number
   /** Commands of one tab without a reply. */
@@ -86,82 +101,134 @@ export interface Limits {
   settled: number
 }
 
-export const LIMITS: Limits = { json: 1 << 20, subscriptions: 1024, pending: 1024, settled: 256 }
+export const LIMITS: Limits = { json: 1 << 20, value: 1 << 24, subscriptions: 1024, pending: 1024, settled: 256 }
 
-/** The length of a value as JSON text, or undefined if it is not JSON. */
-export function jsonLength(value: unknown) {
-  try {
-    return JSON.stringify(value)?.length
-  } catch {
-    return undefined
+/**
+ * The length of a value as JSON text, if it is a JSON value no longer than
+ * `most`: null, a boolean, a finite number, a string, or arrays and plain
+ * objects of those, nested at most 64 deep. JSON.stringify would instead turn
+ * NaN into null and drop what it does not know.
+ */
+export function jsonSize(value: unknown, most: number, depth = 0): number | undefined {
+  let size: number | undefined
+  if (value === null) size = 4
+  else if (typeof value === 'boolean') size = value ? 4 : 5
+  else if (typeof value === 'number') size = Number.isFinite(value) ? String(value).length : undefined
+  else if (typeof value === 'string') size = value.length > most ? undefined : JSON.stringify(value).length
+  else if (typeof value !== 'object' || depth >= 64) size = undefined
+  else if (Array.isArray(value)) {
+    size = 2 + Math.max(0, value.length - 1)
+    // A hole reads as undefined, which is not JSON.
+    for (let i = 0; i < value.length && size !== undefined && size <= most; i++) {
+      const item = jsonSize(value[i], most - size, depth + 1)
+      size = item === undefined ? undefined : size + item
+    }
+  } else {
+    const prototype = Object.getPrototypeOf(value)
+    if (prototype !== Object.prototype && prototype !== null) return undefined
+    const keys = Object.keys(value)
+    size = 2 + Math.max(0, keys.length - 1)
+    for (let i = 0; i < keys.length && size !== undefined && size <= most; i++) {
+      const item = jsonSize((value as Record<string, unknown>)[keys[i]!], most - size, depth + 1)
+      size = item === undefined ? undefined : size + JSON.stringify(keys[i]).length + 1 + item
+    }
   }
+  return size !== undefined && size <= most ? size : undefined
 }
 
-/** A time for setTimeout: finite, above zero and within its 32 bits. */
-export function duration(name: string, ms: number) {
-  if (!(ms > 0 && ms <= 0x7fffffff)) throw new RangeError(`${name} must be a positive number of milliseconds, not ${ms}`)
+/** A time for setTimeout: a finite number above zero and within its 32 bits. */
+export function duration(name: string, ms: unknown) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || ms > 0x7fffffff) {
+    throw new RangeError(`${name} must be a positive number of milliseconds, not ${String(ms)}`)
+  }
   return ms
 }
 
-type Fields = Record<string, unknown>
-const fields = (value: unknown): value is Fields => typeof value === 'object' && value !== null
-const text = (value: unknown, most = 128) => typeof value === 'string' && value.length > 0 && value.length <= most
-const count = (value: unknown) => Number.isSafeInteger(value) && (value as number) >= 0
-const flag = (value: unknown) => typeof value === 'boolean'
+// The one description of every message. A receiver passes what arrives
+// through `readTabMessage`, `readCoreMessage` or `readPeerMessage` and acts
+// only on what comes back. Whit Build is to generate this from the Rust
+// declarations, with the app's own query and command types in place of JSON.
 
-/** A message from a tab if it is one, within the limits. The query and command are not looked into. */
-export function readTabMessage(data: unknown, limits: Limits): TabMessage | undefined {
-  if (!fields(data)) return
-  const ok = (() => {
-    switch (data.type) {
-      case 'hello':
-        // Another protocol may shape the rest differently. The core refuses it by its number.
-        if (typeof data.protocol === 'number' && data.protocol !== PROTOCOL) return true
-        return data.protocol === PROTOCOL && text(data.account, 1024) && text(data.tab) &&
-          flag(data.visible) && flag(data.online)
-      case 'subscribe': return count(data.id) && 'query' in data
-      case 'unsubscribe': return count(data.id)
-      case 'command':
-        return text(data.opId) && 'command' in data && Array.isArray(data.settled) &&
-          data.settled.length <= limits.settled && data.settled.every(opId => text(opId))
-      case 'visible': return flag(data.visible)
-      case 'online': return flag(data.online)
-      case 'ping': return count(data.id)
-      default: return false
-    }
-  })()
-  return ok ? data as TabMessage : undefined
+type Check = (value: unknown, limits: Limits) => boolean
+/** The fields a message needs. A message may be one of several shapes. */
+type Shape = Record<string, Check>
+
+const text = (most = 128): Check => value => typeof value === 'string' && value.length > 0 && value.length <= most
+const count: Check = value => Number.isSafeInteger(value) && (value as number) >= 0
+const flag: Check = value => typeof value === 'boolean'
+const is = (...allowed: unknown[]): Check => value => allowed.includes(value)
+const absent: Check = value => value === undefined
+const optional = (check: Check): Check => (value, limits) => value === undefined || check(value, limits)
+const json = (limit: 'json' | 'value'): Check => (value, limits) => jsonSize(value, limits[limit]) !== undefined
+const list = (check: Check, most: (limits: Limits) => number): Check => (value, limits) =>
+  Array.isArray(value) && value.length <= most(limits) && value.every(item => check(item, limits))
+
+const id = text()
+const address = optional(text(2048))
+
+const tabMessages: Record<TabMessage['type'], Shape[]> = {
+  hello: [
+    { protocol: is(PROTOCOL), account: text(1024), tab: id, visible: flag, online: flag },
+    // Another protocol may shape the rest differently. The core refuses it by its number.
+    { protocol: value => count(value, LIMITS) && value !== PROTOCOL }
+  ],
+  subscribe: [{ id: count, query: json('json') }],
+  unsubscribe: [{ id: count }],
+  command: [{ opId: id, attempt: count, command: json('json') }],
+  settled: [{ opIds: list(id, limits => limits.settled) }],
+  visible: [{ visible: flag }],
+  online: [{ online: flag }],
+  ping: [{ id: count }]
 }
 
-export function readCoreMessage(data: unknown): CoreMessage | undefined {
-  if (!fields(data)) return
-  const ok = (() => {
-    switch (data.type) {
-      case 'welcome': return text(data.instance) && count(data.generation)
-      case 'standby':
-        return text(data.instance) && flag(data.silent) && flag(data.readable) &&
-          (data.address === undefined || text(data.address, 2048))
-      case 'retired': return data.reason === 'outdated' || data.reason === 'superseded' || data.reason === 'failed'
-      case 'snapshot': return count(data.id) && count(data.generation) && count(data.sequence)
-      case 'result':
-        return text(data.opId) && (data.ok === true ||
-          (data.ok === false && typeof data.error === 'string' && (data.applied === false || data.applied === null)))
-      case 'pong': return count(data.id)
-      default: return false
+const coreMessages: Record<CoreMessage['type'], Shape[]> = {
+  welcome: [{ instance: id, generation: count }],
+  standby: [{ instance: id, address, silent: flag, readable: flag }],
+  retired: [{ reason: is('outdated', 'superseded', 'failed') }],
+  snapshot: [{ id: count, generation: count, sequence: count, value: json('value') }],
+  result: [
+    { opId: id, attempt: count, ok: is(true), value: json('value') },
+    {
+      opId: id, attempt: count, ok: is(false), error: value => typeof value === 'string',
+      applied: is(false, 'untouched', null)
     }
-  })()
-  return ok ? data as CoreMessage : undefined
+  ],
+  pong: [{ id: count }]
 }
 
-export function readPeerMessage(data: unknown): PeerMessage | undefined {
-  if (!fields(data) || !text(data.instance)) return
-  const ok = (() => {
-    switch (data.type) {
-      case 'arrive': return count(data.build)
-      case 'held': return count(data.build) && (data.address === undefined || text(data.address, 2048))
-      case 'changed': return Array.isArray(data.tables) && data.tables.every(table => typeof table === 'string')
-      default: return false
-    }
-  })()
-  return ok ? data as PeerMessage : undefined
+const peerMessages: Record<PeerMessage['type'], Shape[]> = {
+  arrive: [{ instance: id, build: count, probe: count }],
+  held: [
+    { instance: id, build: count, address, to: id, probe: count },
+    { instance: id, build: count, address, to: absent, probe: absent }
+  ],
+  changed: [{ instance: id, tables: list(value => typeof value === 'string', () => 1024) }]
+}
+
+function read<Message extends { type: string }>(
+  messages: Record<string, Shape[]>, data: unknown, limits: Limits
+): Message | undefined {
+  if (typeof data !== 'object' || data === null || Array.isArray(data)) return
+  const fields = data as Record<string, unknown>
+  if (typeof fields.type !== 'string' || !Object.hasOwn(messages, fields.type)) return
+  const fits = messages[fields.type]!.some(shape =>
+    Object.entries(shape).every(([name, check]) => check(fields[name], limits)))
+  return fits ? data as Message : undefined
+}
+
+export const readTabMessage = (data: unknown, limits: Limits) => read<TabMessage>(tabMessages, data, limits)
+export const readCoreMessage = (data: unknown, limits: Limits) => read<CoreMessage>(coreMessages, data, limits)
+export const readPeerMessage = (data: unknown) => read<PeerMessage>(peerMessages, data, LIMITS)
+
+/**
+ * The opId and attempt of a command that `readTabMessage` refused for its
+ * body alone. The core answers it, so that the tab's promise does not wait
+ * for nothing.
+ */
+export function refusedCommand(data: unknown) {
+  const fields = data as { type?: unknown; opId?: unknown; attempt?: unknown } | null
+  return typeof fields === 'object' && fields?.type === 'command' &&
+    id(fields.opId, LIMITS) && count(fields.attempt, LIMITS)
+    ? { opId: fields.opId as string, attempt: fields.attempt as number }
+    : undefined
 }

@@ -7,7 +7,10 @@ import type { Disk, Row } from '../../whit-core-memory.js'
  * WebKit a SharedWorker starts again when the tab that created it closes.
  * It also records every commit tried, for the tests to read.
  */
-export interface Commit { generation: number; accepted: boolean; rows: Row[] }
+export interface Commit { generation: number; accepted: boolean; rows: Row[]; writer: string }
+
+/** A worker names itself here, so that the record tells which one wrote. */
+export const identity = { writer: '' }
 
 const opened = new Promise<IDBDatabase>((resolve, reject) => {
   const request = indexedDB.open('whit-test-disk', 1)
@@ -77,7 +80,7 @@ export const disk: Disk & { commits(): Promise<Commit[]> } = {
   async commit(generation, rows) {
     let stale = false
     const log = (accepted: boolean) => (tx: IDBTransaction) => {
-      tx.objectStore('commits').add({ generation, accepted, rows })
+      tx.objectStore('commits').add({ generation, accepted, rows, writer: identity.writer })
     }
     await transact<void>('readwrite', tx => {
       const read = tx.objectStore('meta').get('state')

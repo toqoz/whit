@@ -37,7 +37,22 @@ export function gated(inner: Disk, hold: (call: keyof Disk) => Promise<void> | u
 }
 
 type Start = Partial<Pick<CoreOptions<never, never, never, never>,
-  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits'>> & { storage?: Storage }
+  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits'>> & {
+  storage?: Storage
+  /** Make the core's postMessage throw for these messages, as for a value that cannot be copied. */
+  failPost?: (message: CoreMessage) => boolean
+}
+
+// A test can stop a core from saying anything more to the other cores.
+const muted = new WeakSet<object>()
+let starting: object | undefined
+const Channel = globalThis.BroadcastChannel
+globalThis.BroadcastChannel = class extends Channel {
+  owner = starting
+  override postMessage(message: unknown) {
+    if (!this.owner || !muted.has(this.owner)) super.postMessage(message)
+  }
+}
 
 /**
  * Cores in this page, addressed like SharedWorkers. A core that lost the
@@ -47,7 +62,7 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
   const shared = options.shared ?? true
   const account = `world-${crypto.randomUUID()}`
   const disk = memoryDisk()
-  const cores = new Map<string, { core: Core; start: Start }>()
+  const cores = new Map<string, { core: Core; start: Start; owner: object }>()
   const stops: [address: string, reason: Retired][] = []
   const tabs: Tab[] = []
 
@@ -55,6 +70,7 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
     const address = `core-${cores.size + 1}`
     const run = (steal: boolean) => cores.set(address, {
       start,
+      owner: starting = {},
       core: startCore({
         holderTimeout: options.holderTimeout ?? 50,
         ...start,
@@ -74,27 +90,47 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
     return address
   }
 
-  /** `drop` removes messages on their way from the core to the tab. */
-  function host(address: string, drop?: (message: CoreMessage) => boolean): CoreHost {
+  /** `drop` removes messages on their way from the core to the tab, and `delay` holds them for some ms. */
+  function host(
+    address: string, drop?: (message: CoreMessage) => boolean, delay?: (message: CoreMessage) => number
+  ): CoreHost {
     return {
       open(to) {
         const target = to.steal ? start({ ...cores.get(address)!.start, steal: true }) : to.address ?? address
         const { port1, port2 } = new MessageChannel()
         let tab = port1
-        if (drop) {
+        if (drop || delay) {
           const relay = new MessageChannel()
-          port1.onmessage = ({ data }) => { if (!drop(data)) relay.port1.postMessage(data) }
+          port1.onmessage = ({ data }) => {
+            if (drop?.(data)) return
+            const wait = delay?.(data)
+            if (wait) setTimeout(() => relay.port1.postMessage(data), wait)
+            else relay.port1.postMessage(data)
+          }
           relay.port1.onmessage = ({ data }) => port1.postMessage(data)
           tab = relay.port2
         }
-        cores.get(target)!.core.connect(port2)
+        const { core, start: { failPost } } = cores.get(target)!
+        core.connect(failPost ? Object.create(port2, {
+          postMessage: {
+            value(message: CoreMessage) {
+              if (failPost(message)) throw new DOMException('could not be cloned', 'DataCloneError')
+              port2.postMessage(message)
+            }
+          },
+          onmessage: { set(handler) { port2.onmessage = handler } },
+          close: { value: () => port2.close() }
+        }) : port2)
         return { port: tab, address: shared ? target : undefined, close: () => tab.close() }
       }
     }
   }
 
-  function tab(address: string, more: Partial<TabOptions> & { drop?: (message: CoreMessage) => boolean } = {}) {
-    const opened = openTab({ account, timeout: 30_000, ...more, host: host(address, more.drop) })
+  function tab(address: string, more: Partial<TabOptions> & {
+    drop?: (message: CoreMessage) => boolean
+    delay?: (message: CoreMessage) => number
+  } = {}) {
+    const opened = openTab({ account, timeout: 30_000, ...more, host: host(address, more.drop, more.delay) })
     tabs.push(opened)
     return opened
   }
@@ -102,6 +138,8 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
   return {
     account, disk, stops, start, tab,
     core: (address: string) => cores.get(address)!.core,
+    /** From now on the other cores hear nothing from this one. */
+    mute: (address: string) => { muted.add(cores.get(address)!.owner) },
     /** The text of a note as stored, without asking a core. */
     text: async (id: string) => (await disk.read([{ table: 'notes', key: id }]))[0]?.[2] as string | undefined,
     close() { for (const tab of tabs) tab.close() }

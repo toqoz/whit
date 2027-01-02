@@ -28,6 +28,11 @@ export const notes: Model<Query, unknown, Command, { text: string }> = {
       .map(([id, text]) => ({ id, text: text as string }))
       .filter(note => note.text.includes(query.list))
   },
+  isQuery: value => typeof (value as { list?: unknown }).list === 'string' || (value as { pending?: unknown }).pending === true,
+  isCommand(value) {
+    const append = (value as { append?: { id?: unknown; text?: unknown } }).append
+    return typeof append?.id === 'string' && typeof append.text === 'string'
+  },
   writes: ({ append }): Need[] => [{ table: NOTES, key: append.id }, { table: OUTBOX, key: append.id }],
   apply(tx, { append, refuse }) {
     if (refuse) throw new Error('refused')

@@ -173,19 +173,28 @@ await tab.send({ append: { id, text } })            // resolves once the write i
   from the value it read. If it was robbed in between, the advance fails or
   the thief advances past it. A write by the core that holds the lock is
   therefore never refused as stale.
-- **A command is applied once.** The tab gives each command an `opId`. The
-  core records the result in the same transaction as the change and replies
-  after the write is durable. If the core is replaced before the reply
-  arrives, the tab sends the command again with the same `opId` and gets the
-  recorded result. Commands reach the core in the order of the `send` calls.
-- **A rejection says whether anything was applied.** `error.applied` is
-  false when nothing was: the model refused, the write failed after the core
-  found no earlier result, or the command never left the tab. It is
-  undefined when a core may have applied the command and the tab cannot
-  tell, for example when the storage fails while a command is sent again.
-  Then send it again with the same `opId`. Use a new `opId` only after a
-  command resolved or was rejected with `applied: false`. The record of a
-  resolved command goes with the tab's next command, or when the tab closes.
+- **A command is applied once.** Each command has an `opId`. The core
+  records the result in the same transaction as the change and replies after
+  the write is durable. If the core is replaced or a reply does not come
+  within `timeout`, the tab sends the command again with the same `opId` and
+  gets the recorded result. Commands reach the core in the order of the
+  `send` calls.
+- **The core keeps a result until a tab has it.** A tab tells the core when
+  a result arrived, and only then does the core drop it. A tab that closes
+  is no such sign. A result that nobody fetched stays for `retention`, 30
+  days by default, so a later tab can send the same `opId` and get it. After
+  that time the command would be applied again.
+- **A rejection says `applied: false` only when that is certain.**
+  [A command is](whit-core-op.ts) unsent, unknown, applied or refused, and
+  only a refused one is reported as not applied. A command that never left
+  the tab is refused. One that a core may have had is unknown until a core
+  looks for its result, finds none and writes nothing. Until then
+  `error.applied` is undefined. Send it again with the same `opId`: the core
+  answers with the earlier result or applies it now.
+- **An `opId` you choose may have been sent before.** `send(command)` makes
+  a new one, which starts unsent. `send(command, opId)` starts unknown, since
+  an earlier tab may have sent it. An `opId` that resolved is spent. The tab
+  still answers it with the same result for its next 1,024 commands.
 - **A query is read once for all tabs.** The core reads it again after a
   write to a table it declared, and sends the value only to tabs that have an
   older one. A value that did not change is not sent. A snapshot the command
@@ -200,13 +209,14 @@ await tab.send({ append: { id, text } })            // resolves once the write i
 
 | What happens | How it is noticed | What follows |
 | --- | --- | --- |
-| A tab closes | The tab's Web Lock frees | The core drops its subscriptions and command records |
+| A tab closes | The tab's Web Lock frees | The core drops its subscriptions. It keeps the results of its commands |
 | The core ends | The core's Web Lock frees | Each tab connects to a new core, subscribes again and sends unanswered commands again |
 | The core holds its lock and does not answer | No reply within `timeout` when the page is shown again | The tab connects again. If that fails it starts a core under another name, which steals the lock and advances the generation |
 | A tab is in the background | Not noticed | The core keeps its subscriptions, sends nothing new while it is hidden, and the latest values when it is shown. A slow tab is never disconnected |
-| The holder stops answering while another core waits | The waiting core asks again when its tab is shown, and gets no answer | Its tab starts a core that steals the lock |
+| The holder stops answering while another core waits | The waiting core asks again when its tab is shown, and gets no answer to that question. An older claim that arrives late does not count | Its tab starts a core that steals the lock |
 | A newer build starts | It announces itself to every core | An old core that holds the account finishes its write, tells its tabs (`outdated`) and releases the lock. One that waits gives up its place. An older build that starts later is told the same, also by the storage |
 | The storage refuses a write | The transaction fails | The command is rejected and the tab keeps its input |
+| A reply is lost, or the core cannot post it | No reply within `timeout` | The tab sends the command again and checks that the core answers. A core that cannot post a result says so instead, with `applied` unknown |
 
 In WebKit a SharedWorker starts again when the tab that created it closes.
 The tabs see this as a core that ended.
@@ -237,13 +247,26 @@ wrote.
 
 ### Limits
 
-Queries and commands are JSON values. Both sides check every message and
-ignore one that is malformed. A tab refuses a query or command over 1 MiB as
-JSON text, more than 1,024 subscriptions and more than 1,024 commands without
-a reply, and names at most 256 settled commands in one message. The core
-applies the same numbers to each tab. Pass `limits` to `openTab` and
-`startCore` to change them, with the same values on both. `timeout` and
-`holderTimeout` must be positive, finite times.
+Queries, commands, snapshots and results are JSON values: null, booleans,
+finite numbers, strings, and arrays and plain objects of those. `NaN`,
+`undefined` and a `Date` are not. [One schema](whit-core-protocol.ts)
+describes every message, and each receiver passes what arrives through it:
+every field is present and of its type, numbers are finite, and sizes are
+within the limits. A message that does not fit is ignored. A command with a
+body the core cannot take is answered as not handled.
+
+| Limit | Default |
+| --- | --- |
+| A query or a command, as JSON text | 1 MiB |
+| A snapshot or a result, as JSON text | 16 MiB |
+| Subscriptions of one tab | 1,024 |
+| Commands of one tab without a reply | 1,024 |
+| Settled commands named in one message | 256 |
+
+Pass `limits` to `openTab` and `startCore` to change them, with the same
+values on both. `timeout` and `holderTimeout` must be finite numbers above
+zero. A model can add `isQuery` and `isCommand` to refuse JSON that is none
+of its own. Whit Build is to generate those.
 
 ### Not covered yet
 
@@ -252,9 +275,12 @@ applies the same numbers to each tab. Pass `limits` to `openTab` and
 - A worker script that never loads is retried every `timeout` without a limit.
 - Text being composed and the time of an autosave are not part of the
   messages.
-- The tests are scenarios and [random schedules](test/core/race.ts) in a
-  browser. They sample the orders in which cores start, steal, hand over,
-  end and write. No model check covers all of them.
+- While no core answers at all, a command waits and its promise stays open.
+- The tests are scenarios and random schedules, [in one page](test/core/race.ts)
+  and [with real tabs and workers](test/core.test.mjs). They sample the
+  orders in which cores start, steal, hand over and end, tabs close, replies
+  and writes fail, and commands are sent again. No model check covers all of
+  them.
 
 ## Run the tests
 

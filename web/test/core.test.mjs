@@ -360,6 +360,9 @@ test(`the account and its generation in ${engine}`, { timeout: 60000 }, async t 
   await t.test('the holder does not retire on the claim of a core that was robbed', async () => {
     assert.deepEqual(await inPage(t, 'staleClaim'), { text: 'x', same: true, stops: 0 })
   })
+  await t.test('an old claim that arrives late does not answer for a holder that stopped', async () => {
+    assert.deepEqual(await inPage(t, 'lateClaim'), { before: 'elsewhere', claims: true, after: 'active' })
+  })
   for (const order of [[1, 2], [2, 1]]) {
     await t.test(`builds ${order.join(' then ')} wait together and the newer one gets the account`, async () => {
       assert.deepEqual(await inPage(t, 'bothWaiting', order), ['active', 'outdated'])
@@ -372,6 +375,18 @@ test(`what a tab hears about its commands in ${engine}`, { timeout: 60000 }, asy
     assert.deepEqual(await inPage(t, 'resentIntoFailure'), {
       first: { reason: 'rejected', applied: 'undefined' }, stored: 'x', again: 'x', after: 'x'
     })
+  })
+  await t.test('a command whose outcome is unknown stays unknown when the tab asks again as a second tab', async () => {
+    const unknown = { reason: 'elsewhere', applied: 'undefined' }
+    assert.deepEqual(await inPage(t, 'unknownStaysUnknown'), { first: unknown, again: unknown, stored: 'X' })
+  })
+  await t.test('a reply the core cannot post still settles the promise, and the command is applied once', async () => {
+    assert.deepEqual(await inPage(t, 'replyCannotBePosted'), {
+      first: { reason: 'rejected', applied: 'undefined' }, again: 'B', stored: 'B', state: 'active'
+    })
+  })
+  await t.test('a refusal that crosses a later copy of the command does not decide it', async () => {
+    assert.deepEqual(await inPage(t, 'refusalCrossesResend'), { sent: 'x', stored: 'x' })
   })
   await t.test('a command the model refused was not applied', async () => {
     assert.deepEqual(await inPage(t, 'refusedByModel'), { reason: 'rejected', applied: 'false' })
@@ -389,12 +404,16 @@ test(`what a tab hears about its commands in ${engine}`, { timeout: 60000 }, asy
 test(`limits at the boundary in ${engine}`, { timeout: 60000 }, async t => {
   await t.test('the core answers only well-formed messages', async () => {
     assert.deepEqual(await inPage(t, 'malformed'), {
-      seen: ['welcome', 'result large applied=null', 'result good ok', 'pong'], stored: 'x'
+      seen: [
+        'welcome', 'result absent applied=untouched', 'result nan applied=untouched',
+        'result number applied=untouched', 'result large applied=untouched', 'result good ok', 'pong'
+      ],
+      stored: 'x'
     })
   })
   await t.test('the core keeps a bounded number of commands waiting for one tab', async () => {
     assert.deepEqual(await inPage(t, 'corePending'), {
-      early: ['c applied=null'], seen: ['c applied=null', 'a ok', 'b ok'], stored: 'ab'
+      early: ['c applied=untouched'], seen: ['c applied=untouched', 'a ok', 'b ok'], stored: 'ab'
     })
   })
   await t.test('a tab refuses what it cannot send and leaves no promise waiting', async () => {
@@ -420,4 +439,177 @@ test(`cores started, robbed, replaced and ended in a random order in ${engine}`,
     (await import('/test/core/race.ts')).races(first, count), [first, count])
   assert.deepEqual(failed.map(({ seed, violations }) => ({ seed, violations })), [])
   assert.deepEqual(errors, [])
+})
+
+test(`a command without a reply, sent again after every tab closed in ${engine}`, { timeout: 60000 }, async t => {
+  const { open, errors } = await profile(t)
+  const old = await open('build=1')
+  await state(old, 'active')
+  await old.evaluate(() => { app.faults.dropResults = true })
+  const lost = old.evaluate(() => app.send('n', 'X', 'retry'))
+  await eventually(() => old.evaluate(() => app.commits()), commits => commits.length === 1)
+  const next = await open('build=2')
+  await Promise.all([state(next, 'active'), state(old, 'outdated')])
+  assert.equal(await lost, 'outdated: applied=undefined')
+  await Promise.all([old.close(), next.close()])
+  const last = await open('build=3')
+  await state(last, 'active')
+  // The tabs that could have had the reply are gone. The record of the command is not.
+  assert.equal(await last.evaluate(() => app.send('n', 'X', 'retry')), 'X')
+  await lists(last, 'n=X')
+  assert.deepEqual(errors, [])
+})
+
+function random(seed) {
+  return () => {
+    seed = (seed + 0x6d2b79f5) | 0
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed)
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * The random schedule again, with real tabs and workers and the test disk in
+ * IndexedDB. See test/core/race.ts for the rules it checks.
+ */
+async function workerRace(t, seed) {
+  const { open } = await profile(t)
+  const next = random(seed)
+  const pick = items => items[Math.floor(next() * items.length)]
+  const host = seed % 4 === 3 ? 'host=dedicated&' : ''
+  const log = []
+  const seats = []
+  const commands = []
+  let builds = 1
+  const state = seat => seat.page.evaluate(() => app.status().state).catch(() => 'closed')
+  const seat = async build => {
+    const created = { page: await open(`${host}build=${build}`), build, open: true }
+    seats.push(created)
+    log.push(`open a tab of build ${build}`)
+    return created
+  }
+  const send = (seat, command) => {
+    command.waiting++
+    command.owner = seat
+    log.push(`send ${command.opId ?? command.token}`)
+    seat.page.evaluate(([token, opId]) => app.send('n', token, opId ?? undefined), [command.token, command.opId])
+      // The tab closed with the command waiting.
+      .catch(() => 'closed: applied=undefined')
+      .then(outcome => {
+        if (outcome.endsWith('applied=false')) command.refused = true
+        else if (!outcome.includes('applied=')) command.applied.add(seat)
+        log.push(`${command.opId ?? command.token}: ${outcome}`)
+        if (!--command.waiting && command.owner === seat) command.owner = undefined
+      })
+  }
+  await seat(1)
+  for (let step = 0; step < 30; step++) {
+    const roll = next()
+    const opened = seats.filter(seat => seat.open)
+    const active = []
+    for (const seat of opened) if (await state(seat) === 'active') active.push(seat)
+    if (roll < 0.1 && opened.length < 4) {
+      if (next() < 0.25) builds++
+      await seat(next() < 0.7 ? builds : Math.max(1, builds - 1))
+    } else if (roll < 0.16 && opened.length > 1) {
+      const closing = pick(opened)
+      closing.open = false
+      log.push('close a tab')
+      await closing.page.close()
+    } else if (roll < 0.22 && opened.length) {
+      log.push('lose the next reply')
+      await pick(opened).page.evaluate(() => { app.faults.dropNext++ }).catch(() => {})
+    } else if (roll < 0.34 && opened.length) {
+      const fault = pick([{ writes: 1 }, { posts: 1 }, { die: true }])
+      log.push(`fault ${JSON.stringify(fault)}`)
+      await pick(opened).page.evaluate(fault => app.fault(fault), fault).catch(() => {})
+    } else if (roll < 0.4 && opened.length) {
+      log.push('an old claim arrives')
+      await pick(opened).page.evaluate(index => { if (app.claims()) app.replay(index) },
+        Math.floor(next() * 100)).catch(() => {})
+    } else if (roll < 0.55) {
+      // The same opId again: never after "not applied", never while another tab
+      // waits for it, and after it resolved only in the tab that has the result.
+      const choices = commands.flatMap(command => {
+        if (!command.opId || command.refused) return []
+        const seats = command.owner ? [command.owner] : command.applied.size ? [...command.applied] : active
+        return seats.filter(seat => active.includes(seat)).map(seat => ({ command, seat }))
+      })
+      if (choices.length) {
+        const { command, seat } = pick(choices)
+        send(seat, command)
+      }
+    } else if (active.length) {
+      const command = { token: `<${commands.length}>`, waiting: 0, applied: new Set(), refused: false }
+      if (next() < 0.6) command.opId = `op-${commands.length}`
+      commands.push(command)
+      send(pick(active), command)
+    }
+    await new Promise(resolve => setTimeout(resolve, Math.floor(next() * 120)))
+  }
+
+  // The faults stop. End with a tab of the newest build and wait for everything to settle.
+  for (const { page } of seats.filter(seat => seat.open)) {
+    await page.evaluate(() => {
+      app.faults.dropNext = 0
+      app.fault({ clear: true })
+    }).catch(() => {})
+  }
+  const newest = Math.max(...seats.map(seat => seat.build))
+  if (!seats.some(seat => seat.open && seat.build === newest)) await seat(newest)
+  // With dedicated workers one of the newest tabs holds the account and the others wait.
+  const newestSeats = seats.filter(seat => seat.open && seat.build === newest)
+  let last = newestSeats[0]
+  const violations = []
+  try {
+    await eventually(async () => {
+      for (const seat of newestSeats) if (await state(seat) === 'active') last = seat
+      return [await state(last), commands.filter(command => command.waiting).length]
+    }, ([state, waiting]) => state === 'active' && !waiting)
+  } catch {
+    for (const command of commands.filter(command => command.waiting)) {
+      violations.push(`a promise for ${command.opId ?? command.token} never settled`)
+    }
+    if (await state(last) !== 'active') violations.push(`no tab of the newest build is active`)
+  }
+  if (!violations.length) {
+    const end = await last.page.evaluate(() => app.send('n', '<end>'))
+    if (!end.endsWith('<end>')) violations.push(`the last write: ${end}`)
+  }
+  const text = await last.page.evaluate(() => app.stored('n')) ?? ''
+  for (const { token, opId, applied, refused } of commands) {
+    const name = opId ?? token
+    const times = text.split(token).length - 1
+    if (times > 1) violations.push(`${name} was applied ${times} times`)
+    if (applied.size && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
+    if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
+  }
+  // One core writes at a time: the generations only rise, and each has one writer.
+  const commits = (await last.page.evaluate(() => app.commits())).filter(commit => commit.accepted)
+  const writers = new Map()
+  let latest = 0
+  for (const { generation, writer } of commits) {
+    if (generation < latest) violations.push(`generation ${generation} wrote after ${latest}`)
+    latest = generation
+    if (writers.get(generation) !== undefined && writers.get(generation) !== writer) {
+      violations.push(`generation ${generation} has two writers`)
+    }
+    writers.set(generation, writer)
+  }
+  return violations.length ? { seed, violations, log } : undefined
+}
+
+// WHIT_WORKER_SEEDS=60 tries more schedules. WHIT_WORKER_FIRST picks where they start.
+test(`tabs and workers opened, closed, ended and failed in a random order in ${engine}`, { timeout: 1800000 }, async t => {
+  const first = Number(process.env.WHIT_WORKER_FIRST ?? 1)
+  const count = Number(process.env.WHIT_WORKER_SEEDS ?? 6)
+  const failed = []
+  for (let seed = first; seed < first + count; seed++) {
+    await t.test(`schedule ${seed}`, async t => {
+      const broken = await workerRace(t, seed)
+      if (broken) failed.push(broken)
+      assert.equal(broken, undefined)
+    })
+  }
 })

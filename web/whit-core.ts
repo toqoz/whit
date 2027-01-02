@@ -1,6 +1,6 @@
 import {
-  LIMITS, PROTOCOL, channelName, coreLock, duration, instanceLock, jsonLength, parseWorkerName,
-  readPeerMessage, readTabMessage, tabLock,
+  LIMITS, PROTOCOL, channelName, coreLock, duration, instanceLock, jsonSize, parseWorkerName,
+  readPeerMessage, readTabMessage, refusedCommand, tabLock,
   type CoreMessage, type Limits, type PeerMessage, type Retired, type TabMessage
 } from './whit-core-protocol.js'
 
@@ -50,8 +50,14 @@ export interface Model<Query, Snapshot, Command, Result> {
   /** A complete value for the tab, including any loading or failed state. */
   read(rows: Rows, query: Query): Snapshot
   writes(command: Command): Need[]
-  /** Throw to refuse the command. Nothing is written then. */
+  /** Throw to refuse the command. Nothing is written then. The result is a JSON value. */
   apply(tx: Tx, command: Command): Result
+  /**
+   * Whether a JSON value from a tab is one of the app's queries or commands.
+   * Without these the model gets any JSON value. Whit Build is to generate them.
+   */
+  isQuery?(value: unknown): boolean
+  isCommand?(value: unknown): boolean
 }
 
 export interface CoreOptions<Query, Snapshot, Command, Result> {
@@ -69,6 +75,14 @@ export interface CoreOptions<Query, Snapshot, Command, Result> {
   standby?: 'closed' | 'read'
   /** How long to wait for the holder to answer before calling it silent, in ms. */
   holderTimeout?: number
+  /**
+   * How long the result of a command is kept when no tab said it has it, in
+   * ms. Within this time the same `opId` gets that result and is not applied
+   * again, whichever tab sends it. The default is 30 days.
+   */
+  retention?: number
+  /** The time in ms, for `retention`. The default is Date.now. */
+  now?(): number
   limits?: Partial<Limits>
   locks?: LockManager
   /** Foreground while any tab is visible. Online follows the last report of a tab. */
@@ -82,7 +96,7 @@ export interface Core {
   connect(port: MessagePort): void
 }
 
-/** Records of applied commands, kept until the tab has their replies. */
+/** The results of applied commands by opId, kept until a tab says it has them or they are too old. */
 const OPS = 'whit.ops'
 
 interface Connection {
@@ -90,8 +104,8 @@ interface Connection {
   tab?: string
   visible: boolean
   subscriptions: Map<number, Subscription>
-  /** Commands accepted and not yet answered. */
-  running: number
+  /** Commands accepted and not yet answered, by opId, with the latest attempt the tab posted. */
+  running: Map<string, number>
 }
 
 interface Entry {
@@ -120,6 +134,9 @@ export function startCore<Query, Snapshot, Command, Result>(
   const readable = options.standby === 'read'
   const limits = { ...LIMITS, ...options.limits }
   const holderTimeout = duration('holderTimeout', options.holderTimeout ?? 2000)
+  const retention = options.retention ?? 30 * 24 * 60 * 60 * 1000
+  if (typeof retention !== 'number' || !(retention > 0)) throw new RangeError('retention must be a time above zero')
+  const clock = options.now ?? Date.now
   const instance = crypto.randomUUID()
   const channel = new BroadcastChannel(channelName(account))
   const connections = new Set<Connection>()
@@ -130,9 +147,12 @@ export function startCore<Query, Snapshot, Command, Result>(
   let retired: Retired | undefined
   /** This core holds the account lock, even if it has not opened the storage yet. */
   let holding = false
-  let holder: { address?: string } | 'silent' | undefined
-  /** The holder answered the last question put to it. */
-  let answered = false
+  let holder: { instance: string; address?: string } | 'silent' | undefined
+  /** The question to the holder that still waits for its answer. */
+  let asked: number | undefined
+  let questions = 0
+  /** How many copies of each command wait in `work`, over all tabs. */
+  const copies = new Map<string, number>()
   let silence: ReturnType<typeof setTimeout> | undefined
   let generation = 0
   let sequence = 0
@@ -151,10 +171,22 @@ export function startCore<Query, Snapshot, Command, Result>(
 
   function post(to: Connection, message: CoreMessage) {
     try {
-      to.port.postMessage(message)
+      return to.port.postMessage(message)
     } catch (error) {
-      // A value from the model that cannot be copied. The tab keeps what it has.
+      // A value that cannot be copied. For a snapshot the tab keeps what it has.
       console.error(error)
+    }
+    if (message.type !== 'result') return
+    try {
+      // The tab must not wait for a reply that cannot come. The command may well
+      // be applied, so this says nothing about that. The tab can ask with the same opId.
+      to.port.postMessage({
+        type: 'result', opId: message.opId, attempt: message.attempt, ok: false, applied: null,
+        error: 'the reply could not be sent'
+      } satisfies CoreMessage)
+    } catch {
+      // Nothing gets through. The tab connects again when its next check goes unanswered.
+      drop(to)
     }
   }
   const tell = (message: PeerMessage) => channel.postMessage(message)
@@ -222,15 +254,16 @@ export function startCore<Query, Snapshot, Command, Result>(
 
   /**
    * Ask who holds the account. No answer in time means the holder is stuck.
-   * An answer to an earlier question does not count for this one.
+   * Only an answer to this question counts, not one to an earlier question
+   * and not the holder's announcement, either of which can arrive late.
    */
   function probe() {
     if (state !== 'waiting' || holding) return
     clearTimeout(silence)
-    answered = false
-    tell({ type: 'arrive', instance, build })
+    const mine = asked = ++questions
+    tell({ type: 'arrive', instance, build, probe: mine })
     silence = setTimeout(() => {
-      if (state !== 'waiting' || holding || answered) return
+      if (state !== 'waiting' || holding || asked !== mine) return
       holder = 'silent'
       for (const connection of connections) greet(connection)
     }, holderTimeout)
@@ -243,20 +276,24 @@ export function startCore<Query, Snapshot, Command, Result>(
     if (data.type === 'arrive') {
       // A newer build exists. This one must not write again, and must not take the account later.
       if (data.build > build) return void retire('outdated')
-      if (holding) tell({ type: 'held', instance, build, address })
+      if (holding) tell({ type: 'held', instance, build, address, to: data.instance, probe: data.probe })
       // The older core may have started listening after this one arrived.
-      else if (data.build < build) tell({ type: 'arrive', instance, build })
+      else if (data.build < build) tell({ type: 'arrive', instance, build, probe: ++questions })
     } else if (data.type === 'held') {
       if (data.build > build) return void retire('outdated')
       // An older build holds the account. Ask it to hand over.
-      if (data.build < build) return tell({ type: 'arrive', instance, build })
+      if (data.build < build) return tell({ type: 'arrive', instance, build, probe: ++questions })
       // A core that was robbed and does not know it yet still says this.
       // The lock tells a holder when it is robbed, not another core's word.
       if (holding) return
-      answered = true
-      const known = holder !== undefined && holder !== 'silent' && holder.address === data.address
-      holder = { address: data.address }
-      if (!known) for (const connection of connections) greet(connection)
+      const answers = data.to === instance && data.probe === asked
+      if (answers) asked = undefined
+      const known = holder !== undefined && holder !== 'silent' && holder.instance === data.instance
+      if (known && !answers) return
+      holder = { instance: data.instance, address: data.address }
+      if (!known || holder.address !== data.address) for (const connection of connections) greet(connection)
+      // A claim that answers nothing may be old. Ask the core that made it.
+      if (!answers) probe()
     } else if (!holding && readable) {
       for (const entry of queries.values()) {
         if (entry.needs.some(need => data.tables.includes(need.table))) void queue(() => refresh(entry))
@@ -299,20 +336,29 @@ export function startCore<Query, Snapshot, Command, Result>(
     })
   }
 
-  /** Drop the command records of tabs that have closed. Nothing can ask for them again. */
+  /**
+   * Drop the results nobody fetched within `retention`. A tab that closed is
+   * no proof that it had its replies, so its results stay until then.
+   */
   function forget() {
     void queue(async () => {
       if (state !== 'active') return
-      const records = await storage.read([{ table: OPS }], rows => rows.all(OPS)) as [string, { tab: string }][]
-      const closed = new Set<string>()
-      for (const tab of new Set(records.map(([, record]) => record.tab))) {
-        const free = await locks.request(tabLock(account, tab), { ifAvailable: true }, async lock => lock !== null)
-        if (free) closed.add(tab)
-      }
-      const keys = records.filter(([, record]) => closed.has(record.tab)).map(([key]) => key)
+      const records = await storage.read([{ table: OPS }], rows => rows.all(OPS)) as [string, { at: number }][]
+      const old = clock() - retention
+      const keys = records.filter(([, record]) => !(record.at > old)).map(([key]) => key)
       if (!keys.length) return
-      await storage.write(generation, keys.map(key => ({ table: OPS, key })), tx => {
+      await storage.write(generation, keys.map(OPS_ROW), tx => {
         for (const key of keys) tx.delete(OPS, key)
+      })
+    }).catch(stale)
+  }
+
+  /** The tab has these results. Nothing else may remove a result before it is old. */
+  function settle(opIds: string[]) {
+    void queue(async () => {
+      if (state !== 'active') return
+      await storage.write(generation, opIds.map(OPS_ROW), tx => {
+        for (const opId of opIds) tx.delete(OPS, opId)
       })
     }).catch(stale)
   }
@@ -325,9 +371,8 @@ export function startCore<Query, Snapshot, Command, Result>(
   function subscribe(connection: Connection, id: number, query: unknown) {
     if (state !== 'active' && !(state === 'waiting' && readable)) return
     unsubscribe(connection, id)
-    const length = jsonLength(query)
-    if (length === undefined || length > limits.json || connection.subscriptions.size >= limits.subscriptions) {
-      return console.warn('whit: a subscription beyond the limits was ignored')
+    if (connection.subscriptions.size >= limits.subscriptions || model.isQuery?.(query) === false) {
+      return console.warn('whit: a subscription beyond the limits, or for no query of the model, was ignored')
     }
     const key = JSON.stringify(query)
     let entry = queries.get(key)
@@ -356,7 +401,10 @@ export function startCore<Query, Snapshot, Command, Result>(
   /** Read a query once for every tab, and publish only a value that changed. */
   async function refresh(entry: Entry) {
     if (state === 'stopped' || !entry.subscribers.size) return
-    const value = await storage.read(entry.needs, rows => model.read(rows, entry.query as Query))
+    const value = await storage.read(entry.needs, rows => model.read(rows, entry.query as Query)) ?? null
+    if (jsonSize(value, limits.value) === undefined) {
+      return console.error('whit: a snapshot that is not a JSON value within the size limit was not sent')
+    }
     const text = JSON.stringify(value)
     if (entry.version && text === entry.text) return
     entry.text = text
@@ -375,41 +423,50 @@ export function startCore<Query, Snapshot, Command, Result>(
     })
   }
 
-  async function run(connection: Connection, message: Extract<TabMessage, { type: 'command' }>) {
-    if (state !== 'active') return
-    const { opId, settled } = message
-    const command = message.command as Command
+  async function run(connection: Connection, opId: string, command: Command) {
     const written = new Set<string>()
-    /** The transaction looked for an earlier result and found none. */
-    let unseen = false
+    /** What the transaction saw of an earlier result of this opId, if it got to look. */
+    let earlier: 'none' | 'found' | undefined
     let reply: CoreMessage
+    // The tab may post the command again while this runs. The reply answers the latest.
+    const attempt = () => connection.running.get(opId)!
     try {
-      const needs = [OPS_ROW(opId), ...settled.map(OPS_ROW), ...model.writes(command)]
-      const value = await storage.write(generation, needs, tx => {
-        for (const done of settled) if (done !== opId) tx.delete(OPS, done)
+      if (state !== 'active') return
+      const value = await storage.write(generation, [OPS_ROW(opId), ...model.writes(command)], tx => {
         // The record and the change commit together, so a command sent again finds its result.
-        const record = tx.get(OPS, opId) as { value: Result } | undefined
+        const record = tx.get(OPS, opId) as { value: unknown } | undefined
+        earlier = record ? 'found' : 'none'
         if (record) return record.value
-        unseen = true
-        const value = model.apply({
+        const value: unknown = model.apply({
           get: (table, key) => tx.get(table, key),
           all: table => tx.all(table),
           put(table, key, value) { written.add(table); tx.put(table, key, value) },
           delete(table, key) { written.add(table); tx.delete(table, key) }
-        }, command)
-        tx.put(OPS, opId, { tab: connection.tab, value })
+        }, command) ?? null
+        if (jsonSize(value, limits.value) === undefined) {
+          throw new Error('the result is not a JSON value within the size limit')
+        }
+        tx.put(OPS, opId, { value, at: clock() })
         return value
       })
-      reply = { type: 'result', opId, ok: true, value }
+      reply = { type: 'result', opId, attempt: attempt(), ok: true, value }
     } catch (error) {
       // A core of an older generation says nothing. The tab asks the next one.
       if (named(error) === 'StaleGeneration') return void retire('superseded')
       written.clear()
-      // Without a look at the records, an earlier core may have applied this command.
+      // "Not applied" needs a look at the records that found nothing, and no
+      // other copy of the command waiting here that could still apply it.
+      // Without a look, all that is known is that this attempt wrote nothing.
       reply = {
-        type: 'result', opId, ok: false, applied: unseen ? false : null,
+        type: 'result', opId, attempt: attempt(), ok: false,
+        applied: earlier === undefined ? 'untouched' : earlier === 'none' && copies.get(opId) === 1 ? false : null,
         error: error instanceof Error ? error.message : String(error)
       }
+    } finally {
+      connection.running.delete(opId)
+      const left = copies.get(opId)! - 1
+      if (left) copies.set(opId, left)
+      else copies.delete(opId)
     }
     if (written.size) {
       for (const entry of [...queries.values()]) {
@@ -417,13 +474,22 @@ export function startCore<Query, Snapshot, Command, Result>(
       }
       tell({ type: 'changed', instance, tables: [...written] })
     }
-    connection.running--
     post(connection, reply)
   }
 
   function receive(connection: Connection, data: unknown) {
     const message = readTabMessage(data, limits)
-    if (!message) return console.warn('whit: a malformed message from a tab was ignored')
+    if (!message) {
+      // A command with a body the core cannot take still gets an answer. This attempt did nothing.
+      const refused = connection.tab === undefined ? undefined : refusedCommand(data)
+      if (refused) {
+        post(connection, {
+          type: 'result', ...refused, ok: false, applied: 'untouched',
+          error: 'the command is not a JSON value within the size limit'
+        })
+      }
+      return console.warn('whit: a malformed message from a tab was ignored')
+    }
     if (message.type === 'hello') {
       if (message.protocol !== PROTOCOL || message.account !== account) {
         return post(connection, { type: 'retired', reason: 'outdated' })
@@ -442,16 +508,23 @@ export function startCore<Query, Snapshot, Command, Result>(
       case 'subscribe': return subscribe(connection, message.id, message.query)
       case 'unsubscribe': return unsubscribe(connection, message.id)
       case 'command': {
-        const length = jsonLength(message.command)
+        const { opId, attempt, command } = message
+        // The tab asks again for a reply that is still to come. That reply answers this attempt too.
+        if (connection.running.has(opId)) return void connection.running.set(opId, attempt)
         const refusal = state !== 'active' ? 'another core holds the account'
-          : length === undefined || length > limits.json ? 'the command is not JSON within the size limit'
-          : connection.running >= limits.pending ? 'too many commands are waiting'
+          : model.isCommand?.(command) === false ? 'the model does not know this command'
+          : connection.running.size >= limits.pending ? 'too many commands are waiting'
           : undefined
         // Nothing was looked up, so this does not say whether an earlier core applied it.
-        if (refusal) return post(connection, { type: 'result', opId: message.opId, ok: false, error: refusal, applied: null })
-        connection.running++
-        return void queue(() => run(connection, message))
+        if (refusal) {
+          return post(connection, { type: 'result', opId, attempt, ok: false, error: refusal, applied: 'untouched' })
+        }
+        connection.running.set(opId, attempt)
+        copies.set(opId, (copies.get(opId) ?? 0) + 1)
+        return void queue(() => run(connection, opId, command as Command))
       }
+      case 'settled':
+        return state === 'active' ? settle(message.opIds) : undefined
       case 'visible':
         connection.visible = message.visible
         if (message.visible) for (const subscription of connection.subscriptions.values()) deliver(subscription)
@@ -482,7 +555,7 @@ export function startCore<Query, Snapshot, Command, Result>(
 
   return {
     connect(port) {
-      const connection: Connection = { port, visible: false, subscriptions: new Map(), running: 0 }
+      const connection: Connection = { port, visible: false, subscriptions: new Map(), running: new Map() }
       connections.add(connection)
       port.onmessage = ({ data }: MessageEvent) => {
         try {

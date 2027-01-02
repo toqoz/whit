@@ -1,7 +1,8 @@
 import {
-  LIMITS, PROTOCOL, duration, instanceLock, jsonLength, readCoreMessage, tabLock, workerName,
+  LIMITS, PROTOCOL, duration, instanceLock, jsonSize, readCoreMessage, tabLock, workerName,
   type CoreMessage, type Limits, type TabMessage
 } from './whit-core-protocol.js'
+import { advance, appliedOf, fresh, named, type Op, type Unapplied } from './whit-core-op.js'
 import { snapshotSource, type Source } from './whit-web.js'
 
 /** One way to reach a core. `address` is set when another tab can reach the same one. */
@@ -62,18 +63,20 @@ export interface CoreStatus {
 }
 
 /**
- * Why a command was not accepted. `applied` is false when nothing was
- * applied. It is undefined when a core may have applied the command and its
- * answer was lost. Send it again with the same `opId` to find out.
+ * Why a command did not resolve. `applied` is false when nothing was applied
+ * and nothing will be. It is undefined when a core may have applied the
+ * command and the tab cannot tell. Then send it again with the same `opId`:
+ * the core answers with the earlier result, or applies it now.
  */
 export class CoreError extends Error {
   reason: 'rejected' | 'elsewhere' | 'outdated' | 'failed' | 'closed'
   applied: false | undefined
-  constructor(reason: CoreError['reason'], message: string, applied: false | undefined) {
+  /** `op` is what the tab knows of the command. Only a refused one was certainly not applied. */
+  constructor(reason: CoreError['reason'], message: string, op: Unapplied) {
     super(message)
     this.name = 'CoreError'
     this.reason = reason
-    this.applied = applied
+    this.applied = appliedOf(op)
   }
 }
 
@@ -97,8 +100,14 @@ export interface Tab {
   source<T>(query: unknown, initial: T): Source<T>
   /**
    * Resolve once the change is durable. The command is sent again with the
-   * same `opId` if the core is replaced first, and is applied once. Commands
-   * reach the core in the order of these calls. The command is a JSON value.
+   * same `opId` if the core is replaced or does not answer, and is applied
+   * once. Commands reach the core in the order of these calls. The command
+   * is a JSON value.
+   *
+   * Without an `opId` the command is new. With one, an earlier tab may have
+   * sent it, so a rejection says `applied: false` only once a core has
+   * looked. A resolved `opId` is spent. The tab still answers it with the
+   * same result for its next `limits.pending` commands.
    */
   send<R>(command: unknown, opId?: string): Promise<R>
   close(): void
@@ -115,8 +124,12 @@ function cell<T>(initial: T) {
 
 interface Pending {
   command: unknown
-  /** Some core was sent this command, so one may have applied it. */
-  sent: boolean
+  /** Unsent, or unknown once a core may have it. */
+  op: Op
+  /** When it was last posted, for asking again. */
+  posted: number
+  /** How often it was posted. A core names the attempt it answers. */
+  attempts: number
   promise: Promise<unknown>
   resolve(value: unknown): void
   reject(error: CoreError): void
@@ -156,11 +169,17 @@ export function openTab(options: TabOptions): Tab {
   let timer: ReturnType<typeof setTimeout> | undefined
   let watching: AbortController | undefined
   let pings = 0
+  /** A ping waits for its pong. */
+  let checking = false
 
   let ids = 0
   const subscriptions = new Map<number, { query: unknown; accept(order: bigint, value: unknown): void }>()
   const pending = new Map<string, Pending>()
+  /** Results this tab has, for an opId that is sent again. The oldest go first. */
+  const done = new Map<string, unknown>()
+  /** Results the core may drop, once it is told. */
   let settled: string[] = []
+  let patience: ReturnType<typeof setTimeout> | undefined
 
   const post = (message: TabMessage) => link?.port.postMessage(message)
   const visible = () => page ? page.visibilityState === 'visible' : true
@@ -173,9 +192,10 @@ export function openTab(options: TabOptions): Tab {
     watching?.abort()
     link?.close()
     greeted = false
+    checking = false
     link = host.open(to)
     link.port.onmessage = ({ data }: MessageEvent) => {
-      const message = readCoreMessage(data)
+      const message = readCoreMessage(data, limits)
       if (message && mine === epoch) receive(message)
     }
     void held.then(() => {
@@ -208,23 +228,54 @@ export function openTab(options: TabOptions): Tab {
     clearTimeout(timer)
     watching?.abort()
     greeted = false
+    clearTimeout(patience)
+    patience = undefined
     show(reason)
-    // A command sent to a core that ended may have been applied.
-    for (const { sent, reject } of pending.values()) reject(new CoreError(reason, message, sent ? undefined : false))
-    pending.clear()
+    for (const [opId, waiting] of [...pending]) abandon(opId, waiting, reason, message)
+  }
+
+  /** End a command's promise without a result. What the tab knows of it decides `applied`. */
+  function abandon(opId: string, waiting: Pending, reason: CoreError['reason'], message: string) {
+    pending.delete(opId)
+    const op = waiting.op = advance(waiting.op, { type: 'abandoned' })
+    waiting.reject(new CoreError(reason, message, op as Unapplied))
   }
 
   function sendCommand(opId: string, waiting: Pending) {
-    const naming = settled.slice(0, limits.settled)
     try {
-      post({ type: 'command', opId, command: waiting.command, settled: naming })
+      post({ type: 'command', opId, attempt: waiting.attempts + 1, command: waiting.command })
     } catch (error) {
       // The message could not be copied, so no core has this attempt.
-      pending.delete(opId)
-      return waiting.reject(new CoreError('rejected', (error as Error).message, waiting.sent ? undefined : false))
+      return abandon(opId, waiting, 'rejected', (error as Error).message)
     }
-    waiting.sent = true
-    settled = settled.slice(naming.length)
+    waiting.attempts++
+    waiting.op = advance(waiting.op, { type: 'sent' })
+    waiting.posted = Date.now()
+    patience ??= setTimeout(askAgain, timeout)
+  }
+
+  /**
+   * A reply can be lost on its way, and a core can stop answering. Send again
+   * what has waited long, which a core answers from its records, and check
+   * that the core is there.
+   */
+  function askAgain() {
+    patience = undefined
+    if (!pending.size) return
+    if (greeted && state() === 'active') {
+      const long = Date.now() - timeout
+      for (const [opId, waiting] of [...pending]) {
+        if (waiting.op.state === 'unknown' && waiting.posted <= long) sendCommand(opId, waiting)
+      }
+      check()
+    }
+    patience ??= setTimeout(askAgain, timeout)
+  }
+
+  /** Tell the core which results have arrived. It keeps every other one. */
+  function acknowledge() {
+    if (!greeted || state() !== 'active') return
+    while (settled.length) post({ type: 'settled', opIds: settled.splice(0, limits.settled) })
   }
 
   /** What the core may have missed while it was not listening. */
@@ -246,6 +297,7 @@ export function openTab(options: TabOptions): Tab {
         // Before any listener hears of it and sends another, so that they keep their order.
         for (const [opId, waiting] of [...pending]) sendCommand(opId, waiting)
         show('active', false, generation)
+        acknowledge()
         return
       case 'standby':
         clearTimeout(timer)
@@ -260,12 +312,11 @@ export function openTab(options: TabOptions): Tab {
         watch(message.instance)
         introduce()
         // This tab cannot write until the other closes. Nothing waits for that unseen.
-        for (const { sent, reject } of pending.values()) {
-          reject(sent
-            ? new CoreError('elsewhere', 'the core that had this command is gone', undefined)
-            : new CoreError('elsewhere', 'another tab holds the account', false))
+        for (const [opId, waiting] of [...pending]) {
+          abandon(opId, waiting, 'elsewhere', waiting.op.state === 'unsent'
+            ? 'another tab holds the account'
+            : 'the core that had this command is gone')
         }
-        pending.clear()
         show('elsewhere', message.readable)
         return
       case 'retired':
@@ -281,24 +332,38 @@ export function openTab(options: TabOptions): Tab {
       case 'result': {
         const waiting = pending.get(message.opId)
         if (!waiting) return
+        // A later copy of the command is on its way or in the core, and may
+        // still be applied. Its own reply decides.
+        if (!message.ok && message.attempt !== waiting.attempts) return
         pending.delete(message.opId)
         if (message.ok) {
+          waiting.op = advance(waiting.op, { type: 'result', value: message.value })
+          done.set(message.opId, message.value)
+          if (done.size > limits.pending) done.delete(done.keys().next().value!)
           // Only now may the core drop the record. After a failure it may still hold the answer.
           settled.push(message.opId)
+          queueMicrotask(acknowledge)
           waiting.resolve(message.value)
         } else {
-          waiting.reject(new CoreError('rejected', message.error, message.applied === false ? false : undefined))
+          // With null the core cannot say, and the tab knows no more than before.
+          if (message.applied === false) waiting.op = advance(waiting.op, { type: 'absent' })
+          else if (message.applied === 'untouched') waiting.op = advance(waiting.op, { type: 'untouched' })
+          waiting.reject(new CoreError('rejected', message.error, waiting.op as Unapplied))
         }
         return
       }
       case 'pong':
-        if (message.id === pings) clearTimeout(timer)
+        if (message.id !== pings) return
+        checking = false
+        clearTimeout(timer)
     }
   }
 
   /** A core can hold its lock and answer nothing. Ask when the page is shown again. */
   function check() {
-    if (!greeted) return
+    // A check that still waits keeps its deadline. A new one must not move it.
+    if (!greeted || checking) return
+    checking = true
     clearTimeout(timer)
     post({ type: 'ping', id: ++pings })
     timer = setTimeout(escalate, timeout)
@@ -322,8 +387,7 @@ export function openTab(options: TabOptions): Tab {
   return {
     status: status.source,
     source<T>(asked: unknown, initial: T) {
-      const length = jsonLength(asked)
-      if (length === undefined || length > limits.json) {
+      if (jsonSize(asked, limits.json) === undefined) {
         throw new RangeError('a query must be a JSON value within the size limit')
       }
       const query: unknown = JSON.parse(JSON.stringify(asked))
@@ -358,27 +422,31 @@ export function openTab(options: TabOptions): Tab {
         }
       }
     },
-    send<R>(asked: unknown, opId: string = crypto.randomUUID()) {
+    send<R>(asked: unknown, chosen?: string) {
+      const opId = chosen ?? crypto.randomUUID()
       const sent = pending.get(opId)
       if (sent) return sent.promise as Promise<R>
-      const refuse = (message: string) => Promise.reject(new CoreError('rejected', message, false))
-      if (typeof opId !== 'string' || !opId || opId.length > 128) return refuse('an opId is 1 to 128 characters')
-      const length = jsonLength(asked)
-      if (length === undefined || length > limits.json) return refuse('a command must be a JSON value within the size limit')
-      if (pending.size >= limits.pending) return refuse(`${limits.pending} commands are waiting for a reply`)
-      // A copy that a port can always carry, and that later changes by the caller do not reach.
-      const command: unknown = JSON.parse(JSON.stringify(asked))
+      if (done.has(opId)) return Promise.resolve(done.get(opId) as R)
+      // A new command was sent by nobody. One the caller names may have been, by an earlier tab.
+      const op = advance(chosen === undefined ? fresh : named, { type: 'abandoned' }) as Unapplied
+      const refuse = (reason: CoreError['reason'], message: string) =>
+        Promise.reject(new CoreError(reason, message, op))
+      if (typeof opId !== 'string' || !opId || opId.length > 128) return refuse('rejected', 'an opId is 1 to 128 characters')
+      if (jsonSize(asked, limits.json) === undefined) {
+        return refuse('rejected', 'a command must be a JSON value within the size limit')
+      }
+      if (pending.size >= limits.pending) return refuse('rejected', `${limits.pending} commands are waiting for a reply`)
       const now = state()
-      if (now === 'outdated' || now === 'failed' || now === 'closed') {
-        return Promise.reject(new CoreError(now, `the core is ${now}`, false))
-      }
-      if (now === 'elsewhere') {
-        return Promise.reject(new CoreError('elsewhere', 'another tab holds the account', false))
-      }
+      if (now === 'outdated' || now === 'failed' || now === 'closed') return refuse(now, `the core is ${now}`)
+      if (now === 'elsewhere') return refuse('elsewhere', 'another tab holds the account')
+      // A copy that later changes by the caller do not reach.
+      const command: unknown = JSON.parse(JSON.stringify(asked))
       let resolve!: (value: unknown) => void
       let reject!: (error: CoreError) => void
       const promise = new Promise<unknown>((yes, no) => { resolve = yes; reject = no })
-      const waiting = { command, sent: false, promise, resolve, reject }
+      const waiting: Pending = {
+        command, op: chosen === undefined ? fresh : named, posted: 0, attempts: 0, promise, resolve, reject
+      }
       pending.set(opId, waiting)
       if (now === 'active' && greeted) sendCommand(opId, waiting)
       return promise as Promise<R>

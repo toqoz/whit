@@ -144,7 +144,7 @@ export async function malformed() {
   core.connect(port2)
   const tab = holdTab(w.account)
   const command = (opId: unknown, more: object = {}) =>
-    ({ type: 'command', opId, command: append('n', 'x'), settled: [], ...more })
+    ({ type: 'command', opId, attempt: 1, command: append('n', 'x'), ...more })
   for (const message of [
     null, 'hello', 7, {}, { type: 'hello' },
     { type: 'subscribe', id: 1, query: { list: '' } },
@@ -164,10 +164,13 @@ export async function malformed() {
     { type: 'unknown' },
     command(5),
     command(''),
-    command('no-settled', { settled: undefined }),
-    command('many-settled', { settled: ['a', 'b', 'c'] }),
-    command('odd-settled', { settled: [1] }),
+    command('absent', { command: undefined }),
+    command('nan', { command: append('n', Number.NaN as unknown as string) }),
+    command('number', { command: append('n', 5 as unknown as string) }),
     command('large', { command: append('n', 'x'.repeat(2000)) }),
+    { type: 'settled', opIds: ['a', 'b', 'c'] },
+    { type: 'settled', opIds: [1] },
+    { type: 'settled' },
     command('good'),
     { type: 'ping', id: 1 }
   ]) port1.postMessage(message)
@@ -254,7 +257,7 @@ export async function corePending() {
   })
   await sleep(100)
   for (const opId of ['a', 'b', 'c']) {
-    port1.postMessage({ type: 'command', opId, command: append('n', opId), settled: [] })
+    port1.postMessage({ type: 'command', opId, attempt: 1, command: append('n', opId) })
   }
   await sleep(100)
   const early = [...seen]
@@ -280,6 +283,97 @@ export async function staleClaim() {
     text: sent.text, same: tab.status.getSnapshot().generation === generation, stops: w.stops.length
   }
   channel.close()
+  w.close()
+  return result
+}
+
+/** The reply is lost and the tab ends up second. Asking again must not turn "unknown" into "not applied". */
+export async function unknownStaysUnknown() {
+  const w = world({ shared: false })
+  let drop = true
+  const tab = w.tab(w.start(), { drop: message => drop && message.type === 'result' })
+  await until(tab, 'active')
+  const sent = tab.send<{ text: string }>(append('n', 'X'), 'retry').then(result => result.text, failure)
+  while (await w.text('n') !== 'X') await sleep(10)
+  drop = false
+  const other = w.tab(w.start({ steal: true }))
+  await until(other, 'active')
+  const first = await sent
+  await until(tab, 'elsewhere')
+  const again = await tab.send<{ text: string }>(append('n', 'X'), 'retry').then(result => result.text, failure)
+  const result = { first, again, stored: await w.text('n') }
+  w.close()
+  return result
+}
+
+/** The core cannot post its reply. The tab's promise must still settle, and the command stay applied once. */
+export async function replyCannotBePosted() {
+  const w = world()
+  let fail = true
+  const tab = w.tab(w.start({ failPost: message => fail && message.type === 'result' && message.ok }), { timeout: 300 })
+  await until(tab, 'active')
+  const first = await Promise.race([
+    tab.send<{ text: string }>(append('n', 'B'), 'post').then(result => result.text, failure),
+    sleep(1500).then(() => 'still waiting')
+  ])
+  fail = false
+  const again = await tab.send<{ text: string }>(append('n', 'B'), 'post').then(result => result.text, failure)
+  const result = { first, again, stored: await w.text('n'), state: tab.status.getSnapshot().state }
+  w.close()
+  return result
+}
+
+/** A holder stops answering. An old claim of its that arrives late must not count as its answer now. */
+export async function lateClaim() {
+  const w = world({ shared: false, holderTimeout: 100 })
+  const a = w.start()
+  const first = w.tab(a)
+  await until(first, 'active')
+  const channel = new Channel(channelName(w.account))
+  const claims: unknown[] = []
+  channel.onmessage = ({ data }) => { if (data.type === 'held') claims.push(data) }
+  const second = w.tab(w.start())
+  const before = await until(second, 'elsewhere')
+  w.mute(a)
+  // The tab is shown again, which makes its core ask the holder.
+  document.dispatchEvent(new Event('visibilitychange'))
+  await sleep(20)
+  channel.postMessage(claims[0])
+  const after = await until(second, 'active', 1000)
+  channel.close()
+  w.close()
+  return { before, claims: claims.length > 0, after }
+}
+const Channel = Object.getPrototypeOf(globalThis.BroadcastChannel) as typeof BroadcastChannel
+
+/**
+ * A write fails and the core says "not applied". Before that reply arrives,
+ * the tab has sent the command again, and this time it is applied.
+ */
+export async function refusalCrossesResend() {
+  const w = world()
+  let failing = true
+  const inner = storageOn(w.disk)
+  const storage: Storage = {
+    ...inner,
+    write(generation, needs, change) {
+      return inner.write(generation, needs, tx => {
+        const result = change(tx)
+        if (failing && needs.some(need => need.table === 'notes')) {
+          failing = false
+          throw new Error('disk full')
+        }
+        return result
+      })
+    }
+  }
+  const tab = w.tab(w.start({ storage }), {
+    timeout: 150, delay: message => message.type === 'result' ? 300 : 0
+  })
+  await until(tab, 'active')
+  const sent = await tab.send<{ text: string }>(append('n', 'x')).then(result => result.text, failure)
+  await sleep(400)
+  const result = { sent, stored: await w.text('n') }
   w.close()
   return result
 }
