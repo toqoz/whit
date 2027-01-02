@@ -65,7 +65,6 @@ down with `xcrun simctl shutdown whit-ci-iphone`, and free its disk space with
 | --- | --- | --- |
 | `swift` | `query/swift`, `restore/swift`, `tracing/swift`, `Package.swift`, the Catalog's Swift client, or `stories/ios` and the Swift that Stories generates | The Swift package tests and the Catalog's Swift client, both on macOS with SwiftUI, and the [Stories example](examples/stories) built with Xcode. On Linux, the Check workflow runs the package tests and the Catalog's Swift client without SwiftUI, and runs [tools/test_build.py](tools/test_build.py) in `check.sh`. The `rust` check does that on the Mac, so this one leaves it out |
 | `catalog-ios` | The CLI, tracing, Query, or the Catalog component and its iOS app | The Catalog iOS build, dSYM symbolication, the XCFramework and panics recovered from the simulator log |
-| `catalog-macos` | The CLI, `query/swift`, `canvas/swift`, `tracing/swift`, or the Catalog component and its app | A universal Release build of the Catalog for macOS and its UI tests in a Mac window. They use the Mac's pointer and keyboard for about a minute. macOS can ask whether `testmanagerd` may enable the ABC input source. That is Xcode's test runner typing text. The Whit Build workflow repeats the build on the Intel Mac |
 | `canvas-ios` | `canvas`, `query/swift/SwiftUI.swift`, or the Catalog component and its iOS app | The Canvas UI tests of the Catalog app on an iPhone, and that its list starts at its anchor, stays there after a sync, keeps its rows when its window moves during a drag either way, also with rows of two heights, and stops on rows in order after a flick |
 | `input-ios` | `EditBinding`, `FieldText.swift` or the iOS `NoteField` files | A field whose text another screen changes while Japanese is being converted. The Japanese input workflow also runs it on the Intel Mac |
 | `input-android` | `rememberEdit`, `FieldText.kt` or the Android `NoteField` files | The same with Gboard on an Android emulator. The workflow also runs it on Linux |
@@ -86,8 +85,8 @@ They last passed with Xcode 27.3 and iOS 27.3.
 | --- | --- | --- |
 | An Apple silicon Mac, Rust through rustup and Python 3 | All | |
 | Xcode 26 or newer with the iOS SDK | `swift` | It builds the Stories example for the simulator but starts none |
-| Xcode with an iOS simulator runtime | All but `catalog-macos`, `input-android` and `swift` | iOS 18 or newer. The `restore` checks also run on iOS 17. A new named simulator is an iPhone 17 or an iPad (A16). `stories` has [its own list](stories/README.md#setup) |
-| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog-ios`, `catalog-macos`, `canvas-ios`, `input-ios`, `restore-iphone`, `restore-ipad` | CI pins 2.49.1 |
+| Xcode with an iOS simulator runtime | All but `input-android` and `swift` | iOS 18 or newer. The `restore` checks also run on iOS 17. A new named simulator is an iPhone 17 or an iPad (A16). `stories` has [its own list](stories/README.md#setup) |
+| [XcodeGen](https://github.com/yonaskolb/XcodeGen) on PATH | `catalog-ios`, `canvas-ios`, `input-ios`, `restore-iphone`, `restore-ipad` | CI pins 2.49.1 |
 | JDK 17 or 21, and an Android SDK with the NDK, the Command-line Tools, `platforms;android-36`, `build-tools;36.0.0`, `emulator` and `system-images;android-35;google_apis;arm64-v8a` | `input-android` | [gradlew](gradlew) downloads Gradle. Set `ANDROID_HOME` unless the SDK is in Android Studio's default location. The check prints the command for a missing image |
 | Node.js, npm, Chrome or Chromium, and network access | `stories` | The smoke check prepares Playwright in a temporary directory |
 | A JDK and an Android SDK with `platforms;android-36`, `platforms;android-37.1` and `build-tools;36.0.0` | `stories` | Set `ANDROID_HOME`. The example in [examples/stories](examples/stories) needs `android-37.1` |
@@ -97,9 +96,8 @@ The checks also write outside this checkout.
 
 | Where | By | What |
 | --- | --- | --- |
-| `~/Library/Containers/dev.whit.catalog` and `dev.whit.catalog.macuitests.xctrunner` | `catalog-macos` | The sandboxed files of the Mac app and its test runner |
 | `~/.gradle` | `input-android` | Gradle itself and the libraries of the build |
-| `~/.rustup` | `catalog-ios`, `catalog-macos`, `canvas-ios`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `x86_64-apple-darwin` and `aarch64-linux-android` targets, added on the first run |
+| `~/.rustup` | `catalog-ios`, `canvas-ios`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios` and `aarch64-linux-android` targets, added on the first run |
 | `~/.rustup` | `rust` | The `wasm32-unknown-unknown` target, added by `check.sh` |
 | An iPhone simulator named whit-ci-iphone | `catalog-ios`, `canvas-ios`, `restore-iphone` | Created by the first check and left booted, with the Catalog and RestoreLab apps and their UI test runners |
 | An iPad simulator named whit-ci-ipad | `restore-ipad` | The same for the RestoreLab app |
@@ -114,6 +112,31 @@ The checks also write outside this checkout.
 to check that the panic survives. The fixture detaches its crash port first,
 so macOS shows no "Catalog quit unexpectedly" window. Some of the reports
 still reach `/Library/Logs/DiagnosticReports`.
+
+### Check the Mac app by hand
+
+`ci.yaml` does not run the UI tests of the Mac app. They need an unlocked
+desktop, and macOS can ask for a password before it lets them control the
+screen. Run them by hand after changing the CLI, `query/swift`,
+`canvas/swift`, `tracing/swift`, or the Catalog component and its Mac app:
+
+```sh
+bash examples/catalog/apps/macos/check.sh
+```
+
+The script builds a universal Release app and then uses it in a Mac window.
+Unlock the screen first, and leave the pointer and the keyboard alone for about
+a minute while the tests run. It needs [XcodeGen](https://github.com/yonaskolb/XcodeGen)
+on PATH. macOS can ask whether `testmanagerd` may enable the ABC input source.
+That is Xcode's test runner typing text.
+
+It adds the `x86_64-apple-darwin` target to `~/.rustup`, and the app and its test
+runner keep files in `~/Library/Containers/dev.whit.catalog` and
+`dev.whit.catalog.macuitests.xctrunner`.
+
+The Whit Build workflow builds the app on the Intel Mac for every pull request
+that changes it, but does not run these tests. Without a run by hand, report
+them as unverified.
 
 ## Packages
 
