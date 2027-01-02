@@ -54,45 +54,20 @@ pub(crate) enum Reserved<K, R> {
     Skipped,
 }
 
-/// A reservation that took its row out of the queue. Unlike every other
-/// outcome, reserving the row again does not find it again. A scan whose
-/// caller gave up keeps this, so that the count and the notice of it are
-/// not lost with the answer.
-#[derive(Clone, Copy)]
-pub(crate) enum Taken {
-    Consumed {
-        rejection: Option<&'static str>,
-        rescheduled: bool,
-    },
-    Quarantined,
-}
+/// What a write decided, once its store has committed it. Only the
+/// store's own answer makes one. What a callback computed inside a
+/// transaction counts for nothing until then: the store can still undo
+/// it, and a caller that never got the answer does not know which.
+pub(crate) struct Committed<T>(T);
 
-impl Taken {
-    pub(crate) fn of<R>(outcome: &Reservation<R>) -> Option<Self> {
-        match *outcome {
-            Reservation::Consumed {
-                rejection,
-                rescheduled,
-            } => Some(Self::Consumed {
-                rejection,
-                rescheduled,
-            }),
-            Reservation::Quarantined => Some(Self::Quarantined),
-            _ => None,
-        }
+impl<T> Committed<T> {
+    /// From the answer of `Store::write` or `AsyncStore::write`.
+    pub(crate) fn by<E>(answer: Result<T, E>) -> Result<Self, E> {
+        answer.map(Self)
     }
 
-    pub(crate) fn outcome<R>(self) -> Reservation<R> {
-        match self {
-            Self::Consumed {
-                rejection,
-                rescheduled,
-            } => Reservation::Consumed {
-                rejection,
-                rescheduled,
-            },
-            Self::Quarantined => Reservation::Quarantined,
-        }
+    pub(crate) fn into_inner(self) -> T {
+        self.0
     }
 }
 
@@ -118,15 +93,6 @@ impl<K: OutboxKey> Scan<K> {
             .as_ref()
             .expect("a reservation was asked for");
         key
-    }
-
-    /// The row to reserve as `(seq, revision)`, after [`Ask::Reserve`].
-    pub(crate) fn reserving_id(&self) -> (i64, i64) {
-        let (seq, _, revision) = self
-            .reserving
-            .as_ref()
-            .expect("a reservation was asked for");
-        (*seq, *revision)
     }
 
     /// What the scan needs next. Asking again without an answer asks for
@@ -208,14 +174,16 @@ impl<K> Scan<K> {
         self.reserving = None;
     }
 
+    /// The store has committed the reservation. This is the only place
+    /// that counts one or lets it be announced.
     pub(crate) fn reserved<R>(
         &mut self,
         batch: &mut Batch,
-        outcome: Reservation<R>,
+        outcome: Committed<Reservation<R>>,
     ) -> Reserved<K, R> {
         let (seq, key, revision) = self.reserving.take().expect("a reservation was asked for");
         let id = (seq, revision);
-        let attempt = match outcome {
+        let attempt = match outcome.into_inner() {
             Reservation::Ready(attempt) => attempt,
             Reservation::Skipped => {
                 batch.forget(id);

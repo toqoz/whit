@@ -586,18 +586,34 @@ engine.run(Timer, Notes).await; // until handle.stop()
   job from then on and ignore requests.
 - **Giving up a wait.** A host can drop any future of this path where
   it waits, for example for a timeout.
-  - A dropped `next`: call `next` again, and the scan goes on where it
-    was. It sends, counts and reports what it would have, also if the
-    store had already saved a reservation for the dropped call.
+  - A dropped `next`: call `next` again. The scan asks its store again
+    for what it was waiting for. A request that the store froze for the
+    dropped call is sent as it was frozen.
   - A scan dropped before it has scanned its queue, which is an
     `AsyncDeliveries` dropped after a dropped `next`: the run reports
     `Batch::exhausted`, whatever its other scans do, so the driver
-    starts another job. A reservation that the store had saved is
-    counted. Only `Push::on_prepare_rejected` is not called for it.
+    starts another job.
   - A dropped `settle` or `checkpoint` may or may not have been saved.
     The request stays frozen and is sent again after a backoff, as an
     unsettled delivery is.
   - A request is never frozen twice.
+
+  Whit Sync counts and announces only what a store has committed and
+  answered. A call that is dropped before the answer has no such answer,
+  and nothing is guessed from the rows afterwards. So if the store did
+  save a rejection or a quarantine for a dropped `next`, that one is not
+  in `batch.rejected` or `batch.quarantined`, and `on_prepare_rejected`
+  is not called for it. The counts are never too high. This is safe for
+  what depends on them:
+
+  - The driver reads the counts only as "the run made progress". A run
+    that looks as if it made none, and was cut short, backs off before
+    the next job instead of starting it at once. Requests are sent
+    later, never lost and never in a loop.
+  - `on_prepare_rejected` and the `sync.prepare_rejected` event are for
+    diagnostics. Keep the state the application needs in the
+    transaction of `prepare`, as the rules above ask: that is saved or
+    undone together with the rejection, whoever hears of it.
 
 The same inputs give the same requests in the same order, and leave the
 same rows, with an awaited store as with a synchronous one. The

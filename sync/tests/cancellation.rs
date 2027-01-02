@@ -603,8 +603,12 @@ fn a_dropped_scan_is_not_forgotten_when_another_queue_is_scanned() {
 
 /// A caller that drops `next` and calls it again changes nothing: not
 /// what is sent or when, not what is counted, and not what the driver is
-/// told, so not when it retries either. That holds at every wait,
-/// including the one after the store has saved a reservation.
+/// told, so not when it retries either.
+///
+/// There is one exception, which the README states. If the dropped call
+/// was the one whose answer would have said that the store saved a
+/// rejection, nobody has that answer, so the rejection is neither counted
+/// nor announced. The same requests are still sent with the same bodies.
 #[test]
 fn a_resumed_scan_decides_as_if_nothing_was_dropped() {
     let scenarios = [
@@ -627,6 +631,7 @@ fn a_resumed_scan_decides_as_if_nothing_was_dropped() {
         ("all queues", ALL_QUEUES, false, None, false),
     ];
     let mut total = 0;
+    let mut uncounted = 0;
     for (name, rows, command, scan_limit, refresh) in scenarios {
         let run = || {
             let mut run = Run::of(rows);
@@ -637,18 +642,32 @@ fn a_resumed_scan_decides_as_if_nothing_was_dropped() {
         assert!(!whole.jobs.is_empty() && !whole.sent.is_empty());
         let waits = every_wait(|at| {
             let (seen, dropped) = run().cut_scans([at]).go(&format!("{name} at {at}"));
-            if dropped > 0 {
-                assert_eq!(
-                    seen, whole,
-                    "{name} with {scan_limit:?}: `next` dropped at {at}"
-                );
+            let what = format!("{name} with {scan_limit:?}: `next` dropped at {at}");
+            if dropped > 0 && seen.rejections.len() == whole.rejections.len() {
+                assert_eq!(seen, whole, "{what}");
+            } else if dropped > 0 {
+                // The answer for one saved rejection was dropped.
+                uncounted += 1;
+                let rejected =
+                    |seen: &Seen| -> u32 { seen.jobs.iter().map(|job| job.counts[2]).sum() };
+                assert_eq!(seen.rejections.len() + 1, whole.rejections.len(), "{what}");
+                assert_eq!(rejected(&seen) + 1, rejected(&whole), "{what}");
+                let requests = |seen: &Seen| -> BTreeSet<(String, String)> {
+                    let sent = seen.sent.iter();
+                    sent.map(|(_, key, body)| (key.clone(), body.clone()))
+                        .collect()
+                };
+                assert_eq!(requests(&seen), requests(&whole), "{what}");
+                assert_eq!(seen.prepared, whole.prepared, "{what}");
             }
             dropped > 0
         });
         assert!(waits > 8, "{name}: only {waits} waits");
         total += waits;
     }
-    println!("resumed: {total} waits");
+    println!("resumed: {total} waits, {uncounted} of them after a saved rejection");
+    // One wait for the one rejection of three of the scenarios.
+    assert_eq!(uncounted, 3);
     tally("resumed");
 }
 

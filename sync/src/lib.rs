@@ -21,7 +21,7 @@ pub use driver::{
 };
 pub use engine::{AsyncEngine, AsyncHandle, AsyncHandler, Sleep};
 pub use pull::Pull;
-use scan::{Ask, Reserved, Scan, Taken};
+use scan::{Ask, Committed, Reserved, Scan};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{OutboxScheduled, SCHEMA, Sqlite};
 use storage::invalid;
@@ -429,7 +429,7 @@ where
                     let outcome = self
                         .store
                         .write(|tx| self.queue.reserve(tx, key, self.push));
-                    let outcome = match outcome {
+                    let outcome = match Committed::by(outcome) {
                         Ok(outcome) => outcome,
                         Err(error) => {
                             self.scan.refused();
@@ -552,7 +552,7 @@ where
         trace.settled(&decision);
         pending
             .batch
-            .settled(pending.queue.name, &self.attempt, decision?)
+            .settled(pending.queue.name, &self.attempt, Committed::by(decision)?)
     }
 }
 
@@ -661,8 +661,9 @@ impl Batch {
         &mut self,
         queue: &'static str,
         attempt: &Attempt<R>,
-        decision: Decision<E>,
+        decision: Committed<Decision<E>>,
     ) -> Result<(), E> {
+        let decision = decision.into_inner();
         self.unsettled = None;
         let id = (attempt.seq, attempt.revision);
         match decision {
