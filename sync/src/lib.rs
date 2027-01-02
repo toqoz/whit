@@ -47,8 +47,8 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU8, Ordering},
     },
-    time::Instant,
 };
+pub use web_time::Instant;
 
 fn encode<R: Serialize, E: From<Error>>(value: &R) -> Result<Vec<u8>, E> {
     serde_json::to_vec(value).map_err(|_| Error::Invalid("cannot encode operation").into())

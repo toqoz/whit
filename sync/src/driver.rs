@@ -11,7 +11,8 @@
 mod model;
 
 use crate::Batch;
-use std::time::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
 /// The time source for retry deadlines. Replace it to test with simulated time.
 pub trait Clock: Send + Sync {
