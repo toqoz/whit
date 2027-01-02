@@ -1,11 +1,12 @@
 # The checks of Whit for https://github.com/toqoz/ci, on an Apple silicon Mac.
 # Each one runs scripts that also work without it. DEVELOPMENT.md lists what
-# they need and what they cover.
+# they need and what they cover. The UI tests of the Mac app are not here: they
+# need an unlocked desktop, so they run by hand.
 
 pools:
-  # Memory for one simulator or emulator in use at a time, and the desktop of
-  # this Mac. Raise it on a Mac with more memory, but first keep the checks that
-  # build the same Xcode project apart.
+  # Memory for one simulator or emulator in use at a time. Raise it on a Mac with
+  # more memory, but first keep the checks that build the same Xcode project
+  # apart.
   devices:
     slots: 1
   # The names of simulators. The first check that uses one creates it, and it
@@ -115,12 +116,3 @@ checks:
       - name: cleanup
         run: cargo test --locked -p whit-stories
         timeout: 15m
-
-  # Uses the pointer and keyboard of this Mac for about a minute.
-  - name: catalog-macos
-    use: devices
-    steps:
-      - *no-simulator
-      - name: check
-        run: bash examples/catalog/apps/macos/check.sh
-        timeout: 30m
