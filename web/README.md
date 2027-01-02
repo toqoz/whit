@@ -193,9 +193,23 @@ await tab.send({ append: { id, text } })            // resolves once the write i
   reach the core in the order of the `send` calls.
 - **A command does not wait for ever.** At its `deadline`, 30 times
   `timeout` by default, the promise is rejected with `timeout`. Pass
-  `{ deadline }` or `{ signal }` as the third argument of `send` to set
-  another or to cancel. Either way `applied` is undefined if a core may have
-  the command, and the same `opId` can be sent again later.
+  `{ deadline }` or `{ signal }` as the third argument of `send` for a
+  shorter one or to cancel. Either way `applied` is undefined if a core may
+  have the command, and the same `opId` can be sent again later.
+- **One call of `send` is applied at most once, whatever the clocks do.**
+  The tab stops sending a command again at its deadline, measured both by
+  the time of day and by a clock that cannot be set. A tab that slept
+  through its deadline gives the command up when it wakes and posts nothing.
+  The deadline is at most half of `retention`: `openTab` and `startCore`
+  throw otherwise, and a core refuses a tab with a longer deadline than its
+  own. The core, for its part, does not apply a copy that arrives more than
+  half the retention after the tab first sent the command. It only looks up
+  what became of it. Calling `send` again after the retention is a new
+  command, as above.
+- **A rejection names its `opId`**, also one the tab made. While
+  `error.applied` is undefined, send the command again with `error.opId`
+  and say that the outcome is unknown, not that nothing was saved.
+  [The test page](test/core/tab.ts) does so.
 - **A rejection tells what is known.** [A command is](whit-core-op.ts)
   unsent, unknown, applied or refused. `error.applied` is false only for a
   refused one: it never left the tab, the core recorded the refusal, or the
@@ -259,9 +273,12 @@ its own.
 
 A [`Storage`](whit-core.ts) reports its generation, advances it from an
 observed value, reads declared rows and writes them with the generation
-check in one transaction. Its callbacks are
+check in one transaction: every row or none, also when the write fails
+half way. Its callbacks are
 synchronous, so a model declares the rows it needs before the transaction
-starts and reading any other row fails. `memoryStorage()` is the only one
+starts and reading any other row fails. Tables whose names start with
+`whit.` are the core's. A query or a command that names one, or reads or
+writes one, is refused. `memoryStorage()` is the only one
 here. [The tests](test/core/disk.ts) put a small IndexedDB disk behind the
 same boundary, because a core that is replaced must find what the last one
 wrote.
@@ -288,7 +305,7 @@ body the core cannot take is answered as not handled.
 Pass `limits` to `openTab` and `startCore` to change the first five, with
 the same values on both. Each is a whole number above zero, and anything
 else throws. `timeout`, `holderTimeout`, `deadline` and `retention` must be
-finite numbers above zero. A model can add `isQuery` and `isCommand` to
+finite numbers above zero, and `deadline` at most half of `retention`. A model can add `isQuery` and `isCommand` to
 refuse JSON that is none of its own. One that throws refuses. Whit Build is
 to generate those.
 
@@ -304,6 +321,8 @@ to generate those.
   orders in which cores start, steal, hand over and end, tabs close, replies
   and writes fail or arrive late, records grow old, and commands are sent
   again from any tab. No model check covers all of them.
+- The core reads every record to find the old ones. With IndexedDB that
+  wants an index on the time and deletion in parts.
 - In Chromium a dedicated Worker that is ended while it computes keeps its
   Web Locks until the computation returns. A waiting tab takes over only
   then, or when its own check finds the holder silent.

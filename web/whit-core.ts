@@ -1,5 +1,6 @@
 import {
-  ERROR_LENGTH, PROTOCOL, channelName, coreLock, duration, instanceLock, jsonSize, limitsWith, parseWorkerName,
+  ERROR_LENGTH, PROTOCOL, RESERVED, RETENTION, channelName, coreLock, duration, instanceLock, jsonSize, limitsWith,
+  parseWorkerName, windows,
   readPeerMessage, readTabMessage, refusedCommand, tabLock,
   type CoreMessage, type Limits, type PeerMessage, type Retired, type TabMessage
 } from './whit-core-protocol.js'
@@ -82,6 +83,12 @@ export interface CoreOptions<Query, Snapshot, Command, Result> {
    * command the core refused stays refused. The default is 30 days.
    */
   retention?: number
+  /**
+   * The longest deadline a tab of this core may have for a command, in ms.
+   * At most half of `retention`, so that a copy of a command always finds
+   * the record of the first. The default is 5 minutes.
+   */
+  deadline?: number
   /** The time in ms, for `retention`. The default is Date.now. */
   now?(): number
   limits?: Partial<Limits>
@@ -142,10 +149,7 @@ export function startCore<Query, Snapshot, Command, Result>(
   const readable = options.standby === 'read'
   const limits = limitsWith(options.limits)
   const holderTimeout = duration('holderTimeout', options.holderTimeout ?? 2000)
-  const retention = options.retention ?? 30 * 24 * 60 * 60 * 1000
-  if (typeof retention !== 'number' || !Number.isFinite(retention) || retention <= 0) {
-    throw new RangeError(`retention must be a positive number of milliseconds, not ${String(retention)}`)
-  }
+  const { retention, deadline } = windows(options.retention ?? RETENTION, options.deadline ?? 5 * 60 * 1000)
   const clock = options.now ?? Date.now
   const instance = crypto.randomUUID()
   const channel = new BroadcastChannel(channelName(account))
@@ -317,7 +321,7 @@ export function startCore<Query, Snapshot, Command, Result>(
     if (connection.tab === undefined) return
     for (const id of [...connection.subscriptions.keys()]) unsubscribe(connection, id)
     if (state === 'stopped') post(connection, { type: 'retired', reason: retired! })
-    else if (state === 'active') post(connection, { type: 'welcome', instance, generation })
+    else if (state === 'active') post(connection, { type: 'welcome', instance, generation, retention })
     else if (holder === 'silent') post(connection, { type: 'standby', instance, silent: true, readable: false })
     else if (holder) post(connection, { type: 'standby', instance, address: holder.address, silent: false, readable })
   }
@@ -401,6 +405,15 @@ export function startCore<Query, Snapshot, Command, Result>(
     }).catch(stale)
   }
 
+  /** The rows a model asked for, none of them in the core's own tables. */
+  function own(needs: Need[]) {
+    for (const { table } of needs) reserved(table)
+    return needs
+  }
+  function reserved(table: string) {
+    if (table.startsWith(RESERVED)) throw new Error(`the table ${table} belongs to the core, not to the model`)
+  }
+
   /** Whether the model takes a value. A check that throws does not. */
   function accepts(check: ((value: unknown) => boolean) | undefined, value: unknown) {
     try {
@@ -426,7 +439,7 @@ export function startCore<Query, Snapshot, Command, Result>(
     let entry = queries.get(key)
     if (!entry) {
       const created: Entry = {
-        key, query, needs: model.reads(query as Query), version: 0, subscribers: new Set()
+        key, query, needs: own(model.reads(query as Query)), version: 0, subscribers: new Set()
       }
       queries.set(key, entry = created)
       void queue(() => refresh(created)).catch(stale)
@@ -471,23 +484,33 @@ export function startCore<Query, Snapshot, Command, Result>(
     })
   }
 
-  async function run(connection: Connection, opId: string, command: Command) {
+  async function run(connection: Connection, opId: string, first: number, command: Command) {
     const written = new Set<string>()
     /** What the transaction saw of this opId, if it got to look. */
     let earlier: 'none' | 'found' | undefined
     let reply: CoreMessage
     try {
       if (state !== 'active') return
-      const fate = await storage.write(generation, [OPS_ROW(opId), ...model.writes(command)], tx => {
+      // This copy comes long after the tab first sent the command, or the clock
+      // moved. The record of the first copy may be too old to find by now, so
+      // applying this one could apply the command twice. Only look.
+      if (Math.abs(clock() - first) > retention / 2) {
+        const known = fateOf(await storage.read([OPS_ROW(opId)], rows => rows.get(OPS, opId)))
+        // Whatever follows, the core cannot say that the command was not applied.
+        earlier = 'found'
+        if (!known) throw new Error('the command was first sent too long ago to apply it now')
+        return post(connection, answer(opId, known))
+      }
+      const fate = await storage.write(generation, [OPS_ROW(opId), ...own(model.writes(command))], tx => {
         // The record and the change commit together, so a command sent again finds what became of it.
         const known = fateOf(tx.get(OPS, opId))
         earlier = known ? 'found' : 'none'
         if (known) return known
         const value: unknown = model.apply({
-          get: (table, key) => tx.get(table, key),
-          all: table => tx.all(table),
-          put(table, key, value) { written.add(table); tx.put(table, key, value) },
-          delete(table, key) { written.add(table); tx.delete(table, key) }
+          get(table, key) { reserved(table); return tx.get(table, key) },
+          all(table) { reserved(table); return tx.all(table) },
+          put(table, key, value) { reserved(table); written.add(table); tx.put(table, key, value) },
+          delete(table, key) { reserved(table); written.add(table); tx.delete(table, key) }
         }, command) ?? null
         if (jsonSize(value, limits.value) === undefined) {
           throw new Error('the result is not a JSON value within the size limit')
@@ -556,6 +579,8 @@ export function startCore<Query, Snapshot, Command, Result>(
       if (message.protocol !== PROTOCOL || message.account !== account) {
         return post(connection, { type: 'retired', reason: 'outdated' })
       }
+      // This tab would send a command again for longer than the core can vouch for its record.
+      if (message.deadline > deadline) return post(connection, { type: 'retired', reason: 'mismatched' })
       // The tab connected again. Its earlier port is dead.
       for (const other of [...connections]) if (other !== connection && other.tab === message.tab) drop(other)
       connection.tab = message.tab
@@ -570,7 +595,7 @@ export function startCore<Query, Snapshot, Command, Result>(
       case 'subscribe': return subscribe(connection, message.id, message.query)
       case 'unsubscribe': return unsubscribe(connection, message.id)
       case 'command': {
-        const { opId, command } = message
+        const { opId, first, command } = message
         // The tab asks again for a reply that is still to come.
         if (connection.running.has(opId)) return
         const refusal = state !== 'active' ? 'another core holds the account'
@@ -580,7 +605,7 @@ export function startCore<Query, Snapshot, Command, Result>(
         // Nothing was looked up, so this does not say whether an earlier core applied it.
         if (refusal) return post(connection, { type: 'result', opId, ok: false, error: refusal, applied: 'untouched' })
         connection.running.add(opId)
-        return void queue(() => run(connection, opId, command as Command).catch(stale))
+        return void queue(() => run(connection, opId, first, command as Command).catch(stale))
       }
       case 'inquire':
         return state === 'active' ? inquire(connection, message.opId) : undefined

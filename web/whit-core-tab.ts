@@ -1,5 +1,5 @@
 import {
-  PROTOCOL, duration, instanceLock, jsonSize, limitsWith, readCoreMessage, tabLock, workerName,
+  PROTOCOL, RETENTION, duration, instanceLock, jsonSize, limitsWith, readCoreMessage, tabLock, windows, workerName,
   type CoreMessage, type Limits, type TabMessage
 } from './whit-core-protocol.js'
 import { advance, appliedOf, fresh, named, type Op, type Unresolved } from './whit-core-op.js'
@@ -76,12 +76,15 @@ export class CoreError extends Error {
    */
   reason: 'rejected' | 'elsewhere' | 'outdated' | 'failed' | 'closed' | 'timeout' | 'cancelled'
   applied: boolean | undefined
+  /** The command's opId, also when the tab made it. Send the command again with it while `applied` is undefined. */
+  opId: string
   /** `op` is what the tab knows of the command. Only a refused one was certainly not applied. */
-  constructor(reason: CoreError['reason'], message: string, op: Unresolved) {
+  constructor(reason: CoreError['reason'], message: string, op: Unresolved, opId: string) {
     super(message)
     this.name = 'CoreError'
     this.reason = reason
     this.applied = appliedOf(op)
+    this.opId = opId
   }
 }
 
@@ -94,9 +97,14 @@ export interface TabOptions {
    * How long a command may wait for its result, in ms, whatever the reason:
    * no core, a slow one, or lost replies. Then its promise is rejected with
    * `timeout`, and with `applied` undefined if a core may have it. The
-   * default is 30 times `timeout`.
+   * default is 30 times `timeout`. At most half of `retention`.
    */
   deadline?: number
+  /** The core's `retention`, in ms. The default is the core's default, 30 days. */
+  retention?: number
+  /** The time of day in ms, and a clock that never goes back, in ms. The defaults are Date.now and performance.now. */
+  now?(): number
+  steady?(): number
   limits?: Partial<Limits>
   locks?: LockManager
 }
@@ -137,7 +145,7 @@ function cell<T>(initial: T) {
 export interface SendOptions {
   /** Abort to stop waiting. The promise is rejected with `cancelled`. A core may still apply the command. */
   signal?: AbortSignal
-  /** In place of the tab's `deadline`, in ms. */
+  /** A shorter time than the tab's `deadline`, in ms. */
   deadline?: number
 }
 
@@ -148,11 +156,13 @@ interface Pending {
   command: unknown
   /** Unsent, or unknown once a core may have it. */
   op: Op
-  /** When to ask the core again, and how often that was done. */
+  /** When to ask the core again, by the steady clock, and how often that was done. */
   next: number
   asked: number
-  /** When to give up. */
-  until: number
+  /** When `send` was called, by the time of day and by the steady clock, and how long the command may wait. */
+  first: number
+  started: number
+  wait: number
   release?(): void
   promise: Promise<unknown>
   resolve(value: unknown): void
@@ -162,7 +172,10 @@ interface Pending {
 export function openTab(options: TabOptions): Tab {
   const { account, host } = options
   const timeout = duration('timeout', options.timeout ?? 10_000)
-  const deadline = duration('deadline', options.deadline ?? Math.min(timeout * 30, 0x7fffffff))
+  const { deadline, retention } = windows(
+    options.retention ?? RETENTION, options.deadline ?? Math.min(timeout * 30, 0x7fffffff))
+  const wall = () => Math.floor((options.now ?? Date.now)())
+  const steady = options.steady ?? (() => performance.now())
   const limits = limitsWith(options.limits)
   const locks = options.locks ?? navigator.locks
   const tab = crypto.randomUUID()
@@ -225,7 +238,7 @@ export function openTab(options: TabOptions): Tab {
     }
     void held.then(() => {
       if (mine !== epoch) return
-      post({ type: 'hello', protocol: PROTOCOL, account, tab, visible: visible(), online: online() })
+      post({ type: 'hello', protocol: PROTOCOL, account, tab, visible: visible(), online: online(), deadline })
     })
     timer = setTimeout(escalate, timeout)
   }
@@ -264,18 +277,28 @@ export function openTab(options: TabOptions): Tab {
     pending.delete(opId)
     waiting.release?.()
     const op = waiting.op = advance(waiting.op, { type: 'abandoned' })
-    waiting.reject(new CoreError(reason, message, op as Unresolved))
+    waiting.reject(new CoreError(reason, message, op as Unresolved, opId))
+  }
+
+  /**
+   * How much longer a command may wait, in ms. Both clocks count: the time of
+   * day also runs while the machine sleeps, and the steady one cannot be set.
+   */
+  function left(waiting: Pending) {
+    return waiting.wait - Math.max(wall() - waiting.first, steady() - waiting.started)
   }
 
   function sendCommand(opId: string, waiting: Pending) {
+    // Past its deadline the command's record may be gone, and a copy could apply it again.
+    if (left(waiting) <= 0) return abandon(opId, waiting, 'timeout', 'the command got no result before its deadline')
     try {
-      post({ type: 'command', opId, command: waiting.command })
+      post({ type: 'command', opId, first: waiting.first, command: waiting.command })
     } catch (error) {
       // The message could not be copied, so no core has this attempt.
       return abandon(opId, waiting, 'rejected', (error as Error).message)
     }
     waiting.op = advance(waiting.op, { type: 'sent' })
-    waiting.next = Date.now() + timeout * 2 ** Math.min(waiting.asked, RESENDS + 2)
+    waiting.next = steady() + timeout * 2 ** Math.min(waiting.asked, RESENDS + 2)
     wake()
   }
 
@@ -283,9 +306,14 @@ export function openTab(options: TabOptions): Tab {
   function wake() {
     clearTimeout(patience)
     patience = undefined
+    const now = steady()
+    // Without a core nothing can be sent again. Only the deadlines count then.
+    const connected = greeted && state() === 'active'
     let first = Number.POSITIVE_INFINITY
-    for (const { next, until } of pending.values()) first = Math.min(first, next, until)
-    if (first < Number.POSITIVE_INFINITY) patience = setTimeout(askAgain, Math.max(0, first - Date.now()))
+    for (const waiting of pending.values()) {
+      first = Math.min(first, left(waiting), connected ? waiting.next - now : Number.POSITIVE_INFINITY)
+    }
+    if (first < Number.POSITIVE_INFINITY) patience = setTimeout(askAgain, Math.min(Math.max(0, first), 0x7fffffff))
   }
 
   /**
@@ -296,10 +324,10 @@ export function openTab(options: TabOptions): Tab {
    * may wait for ever, and the caller can send the same opId again.
    */
   function askAgain() {
-    const now = Date.now()
+    const now = steady()
     const connected = greeted && state() === 'active'
     for (const [opId, waiting] of [...pending]) {
-      if (waiting.until <= now) {
+      if (left(waiting) <= 0) {
         abandon(opId, waiting, 'timeout', 'the command got no result before its deadline')
       } else if (connected && waiting.op.state === 'unknown' && waiting.next <= now) {
         if (++waiting.asked <= RESENDS) sendCommand(opId, waiting)
@@ -331,6 +359,10 @@ export function openTab(options: TabOptions): Tab {
     switch (message.type) {
       case 'welcome':
         clearTimeout(timer)
+        // The core forgets a command sooner than this tab stops sending it again.
+        if (message.retention < deadline * 2) {
+          return stop('failed', 'the core keeps its records for less than twice this tab\'s deadline')
+        }
         failures = 0
         greeted = true
         generation = message.generation
@@ -363,8 +395,9 @@ export function openTab(options: TabOptions): Tab {
         return
       case 'retired':
         if (message.reason === 'superseded') return connect()
-        return stop(message.reason, message.reason === 'outdated'
-          ? 'a newer build holds the account; reload this tab'
+        if (message.reason === 'outdated') return stop('outdated', 'a newer build holds the account; reload this tab')
+        return stop('failed', message.reason === 'mismatched'
+          ? 'this tab\'s deadline is longer than the core allows'
           : 'the core could not open its storage')
       case 'snapshot':
         if (message.generation !== generation) return
@@ -396,7 +429,7 @@ export function openTab(options: TabOptions): Tab {
             return
           }
           waiting.release?.()
-          waiting.reject(new CoreError('rejected', message.error, waiting.op as Unresolved))
+          waiting.reject(new CoreError('rejected', message.error, waiting.op as Unresolved, message.opId))
         }
         wake()
         return
@@ -479,13 +512,16 @@ export function openTab(options: TabOptions): Tab {
       // A new command was sent by nobody. One the caller names may have been, by an earlier tab.
       const op = advance(chosen === undefined ? fresh : named, { type: 'abandoned' }) as Unresolved
       const refuse = (reason: CoreError['reason'], message: string) =>
-        Promise.reject(new CoreError(reason, message, op))
+        Promise.reject(new CoreError(reason, message, op, opId))
       if (typeof opId !== 'string' || !opId || opId.length > 128) return refuse('rejected', 'an opId is 1 to 128 characters')
       if (jsonSize(asked, limits.json) === undefined) {
         return refuse('rejected', 'a command must be a JSON value within the size limit')
       }
       if (pending.size >= limits.pending) return refuse('rejected', `${limits.pending} commands are waiting for a reply`)
-      const wait = more.deadline === undefined ? deadline : duration('deadline', more.deadline)
+      if (more.deadline !== undefined && !(duration('deadline', more.deadline) <= deadline)) {
+        throw new RangeError(`a command's deadline may be shorter than the tab's (${deadline} ms), not longer`)
+      }
+      const wait = more.deadline ?? deadline
       if (more.signal?.aborted) return refuse('cancelled', 'the command was cancelled')
       const now = state()
       if (now === 'outdated' || now === 'failed' || now === 'closed') return refuse(now, `the core is ${now}`)
@@ -497,7 +533,7 @@ export function openTab(options: TabOptions): Tab {
       const promise = new Promise<unknown>((yes, no) => { resolve = yes; reject = no })
       const waiting: Pending = {
         command, op: chosen === undefined ? fresh : named, promise, resolve, reject,
-        next: Number.POSITIVE_INFINITY, asked: 0, until: Date.now() + wait
+        next: Number.POSITIVE_INFINITY, asked: 0, first: wall(), started: steady(), wait
       }
       pending.set(opId, waiting)
       if (more.signal) {

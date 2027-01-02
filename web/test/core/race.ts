@@ -8,7 +8,8 @@ import { sleep } from './world.js'
 /**
  * Start cores, steal the account, bring in a newer build, end cores without
  * warning, close tabs, lose replies or hold them back, hold back what a tab
- * says it has, fail posts and writes, bring back old claims of the account,
+ * says it has, fail posts and writes, fail a write half way, cancel, send
+ * commands that reach for the core's tables, bring back old claims of the account,
  * move the clock past the time a record is kept, and send commands and send
  * them again with the same opId from any tab, in an order drawn from a seed. Every call to the disk
  * waits until the schedule lets it go, so a core can stop at any of them
@@ -19,9 +20,13 @@ import { sleep } from './world.js'
  * - a write by the core that holds the account lock is never refused as stale
  * Checked once the schedule has run out, the faults stop and every call is let go:
  * - exactly one core is active, it has the highest build, and it can write
- * - no opId was applied more than once, and one that a tab heard was applied
- *   exactly once, unless the clock passed the time its record is kept
- * - an opId a tab heard "not applied" for is not in the note, with the same exception
+ * - no call of send was applied more than once, however long it took and
+ *   whatever the clock did meanwhile. An opId is applied once for each time
+ *   span, between two moves of the clock past the retention, in which send
+ *   was called for it, and no more
+ * - an opId a tab heard was applied is in the note once, and one it heard
+ *   "not applied" for is not, if all its calls were in one time span
+ * - a write that failed stored nothing, and no command changed the core's tables
  * - every promise of `send` has settled
  */
 
@@ -96,6 +101,12 @@ export async function race(seed: number, steps = 80) {
       },
       async commit(generation, rows) {
         await wait('commit')
+        if (faults.partial) {
+          // One row in the middle cannot be copied. The commit must fail with nothing stored.
+          faults.partial--
+          log.push(`${core} fails in the middle of a write`)
+          rows = [...rows.slice(0, -1), ['junk', 'x', () => {}], ...rows.slice(-1)]
+        }
         if (faults.commits) {
           faults.commits--
           log.push(`${core} could not write`)
@@ -156,9 +167,9 @@ export async function race(seed: number, steps = 80) {
           account, build, steal, address,
           storage: storageOn(gatedDisk(address, mine)),
           locks: locksOf(address, mine),
-          model: notes,
+          model: meddling,
           holderTimeout: 100,
-          limits, retention: RETENTION, now: clock,
+          limits, retention: RETENTION, deadline: 5000, now: clock,
           onStop(reason) {
             if (mine.dead) return
             stops.push([address, reason])
@@ -189,7 +200,21 @@ export async function race(seed: number, steps = 80) {
   const limits = next() < 0.4 ? { pending: 4 } : {}
 
   /** Faults the schedule arms. Each takes effect once. */
-  const faults = { commits: 0, posts: 0 }
+  const faults = { commits: 0, posts: 0, partial: 0 }
+
+  /** The notes, with commands that try to drop the core's record of another command. */
+  const meddling: typeof notes = {
+    ...notes,
+    writes: command => {
+      const { poke } = command as { poke?: string }
+      return [...notes.writes(command), ...(poke ? [{ table: 'whit.ops', key: poke }] : [])]
+    },
+    apply(tx, command) {
+      const { poke } = command as { poke?: string }
+      if (poke) tx.delete('whit.ops', poke)
+      return notes.apply(tx, command)
+    }
+  }
   interface Seat { tab: Tab; build: number; drops: number; slow: number; open: boolean }
   const tabs: Seat[] = []
 
@@ -242,7 +267,9 @@ export async function race(seed: number, steps = 80) {
   function seatAt(address: string, build: number) {
     const seat: Seat = {
       build, drops: 0, slow: 0, open: true,
-      tab: openTab({ account, host: host(address, () => seat), timeout: 500, deadline: 5000, limits })
+      tab: openTab({
+        account, host: host(address, () => seat), timeout: 500, deadline: 5000, retention: RETENTION, now: clock, limits
+      })
     }
     // A subscription makes the core read between a commit and its reply, where it can stop.
     seat.tab.source({ list: '' }, undefined).subscribe(() => {})
@@ -250,32 +277,48 @@ export async function race(seed: number, steps = 80) {
     return seat
   }
 
+  /** How often the cores' clock passed the time they keep a record. */
+  let era = 0
+
   /** One command. Its token is in the note once for each time it was applied. */
   interface Sent {
     token: string
     /** Given by the schedule, so that any tab can send the command again. */
     opId?: string
-    /** The model refuses this one, so it must never be stored. */
+    /** The model refuses this one, or it meddles with the core's tables. Either way it must never be stored. */
     refuse: boolean
+    poke?: string
     /** Promises not settled yet. */
     waiting: number
     applied: boolean
     refused: boolean
-    /** The cores' clock passed the time they keep its record. After that it may be applied again. */
-    expired: boolean
+    /**
+     * The eras in which `send` was called for it. Within one, the command is
+     * applied at most once, however long the call takes and however often the
+     * tab sends it again by itself. A call in a later era is a new command.
+     */
+    eras: Set<number>
   }
   const sent: Sent[] = []
-  function write(seat: Seat, entry?: Sent) {
+  const cancels: AbortController[] = []
+  function write(seat: Seat, entry?: Sent, poke?: string) {
     if (!entry) {
       entry = {
-        token: `<${sent.length}>`, refuse: next() < 0.15, waiting: 0, applied: false, refused: false, expired: false
+        token: `<${sent.length}>`, refuse: !poke && next() < 0.15, poke, waiting: 0, applied: false, refused: false,
+        eras: new Set()
       }
       if (next() < 0.6) entry.opId = `op-${sent.length}`
       sent.push(entry)
     } else log.push(`send ${entry.opId} again`)
     const command = entry
     command.waiting++
-    seat.tab.send({ append: { id: 'n', text: command.token }, refuse: command.refuse }, command.opId).then(
+    command.eras.add(era)
+    const control = new AbortController()
+    cancels.push(control)
+    seat.tab.send(
+      { append: { id: 'n', text: command.token }, refuse: command.refuse, ...(command.poke ? { poke: command.poke } : {}) },
+      command.opId, { signal: control.signal }
+    ).then(
       () => { command.applied = true },
       (error: CoreError) => {
         // Applied, though the result went to another tab.
@@ -290,11 +333,11 @@ export async function race(seed: number, steps = 80) {
 
   /**
    * Send a command again with its opId from any tab, as an app does that kept
-   * it: while another tab waits for it, after another tab has its result, and
-   * after it was refused.
+   * it: while another tab waits for it, after another tab has its result,
+   * after it was refused, and from a tab that has no core or is second.
    */
   function again() {
-    const open = tabs.filter(seat => seat.open && seat.tab.status.getSnapshot().state === 'active')
+    const open = tabs.filter(seat => seat.open)
     const named = sent.filter(entry => entry.opId)
     if (open.length && named.length) write(pick(open), pick(named))
   }
@@ -332,11 +375,19 @@ export async function race(seed: number, steps = 80) {
     } else if (roll < 0.66) {
       log.push('the cores forget')
       shift += RETENTION + 1
-      for (const entry of sent) entry.expired = true
+      era++
+    } else if (roll < 0.67 && cancels.length) {
+      cancels.splice(Math.floor(next() * cancels.length), 1)[0]!.abort()
     } else if (roll < 0.68) {
       faults.posts++
-    } else if (roll < 0.7) {
+    } else if (roll < 0.69) {
       faults.commits++
+    } else if (roll < 0.7) {
+      faults.partial++
+    } else if (roll < 0.715 && sent.some(entry => entry.opId)) {
+      // A command that tries to drop what the core knows of another.
+      const active = open.filter(({ tab }) => tab.status.getSnapshot().state === 'active')
+      if (active.length) write(pick(active), undefined, pick(sent.filter(entry => entry.opId)).opId)
     } else if (roll < 0.73 && claims.length) {
       log.push('an old claim arrives')
       listener.postMessage(pick(claims))
@@ -356,7 +407,7 @@ export async function race(seed: number, steps = 80) {
   free = true
   for (const call of held.splice(0)) call.go()
   kills.clear()
-  faults.commits = faults.posts = 0
+  faults.commits = faults.posts = faults.partial = 0
   for (const seat of tabs) seat.drops = seat.slow = 0
   const open = tabs.filter(seat => seat.open)
   const states = () => open.map(({ tab }) => tab.status.getSnapshot().state)
@@ -388,14 +439,17 @@ export async function race(seed: number, steps = 80) {
     if (last !== 'applied') violations.push(`the last write: ${last}`)
   }
   const text = (await disk.read([{ table: 'notes', key: 'n' }]))[0]?.[2] as string | undefined ?? ''
-  for (const { token, opId, refuse, applied, refused, waiting, expired } of sent) {
+  if ((await disk.read([{ table: 'junk' }])).length) violations.push('a write that failed left rows behind')
+  for (const { token, opId, refuse, poke, applied, refused, waiting, eras } of sent) {
     const name = opId ?? token
     const times = text.split(token).length - 1
     if (waiting) violations.push(`a promise for ${name} never settled`)
     if (refuse && times) violations.push(`${name} is stored though the model refuses it`)
-    // Past the time the cores keep a record, the same opId is a new command.
-    if (expired) continue
-    if (times > 1) violations.push(`${name} was applied ${times} times`)
+    if (poke && times) violations.push(`${name} is stored though it meddled with the core's tables`)
+    // One application for each era in which send was called, and no more.
+    if (times > eras.size) violations.push(`${name} was applied ${times} times`)
+    // Past the time the cores keep a record, a call is a new command, which can end differently.
+    if (eras.size > 1) continue
     if (applied && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
     if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
   }

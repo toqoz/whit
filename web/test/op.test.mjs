@@ -33,8 +33,9 @@ test('every step of a command, from every state', () => {
 })
 
 test('no path reports "not applied" for a command a core may have applied', () => {
-  // Walk every sequence of events up to a length, remembering whether some core could have applied.
-  const walk = (op, possible, depth) => {
+  // Walk every sequence of events up to a length, remembering whether some core could have applied,
+  // and counting the sends here, apart from the count the machine keeps.
+  const walk = (op, possible, depth, sends) => {
     if (op.state === 'refused') assert.equal(possible, false, 'refused after a core may have applied it')
     if (op.state !== 'unsent') {
       assert.equal(appliedOf(op), { refused: false, unknown: undefined, applied: true }[op.state])
@@ -46,7 +47,7 @@ test('no path reports "not applied" for a command a core may have applied', () =
       // The cores keep their side: none calls a command absent that one applied,
       // and the one core that had it does not say it did nothing. The random
       // schedules check the cores for that.
-      if (possible && (event.type === 'absent' || (event.type === 'untouched' && op.sends === 1))) continue
+      if (possible && (event.type === 'absent' || (event.type === 'untouched' && sends === 1))) continue
       if (!possible && (event.type === 'result' || event.type === 'spent')) continue
       let next
       try {
@@ -54,10 +55,12 @@ test('no path reports "not applied" for a command a core may have applied', () =
       } catch {
         continue
       }
-      for (const lands of event.type === 'sent' ? [false, true] : [false]) walk(next, possible || lands, depth - 1)
+      const sent = event.type === 'sent'
+      for (const lands of sent ? [false, true] : [false]) walk(next, possible || lands, depth - 1, sends + sent)
     }
   }
-  walk(fresh, false, 6)
-  walk(named, true, 6)
-  walk(named, false, 6)
+  walk(fresh, false, 6, 0)
+  // An earlier tab sent a command that the caller names, any number of times.
+  walk(named, true, 6, Number.POSITIVE_INFINITY)
+  walk(named, false, 6, Number.POSITIVE_INFINITY)
 })

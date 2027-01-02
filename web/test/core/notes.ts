@@ -10,6 +10,8 @@ export type Command = {
   die?: 'before' | 'after'
   hang?: number
   refuse?: boolean
+  /** Try to drop the core's record of this opId. The worker's model and the schedules act on it. */
+  poke?: string
 }
 
 const NOTES = 'notes'

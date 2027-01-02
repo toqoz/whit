@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
-  LIMITS, PROTOCOL, duration, jsonSize, limitsWith, readCoreMessage, readPeerMessage, readTabMessage
+  LIMITS, PROTOCOL, duration, jsonSize, limitsWith, readCoreMessage, readPeerMessage, readTabMessage, windows
 } from '../whit-core-protocol.ts'
 
 const tab = data => readTabMessage(data, LIMITS) !== undefined
@@ -41,8 +41,10 @@ test('the size of a JSON value is the length of its text, and stops at the limit
 })
 
 test('a tab message has every field, of its type and within the limits', () => {
-  const hello = { type: 'hello', protocol: PROTOCOL, account: 'a', tab: id, visible: true, online: true }
-  const command = { type: 'command', opId: id, command: { append: { id: 'n', text: 'x' } } }
+  const hello = {
+    type: 'hello', protocol: PROTOCOL, account: 'a', tab: id, visible: true, online: true, deadline: 300000
+  }
+  const command = { type: 'command', opId: id, first: 1_800_000_000_000, command: { append: { id: 'n', text: 'x' } } }
   for (const message of [
     hello, command,
     { type: 'subscribe', id: 1, query: { list: '' } }, { type: 'unsubscribe', id: 1 },
@@ -55,7 +57,8 @@ test('a tab message has every field, of its type and within the limits', () => {
     null, 'hello', [], {}, { type: 'other' },
     { ...hello, tab: 5 }, { ...hello, visible: 'yes' }, { ...hello, account: '' }, { ...hello, protocol: Number.NaN },
     { ...hello, protocol: '1' }, { type: 'hello', protocol: Number.POSITIVE_INFINITY },
-    { ...command, opId: '' }, { ...command, opId: 7 }, { type: 'command', opId: id },
+    { ...command, opId: '' }, { ...command, opId: 7 }, { type: 'command', opId: id, first: 1 },
+    { ...command, first: undefined }, { ...command, first: Number.NaN }, { ...hello, deadline: undefined },
     { type: 'inquire' }, { type: 'inquire', opId: 5 },
     { ...command, command: { append: { id: 'n', text: Number.NaN } } },
     { ...command, command: undefined }, { ...command, command: 'x'.repeat(LIMITS.json) },
@@ -74,7 +77,7 @@ test('a core message has every field, and a value that is JSON within the limit'
   for (const message of [
     snapshot, result, failed, { ...failed, applied: false }, { ...failed, applied: true },
     { ...failed, applied: 'untouched' },
-    { type: 'welcome', instance: id, generation: 1 },
+    { type: 'welcome', instance: id, generation: 1, retention: 1000 },
     { type: 'standby', instance: id, silent: false, readable: true },
     { type: 'standby', instance: id, silent: false, readable: true, address: 'whit:a' },
     { type: 'retired', reason: 'outdated' }, { type: 'pong', id: 1 }
@@ -88,7 +91,8 @@ test('a core message has every field, and a value that is JSON within the limit'
     { ...snapshot, sequence: 1.5 }, { ...snapshot, generation: Number.POSITIVE_INFINITY },
     { ...failed, applied: 'yes' }, { ...failed, applied: undefined }, { ...failed, error: 5 },
     { ...result, ok: 'yes' },
-    { type: 'welcome', instance: id, generation: '1' }, { type: 'welcome', generation: 1 },
+    { type: 'welcome', instance: id, generation: '1', retention: 1 }, { type: 'welcome', generation: 1, retention: 1 },
+    { type: 'welcome', instance: id, generation: 1 },
     { type: 'standby', instance: id, silent: 0, readable: true },
     { type: 'retired', reason: 'bored' }, { type: 'pong', id: null }
   ]) assert.ok(!core(message), JSON.stringify(message))
@@ -125,11 +129,18 @@ test('sizes are UTF-8 bytes of the JSON text', () => {
   assert.equal(jsonSize('漢'.repeat(400_000), LIMITS.json), undefined)
   assert.equal(jsonSize('漢'.repeat(349_524), LIMITS.json), 1_048_574)
   assert.equal(jsonSize('漢'.repeat(349_525), LIMITS.json), undefined)
-  assert.ok(!tab({ type: 'command', opId: id, command: '漢'.repeat(400_000) }))
+  assert.ok(!tab({ type: 'command', opId: id, first: 1, command: '漢'.repeat(400_000) }))
 })
 
 test('the text of an error is bounded', () => {
   const failed = { type: 'result', opId: id, ok: false, applied: null, error: 'x'.repeat(5000) }
   assert.ok(!core(failed))
   assert.ok(core({ ...failed, error: 'x'.repeat(1024) }))
+})
+
+test('a deadline is at most half the retention', () => {
+  assert.deepEqual(windows(1600, 800), { retention: 1600, deadline: 800 })
+  for (const [retention, deadline] of [[1599, 800], [30, 800], [0, 1], [Number.NaN, 1], ['1000', 1], [1000, '1']]) {
+    assert.throws(() => windows(retention, deadline), RangeError, `${retention} ${deadline}`)
+  }
 })

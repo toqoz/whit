@@ -1,6 +1,8 @@
-import { openTab, sharedWorkerHost, workerHost, type CoreHost, type CoreStatus } from '../../whit-core-tab.js'
+import {
+  openTab, sharedWorkerHost, workerHost, type CoreError, type CoreHost, type CoreStatus
+} from '../../whit-core-tab.js'
 import type { Source } from '../../whit-web.js'
-import { disk } from './disk.js'
+import { clockShift, disk } from './disk.js'
 import type { Command, Note } from './notes.js'
 
 // ?build=2 is a newer release. ?host=dedicated is a browser without SharedWorker.
@@ -10,8 +12,14 @@ const params = new URL(location.href).searchParams
 const limits = params.has('pending') ? { pending: Number(params.get('pending')) } : {}
 const worker = `/test/core/worker.ts?${new URLSearchParams({
   build: params.get('build') ?? '1', standby: params.get('standby') ?? 'closed',
-  ...(params.has('pending') ? { pending: params.get('pending')! } : {})
+  ...(params.has('pending') ? { pending: params.get('pending')! } : {}),
+  ...(params.has('retention') ? { retention: params.get('retention')! } : {})
 })}`
+// ?retention= is how long the core keeps a record, in ms. A test moves the clocks past it.
+const retention = params.has('retention') ? Number(params.get('retention')) : undefined
+let shift = await clockShift.read()
+const faultChannel = new BroadcastChannel('whit-test-faults')
+faultChannel.onmessage = ({ data }) => { if (data.forget && retention) shift += retention + 1 }
 const account = params.get('account') ?? 'test'
 
 const shared = params.get('host') !== 'dedicated' && typeof SharedWorker !== 'undefined'
@@ -49,6 +57,8 @@ const tab = openTab({
   account,
   timeout: Number(params.get('timeout') ?? 10_000),
   ...(params.has('deadline') ? { deadline: Number(params.get('deadline')) } : {}),
+  ...(retention ? { retention } : {}),
+  now: () => Date.now() + shift,
   limits,
   host: lossy(shared
     ? sharedWorkerHost(account, name => new SharedWorker(worker, { name, type: 'module' }))
@@ -96,16 +106,37 @@ show(hold<Note[] | undefined>({ list: '' }, undefined).source, notes => {
 })
 
 const form = element('append') as HTMLFormElement
+/** A save whose outcome nobody knows yet. Append asks about this one again, with its opId, before anything new. */
+let unsettled: { opId: string; id: string; text: string } | undefined
 form.addEventListener('submit', async event => {
   event.preventDefault()
   const data = new FormData(form)
-  try {
-    await tab.send({ append: { id: data.get('id'), text: data.get('text') } })
-    element('failure').textContent = ''
+  const { id, text } = unsettled ?? { id: String(data.get('id')), text: String(data.get('text')) }
+  const fields = [form.elements.namedItem('id'), form.elements.namedItem('text')] as HTMLInputElement[]
+  const lock = (locked: boolean) => { for (const field of fields) field.readOnly = locked }
+  const saved = () => {
+    unsettled = undefined
+    lock(false)
     form.text.value = ''
+    element('failure').textContent = ''
+  }
+  try {
+    await tab.send({ append: { id, text } }, unsettled?.opId)
+    saved()
   } catch (error) {
-    // The text stays in the field.
-    element('failure').textContent = `Not saved: ${(error as Error).message}`
+    const { applied, opId, message } = error as CoreError
+    // Applied earlier. Only its result went elsewhere.
+    if (applied === true) return saved()
+    if (applied === undefined) {
+      // The text stays, and the same command is sent next time. A new one could save it twice.
+      unsettled = { opId, id, text }
+      lock(true)
+      element('failure').textContent = 'It is not known whether this was saved. Press Append to ask again.'
+    } else {
+      unsettled = undefined
+      lock(false)
+      element('failure').textContent = `Not saved: ${message}`
+    }
   }
 })
 
@@ -128,9 +159,11 @@ const app = {
   early: () => sentEarly,
   /** Arm faults in every core worker: `{ writes: 1 }`, `{ posts: 1 }` or `{ die: true }`. `{ clear: true }` disarms. */
   fault(fault: { writes?: number; posts?: number; die?: boolean; clear?: boolean; forget?: boolean }) {
-    const channel = new BroadcastChannel('whit-test-faults')
-    channel.postMessage(fault)
-    channel.close()
+    // A channel does not deliver to the page that posts. Tabs and workers that start later read the new time.
+    if (fault.forget && retention) {
+      shift += retention + 1
+      void clockShift.write(shift).then(() => faultChannel.postMessage(fault))
+    } else faultChannel.postMessage(fault)
   },
   /** End this tab's own dedicated worker, and no other. */
   terminate: () => own?.terminate(),

@@ -144,13 +144,14 @@ export async function malformed() {
   core.connect(port2)
   const tab = holdTab(w.account)
   const command = (opId: unknown, more: object = {}) =>
-    ({ type: 'command', opId, command: append('n', 'x'), ...more })
+    ({ type: 'command', opId, first: Date.now(), command: append('n', 'x'), ...more })
   for (const message of [
     null, 'hello', 7, {}, { type: 'hello' },
     { type: 'subscribe', id: 1, query: { list: '' } },
     { type: 'hello', protocol: PROTOCOL, account: w.account, tab: 5, visible: true, online: true },
     { type: 'hello', protocol: PROTOCOL, account: w.account, tab, visible: 'yes', online: true },
-    { type: 'hello', protocol: PROTOCOL, account: w.account, tab, visible: true, online: true }
+    { type: 'hello', protocol: PROTOCOL, account: w.account, tab, visible: true, online: true },
+    { type: 'hello', protocol: PROTOCOL, account: w.account, tab, visible: true, online: true, deadline: 1000 }
   ]) port1.postMessage(message)
   await sleep(100)
   for (const message of [
@@ -253,11 +254,12 @@ export async function corePending() {
   }
   core.connect(port2)
   port1.postMessage({
-    type: 'hello', protocol: PROTOCOL, account: w.account, tab: holdTab(w.account), visible: true, online: true
+    type: 'hello', protocol: PROTOCOL, account: w.account, tab: holdTab(w.account), visible: true, online: true,
+    deadline: 1000
   })
   await sleep(100)
   for (const opId of ['a', 'b', 'c']) {
-    port1.postMessage({ type: 'command', opId, command: append('n', opId) })
+    port1.postMessage({ type: 'command', opId, first: Date.now(), command: append('n', opId) })
   }
   await sleep(100)
   const early = [...seen]
@@ -448,7 +450,7 @@ export async function checkThrows() {
     model: { ...notes, isCommand: value => (value as { append: object }).append !== undefined }
   })
   const tab = openTab({
-    account, timeout: 30_000,
+    account, timeout: 30_000, deadline: 300_000,
     host: {
       open() {
         const { port1, port2 } = new MessageChannel()
@@ -490,9 +492,9 @@ export function badLimits() {
 export async function retention() {
   let now = 1_000_000
   const w = world()
-  const address = w.start({ retention: 1000, now: () => now })
+  const address = w.start({ retention: 1000, deadline: 400, now: () => now })
   const ask = async () => {
-    const tab = w.tab(address)
+    const tab = w.tab(address, { retention: 1000, deadline: 400, now: () => now })
     await until(tab, 'active')
     return tab.send<{ text: string }>(append('n', 'X'), 'k').then(result => result.text, failure)
   }
@@ -551,6 +553,150 @@ export async function deadlines() {
     slower: gaps.length >= 5 && gaps.slice(0, 5).every((gap, i) => gap >= 100 * 2 ** i - 20)
   }
   gate.resolve()
+  w.close()
+  return result
+}
+
+/**
+ * One call of send. Its reply is lost, and before the tab sends the command
+ * again the core's clock passes the time it keeps a record. The tab must
+ * not make the core apply it a second time.
+ */
+export async function resendPastRetention(chosen: boolean) {
+  let shift = 0
+  const w = world()
+  let drop = true
+  const tab = w.tab(w.start({ retention: 1000, deadline: 400, now: () => Date.now() + shift }), {
+    timeout: 100, deadline: 400, retention: 1000, drop: message => drop && message.type === 'result'
+  })
+  await until(tab, 'active')
+  const sent = tab.send<{ text: string }>(append('n', 'X'), chosen ? 'k' : undefined)
+    .then(result => result.text, failure)
+  while (await w.text('n') !== 'X') await sleep(5)
+  shift = 5000
+  drop = false
+  const result = { sent: await sent, stored: await w.text('n') }
+  w.close()
+  return result
+}
+
+/** A deadline must leave the retention well behind, for the tab and for the core. */
+export function badWindows() {
+  const tried = (start: () => unknown) => {
+    try {
+      start()
+      return 'started'
+    } catch (error) {
+      return (error as Error).name
+    }
+  }
+  const host = { open: () => { throw new Error('opened') } }
+  const core = (retention: number, deadline: number) => tried(() => startCore({
+    account: `bad-${crypto.randomUUID()}`, build: 1, storage: memoryStorage(), model: notes, retention, deadline
+  }))
+  return {
+    tab: [
+      tried(() => openTab({ account: 'bad', host, timeout: 100, deadline: 800, retention: 30 })),
+      tried(() => openTab({ account: 'bad', host, timeout: 100, deadline: 800, retention: 1599 }))
+    ],
+    core: [core(30, 800), core(1599, 800)]
+  }
+}
+
+/**
+ * The tab stood still for longer than a command may be sent again, by one of
+ * its clocks. When it moves again it gives the command up and posts nothing.
+ */
+export async function stoodStill(clock: 'wall' | 'steady') {
+  const w = world()
+  const jump = { wall: 0, steady: 0 }
+  let drop = true
+  let jumped = false
+  let late = 0
+  const tab = w.tab(w.start(), {
+    timeout: 150, deadline: 2000,
+    now: () => Date.now() + jump.wall,
+    steady: () => performance.now() + jump.steady,
+    drop: message => drop && message.type === 'result',
+    tap: message => { if (jumped && (message.type === 'command' || message.type === 'inquire')) late++ }
+  })
+  await until(tab, 'active')
+  const sent = tab.send<{ text: string }>(append('n', 'X'), 'k').then(result => result.text, failure)
+  while (await w.text('n') !== 'X') await sleep(5)
+  jumped = true
+  jump[clock] = 3_600_000
+  const result = { sent: await sent, late, stored: await w.text('n') }
+  drop = false
+  w.close()
+  return result
+}
+
+/** The core's own tables are not the model's to read or write. */
+export async function reservedTables() {
+  const w = world()
+  const address = w.start({
+    model: {
+      ...notes,
+      reads: query => 'ops' in (query as object) ? [{ table: 'whit.ops' }] : notes.reads(query),
+      read: (rows, query) => 'ops' in (query as object) ? rows.all('whit.ops').length : notes.read(rows, query),
+      isQuery: () => true,
+      writes: command => [
+        ...notes.writes(command),
+        ...('declare' in command ? [{ table: 'whit.ops', key: (command as { declare: string }).declare }] : [])
+      ],
+      apply(tx, command) {
+        const poke = (command as { poke?: string }).poke
+        if (poke) tx.delete('whit.ops', poke)
+        return notes.apply(tx, command)
+      }
+    }
+  })
+  const [first, second] = [w.tab(address), w.tab(address)]
+  await Promise.all([until(first, 'active'), until(second, 'active')])
+  const once = (await first.send<{ text: string }>(append('n', 'X'), 'k')).text
+  const ops = first.source<unknown>({ ops: true }, 'nothing')
+  ops.subscribe(() => {})
+  const declared = await first.send({ ...append('n', '!'), declare: 'k', poke: 'k' }).catch(failure)
+  const undeclared = await first.send({ ...append('n', '?'), poke: 'k' }).catch(failure)
+  const again = await second.send<{ text: string }>(append('n', 'X'), 'k').then(result => result.text, failure)
+  await sleep(100)
+  const result = { once, declared, undeclared, again, stored: await w.text('n'), ops: ops.getSnapshot() }
+  w.close()
+  return result
+}
+
+/** While a tab has no core, a command that is due to be sent again does not spin a timer. */
+export async function idleTimers() {
+  const w = world()
+  let drop = false
+  const tab = w.tab(w.start(), { timeout: 40, deadline: 450, drop: () => drop })
+  await until(tab, 'active')
+  drop = true
+  const timer = globalThis.setTimeout
+  let immediate = 0
+  globalThis.setTimeout = ((handler: TimerHandler, ms?: number, ...rest: unknown[]) => {
+    if (!ms) immediate++
+    return timer(handler, ms, ...rest)
+  }) as typeof setTimeout
+  const sent = await tab.send(append('n', 'x'), 'k').catch(failure)
+  globalThis.setTimeout = timer
+  w.close()
+  return { sent, few: immediate < 5 }
+}
+
+/** A rejection names the opId, so that a command the tab named itself can be sent again. */
+export async function opIdOnError() {
+  const w = world()
+  let drop = true
+  const tab = w.tab(w.start(), { timeout: 100, deadline: 300, drop: message => drop && message.type === 'result' })
+  await until(tab, 'active')
+  const error = await tab.send(append('n', 'x')).catch(error => error as CoreError)
+  drop = false
+  const opId = (error as CoreError).opId
+  const again = typeof opId === 'string'
+    ? await tab.send<{ text: string }>(append('n', 'x'), opId).then(result => result.text, failure)
+    : 'no opId'
+  const result = { applied: String((error as CoreError).applied), again, stored: await w.text('n') }
   w.close()
   return result
 }

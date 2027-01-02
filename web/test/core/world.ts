@@ -1,4 +1,4 @@
-import { startCore, type Core, type CoreOptions, type Storage } from '../../whit-core.js'
+import { startCore, type Core, type CoreOptions, type Model, type Storage } from '../../whit-core.js'
 import { memoryDisk, storageOn, type Disk } from '../../whit-core-memory.js'
 import type { CoreMessage, Retired } from '../../whit-core-protocol.js'
 import { openTab, type CoreHost, type Tab, type TabOptions } from '../../whit-core-tab.js'
@@ -37,8 +37,12 @@ export function gated(inner: Disk, hold: (call: keyof Disk) => Promise<void> | u
 }
 
 type Start = Partial<Pick<CoreOptions<never, never, never, never>,
-  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits' | 'retention' | 'now'>> & {
+  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits' | 'retention' | 'now' |
+  'deadline'>> & {
   storage?: Storage
+  /** In place of the notes. */
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  model?: Model<any, unknown, any, unknown>
   /** Make the core's postMessage throw for these messages, as for a value that cannot be copied. */
   failPost?: (message: CoreMessage) => boolean
 }
@@ -77,7 +81,7 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
         account,
         build: start.build ?? 1,
         storage: start.storage ?? storageOn(disk),
-        model: notes,
+        model: start.model ?? notes,
         address: shared ? address : undefined,
         steal,
         onStop(reason) {
@@ -136,7 +140,7 @@ export function world(options: { shared?: boolean; holderTimeout?: number } = {}
     /** Sees what the tab sends to the core. */
     tap?: (message: { type: string }) => void
   } = {}) {
-    const opened = openTab({ account, timeout: 30_000, ...more, host: host(address, more.drop, more.delay, more.tap) })
+    const opened = openTab({ account, timeout: 30_000, deadline: 300_000, ...more, host: host(address, more.drop, more.delay, more.tap) })
     tabs.push(opened)
     return opened
   }

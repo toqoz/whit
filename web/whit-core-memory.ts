@@ -5,7 +5,7 @@ export type Row = [table: string, key: string, value?: unknown]
 
 /**
  * A store that cannot run a callback inside its transaction. `commit` checks
- * the generation and applies every row, or does neither.
+ * the generation and stores every row, or stores none and rejects.
  */
 export interface Disk {
   generation(): Promise<number>
@@ -52,12 +52,15 @@ export function memoryDisk(): Disk {
       if (expected !== generation) {
         throw named('StaleGeneration', `generation ${expected} may no longer write; the data is at ${generation}`)
       }
-      for (const row of rows) {
+      // Copy every row before any is stored. A value that cannot be copied
+      // then fails the commit with nothing written, as a transaction would.
+      const copies = rows.map((row): Row => row.length < 3 ? row : [row[0], row[1], structuredClone(row[2])])
+      for (const row of copies) {
         const [table, key] = row
         let kept = tables.get(table)
         if (!kept) tables.set(table, kept = new Map())
         if (row.length < 3) kept.delete(key)
-        else kept.set(key, structuredClone(row[2]))
+        else kept.set(key, row[2])
       }
     }
   }
@@ -83,18 +86,23 @@ export function storageOn(disk: Disk): Storage {
       if (!ok) throw new Error(`the transaction did not declare ${key === undefined ? `all of ${table}` : `${table}/${key}`}`)
     }
     const written: Row[] = []
+    /** Rows this transaction put. Readers get copies, so that nothing changes what waits to be committed. */
+    const put = new Set<unknown>()
+    const out = (value: unknown) => put.has(value) ? structuredClone(value) : value
     const tx: Tx = {
       get(table, key) {
         declared(table, key)
-        return tables.get(table)?.get(key)
+        return out(tables.get(table)?.get(key))
       },
       all(table) {
         declared(table)
         return [...table_(table)].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0)
+          .map(([key, value]): [string, unknown] => [key, out(value)])
       },
       put(table, key, value) {
         declared(table, key)
         const copy = structuredClone(value)
+        if (typeof copy === 'object' && copy !== null) put.add(copy)
         table_(table).set(key, copy)
         written.push([table, key, copy])
       },

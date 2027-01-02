@@ -5,10 +5,19 @@ export const PROTOCOL = 1
 
 export type TabMessage =
   /** First on every port. The tab already holds its lock. */
-  | { type: 'hello'; protocol: number; account: string; tab: string; visible: boolean; online: boolean }
+  | {
+      type: 'hello'; protocol: number; account: string; tab: string; visible: boolean; online: boolean
+      /** The longest this tab keeps sending one command, in ms. */
+      deadline: number
+    }
   | { type: 'subscribe'; id: number; query: unknown }
   | { type: 'unsubscribe'; id: number }
-  | { type: 'command'; opId: string; command: unknown }
+  /**
+   * `first` is the tab's clock when it first posted this call of `send`, in
+   * ms. A copy that arrives long after that is not applied: its record may
+   * have grown old in between.
+   */
+  | { type: 'command'; opId: string; first: number; command: unknown }
   /** Ask what became of a command, without applying it. The core answers only if it has a record. */
   | { type: 'inquire'; opId: string }
   /**
@@ -22,7 +31,7 @@ export type TabMessage =
 
 export type CoreMessage =
   /** This core holds the account and has advanced the generation. Earlier subscriptions on the port are void. */
-  | { type: 'welcome'; instance: string; generation: number }
+  | { type: 'welcome'; instance: string; generation: number; retention: number }
   /**
    * Another core holds the account. `address` names it when tabs can connect
    * to it. `silent` means it did not answer. Earlier subscriptions are void.
@@ -49,8 +58,9 @@ export type CoreMessage =
  * `outdated`: a newer build owns the account, or the protocols differ. Reload the tab.
  * `superseded`: another core took the account from this one.
  * `failed`: the storage could not be opened.
+ * `mismatched`: the tab's deadline is longer than this core allows.
  */
-export type Retired = 'outdated' | 'superseded' | 'failed'
+export type Retired = 'outdated' | 'superseded' | 'failed' | 'mismatched'
 
 /** Cores of one account talk on this BroadcastChannel. */
 export type PeerMessage =
@@ -163,6 +173,29 @@ export function jsonSize(value: unknown, most: number, depth = 0): number | unde
   return size !== undefined && size <= most ? size : undefined
 }
 
+/** Tables whose names start so are the core's. A model may not name them. */
+export const RESERVED = 'whit.'
+
+/** How long the core remembers what became of a command, unless told otherwise: 30 days. */
+export const RETENTION = 30 * 24 * 60 * 60 * 1000
+
+/**
+ * A retention, and a deadline that it covers. A command is sent again until
+ * its deadline, and each copy must still find the record of the first. So
+ * the deadline is at most half the retention, which leaves the other half
+ * for a copy that waits in a core, and for clocks that differ.
+ */
+export function windows(retention: unknown, deadline: unknown) {
+  if (typeof retention !== 'number' || !Number.isFinite(retention) || retention <= 0) {
+    throw new RangeError(`retention must be a positive number of milliseconds, not ${String(retention)}`)
+  }
+  const wait = duration('deadline', deadline)
+  if (wait * 2 > retention) {
+    throw new RangeError(`deadline (${wait} ms) must be at most half of retention (${retention} ms)`)
+  }
+  return { retention, deadline: wait }
+}
+
 /** A time for setTimeout: a finite number above zero and within its 32 bits. */
 export function duration(name: string, ms: unknown) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || ms > 0x7fffffff) {
@@ -195,13 +228,13 @@ const address = optional(text(2048))
 
 const tabMessages: Record<TabMessage['type'], Shape[]> = {
   hello: [
-    { protocol: is(PROTOCOL), account: text(1024), tab: id, visible: flag, online: flag },
+    { protocol: is(PROTOCOL), account: text(1024), tab: id, visible: flag, online: flag, deadline: count },
     // Another protocol may shape the rest differently. The core refuses it by its number.
     { protocol: value => count(value, LIMITS) && value !== PROTOCOL }
   ],
   subscribe: [{ id: count, query: json('json') }],
   unsubscribe: [{ id: count }],
-  command: [{ opId: id, command: json('json') }],
+  command: [{ opId: id, first: count, command: json('json') }],
   inquire: [{ opId: id }],
   settled: [{ opIds: list(id, limits => limits.settled) }],
   visible: [{ visible: flag }],
@@ -210,9 +243,9 @@ const tabMessages: Record<TabMessage['type'], Shape[]> = {
 }
 
 const coreMessages: Record<CoreMessage['type'], Shape[]> = {
-  welcome: [{ instance: id, generation: count }],
+  welcome: [{ instance: id, generation: count, retention: count }],
   standby: [{ instance: id, address, silent: flag, readable: flag }],
-  retired: [{ reason: is('outdated', 'superseded', 'failed') }],
+  retired: [{ reason: is('outdated', 'superseded', 'failed', 'mismatched') }],
   snapshot: [{ id: count, generation: count, sequence: count, value: json('value') }],
   result: [
     { opId: id, ok: is(true), value: json('value') },
@@ -253,8 +286,9 @@ export const readPeerMessage = (data: unknown) => read<PeerMessage>(peerMessages
  * The core answers it, so that the tab's promise does not wait for nothing.
  */
 export function refusedCommand(data: unknown) {
-  const fields = data as { type?: unknown; opId?: unknown } | null
-  return typeof fields === 'object' && fields?.type === 'command' && id(fields.opId, LIMITS)
+  const fields = data as { type?: unknown; opId?: unknown; first?: unknown } | null
+  return typeof fields === 'object' && fields?.type === 'command' && id(fields.opId, LIMITS) &&
+    count(fields.first, LIMITS)
     ? fields.opId as string
     : undefined
 }
