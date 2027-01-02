@@ -19,6 +19,7 @@ the same row until the host selects the correct database or repairs its data.
 A key is an `i64` or a `String`. Choose an encoding that stays stable.
 
 ```rust
+# #[cfg(feature = "sqlite")] mod example {
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{Decision, Outbox, Prepare, Push, Revision, Runner, SCHEMA, Sqlite};
 
@@ -47,7 +48,7 @@ impl Push<Sqlite, String, String> for Client {
 
 // Replace this stub with your transport.
 fn send(_id: &str, _body: &str) -> bool { true }
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 let dir = tempfile::tempdir()?;
 let db = Database::open(dir.path().join("jobs.db"), Config::default(), &[
     SCHEMA, "CREATE TABLE jobs(id TEXT PRIMARY KEY, sent INTEGER DEFAULT 0)",
@@ -74,6 +75,8 @@ if run.batch.exhausted() {
 assert_eq!(run.batch.sent, 1);
 # Ok(())
 # }
+# }
+# fn main() { #[cfg(feature = "sqlite")] example::main().unwrap(); }
 ```
 
 Replace the sample transport with a synchronous or asynchronous call.
@@ -245,8 +248,9 @@ handler runs once per committed transaction, after the writer is released.
 A rollback signals nothing.
 
 ```rust
+# #[cfg(feature = "sqlite")] mod example {
 # use whit_sqlite::{Config, Database};
-# fn main() -> whit_sqlite::Result<()> {
+# pub fn main() -> whit_sqlite::Result<()> {
 # let dir = tempfile::tempdir().unwrap();
 let db = Database::open(dir.path().join("app.db"), Config::default(), &[whit_sync::SCHEMA])?
     .on_signal::<whit_sync::OutboxScheduled>(|| {
@@ -254,6 +258,8 @@ let db = Database::open(dir.path().join("app.db"), Config::default(), &[whit_syn
     });
 # Ok(())
 # }
+# }
+# fn main() { #[cfg(feature = "sqlite")] example::main().unwrap(); }
 ```
 
 Writes from other processes do not reach this handler. Rescan on launch
@@ -274,6 +280,7 @@ process. When credentials arrive later, set `Options::start_paused` to
 `true`. Queue a refresh before `resume()` to recover and pull in one job.
 
 ```rust
+# #[cfg(feature = "sqlite")] mod example {
 use std::sync::Arc;
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
@@ -294,7 +301,7 @@ const NOTES: Outbox<String, String> = Outbox::new("notes");
 # }
 # fn send(_: &str, _: &str) -> bool { true }
 
-# fn main() -> Result<(), Box<dyn std::error::Error>> {
+# pub fn main() -> Result<(), Box<dyn std::error::Error>> {
 # let dir = tempfile::tempdir()?;
 let engine = Engine::default();
 let db = Arc::new(
@@ -339,6 +346,8 @@ worker.authorized(); // after replacing credentials
 worker.stop();       // sign-out: before closing the database
 # Ok(())
 # }
+# }
+# fn main() { #[cfg(feature = "sqlite")] example::main().unwrap(); }
 ```
 
 The optional `started` and `finished` hooks bracket **one job**. They run

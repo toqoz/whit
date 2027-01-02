@@ -158,15 +158,18 @@ impl Shared {
 /// database, so commit signals reach it from the first write.
 ///
 /// ```
+/// # #[cfg(feature = "sqlite")] mod example {
 /// # use whit_sqlite::{Config, Database};
 /// # use whit_sync::{Engine, OutboxScheduled, SCHEMA};
-/// # fn main() -> whit_sqlite::Result<()> {
+/// # pub fn main() -> whit_sqlite::Result<()> {
 /// # let dir = tempfile::tempdir().unwrap();
 /// let engine = Engine::default();
 /// let db = Database::open(dir.path().join("app.db"), Config::default(), &[SCHEMA])?
 ///     .on_signal::<OutboxScheduled>(engine.waker());
 /// # Ok(())
 /// # }
+/// # }
+/// # fn main() { #[cfg(feature = "sqlite")] example::main().unwrap(); }
 /// ```
 pub struct Engine {
     shared: Arc<Shared>,
