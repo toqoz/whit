@@ -5,6 +5,10 @@ on:
     paths:
       - 'sync/src/driver.rs'
       - 'sync/src/lib.rs'
+      - 'sync/src/scan.rs'
+      - 'sync/src/storage.rs'
+      - 'sync/src/memory.rs'
+      - 'sync/src/sqlite.rs'
       - 'sync/src/driver/**'
       - 'sync/model/**'
       - 'query/rust/whit-query/src/**'

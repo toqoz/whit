@@ -15,6 +15,8 @@ example, and runs formatting checks, Clippy and tests for the main workspace,
 Catalog and the OpenTelemetry example. It also builds a standalone UniFFI
 fixture with Whit Build. The core tests use explicit timestamps and controlled
 completion order. They need no mobile SDK or running network service.
+It also tests Whit Sync without its `sqlite` feature and checks that build
+for `wasm32-unknown-unknown`, adding that target through rustup.
 
 To exercise the Swift and Kotlin clients ten times each, install the
 [Catalog dependencies](examples/catalog/README.md#run-the-contract-checks)
@@ -98,6 +100,7 @@ The checks also write outside this checkout.
 | `~/Library/Containers/dev.whit.catalog` and `dev.whit.catalog.macuitests.xctrunner` | `catalog-macos` | The sandboxed files of the Mac app and its test runner |
 | `~/.gradle` | `input-android` | Gradle itself and the libraries of the build |
 | `~/.rustup` | `catalog-ios`, `catalog-macos`, `canvas-ios`, `input-ios`, `input-android` | The `aarch64-apple-ios`, `aarch64-apple-ios-sim`, `x86_64-apple-ios`, `x86_64-apple-darwin` and `aarch64-linux-android` targets, added on the first run |
+| `~/.rustup` | `rust` | The `wasm32-unknown-unknown` target, added by `check.sh` |
 | An iPhone simulator named whit-ci-iphone | `catalog-ios`, `canvas-ios`, `restore-iphone` | Created by the first check and left booted, with the Catalog and RestoreLab apps and their UI test runners |
 | An iPad simulator named whit-ci-ipad | `restore-ipad` | The same for the RestoreLab app |
 | An iPhone simulator named Whit Japanese input | `input-ios` | Created with a Japanese keyboard and deleted afterwards |
@@ -198,7 +201,7 @@ refresh, foreground or reconnect, successful pushes, and pulls that
 succeed, defer or fail transiently. It assumes time advances, available
 jobs can start and running jobs complete. It checks the returned job
 and wake time, including polls that start nothing. The existing worker,
-SQLite and randomized tests cover behavior outside this model.
+outbox and randomized tests cover behavior outside this model.
 
 Five [additional models](sync/src/driver/model/scenarios.rs) each explore
 one account with manual refresh and new writes, including requests during
@@ -216,8 +219,11 @@ fails the test.
 | Combined | Every event and outcome above in one graph, with the connection and the credentials replaced independently. A push or sync cut short by an outage, refusal or interruption keeps its failure count and deadline. Reconnecting clears push and pull retries, and a pending pull retry runs at once. Delivery and retry deadlines are owed unless credentials are refused. |
 
 The [Runner model](sync/src/driver/model/runner.rs) drives the real Driver,
-Runner and SQLite outbox together the way the standard Worker runs a job, so
-every report comes from an actual batch. Two keys, a scan limit of one and
+Runner and outbox together the way the standard Worker runs a job, so
+every report comes from an actual batch. It runs over SQLite and over rows
+in memory, and the two graphs must have the same size: the outbox's
+decisions, in `sync/src/lib.rs` and [the scan](sync/src/scan.rs), do not
+depend on the store. Two keys, a scan limit of one and
 budgets for writes, delivery and pull faults, a remote removal, a refresh and
 a resume. Inputs and one-second ticks can also arrive while a delivery waits
 for its reply or a pull runs. A step can also drop a delivery unsettled. A
@@ -225,7 +231,8 @@ reference history tracks writes and replies on its own. It checks that no delive
 started for nothing at one instant, the Driver is never idle while a write or
 refresh is owed, every write is delivered or removed, every refresh pulls, and
 the Runner forgets retries of removed rows. A wider configuration with both
-scan limits takes about two minutes in release:
+scan limits takes about two minutes in release over SQLite, and seconds in
+memory:
 
 ```sh
 cargo test --release -p whit-sync --lib driver::model::runner -- --ignored --nocapture
@@ -265,7 +272,7 @@ not observe the return value of a poll that starts no work.
 
 The [Sync mutations workflow](.github/workflows/sync-mutations.yml) runs the
 second command on Linux with stable Rust for PRs touching the Driver, its
-models, the Runner, the Query Store and its pagers, the Canvas Presenter, Whit Machine or that workflow. The
+models, the Runner, the outbox's scan and its stores, the Query Store and its pagers, the Canvas Presenter, Whit Machine or that workflow. The
 [Sync shuttle workflow](.github/workflows/sync-shuttle.yml) runs the thread
 interleavings for PRs touching the worker. TLC remains a local check.
 
