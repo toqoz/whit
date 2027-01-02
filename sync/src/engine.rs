@@ -128,7 +128,9 @@ impl Shared {
 ///
 /// The deadlines of failed deliveries and jobs live in memory. A new
 /// engine starts with a push, which sends every request an earlier one
-/// left frozen, as a new process does.
+/// left frozen, as a new process does. Give the new engine's
+/// [`waker`](Self::waker) to the store again: the store still holds the
+/// one of the engine that is gone.
 pub struct AsyncEngine {
     shared: Arc<Shared>,
 }
@@ -181,9 +183,12 @@ impl AsyncEngine {
     /// one starts. A panic is not caught here: many hosts of this engine
     /// cannot unwind. Build a new engine after one, on the same store.
     /// Dropping the future ends the sync as a stop does, except that a
-    /// step in progress is abandoned where it waits.
+    /// step in progress is abandoned where it waits. The handles then
+    /// report no job and ignore requests.
     pub async fn run(self, sleep: impl Sleep, mut handler: impl AsyncHandler) {
         let shared = &*self.shared;
+        // However this future ends, nothing runs afterwards.
+        let _ended = Ended(shared);
         loop {
             let (job, kind) = match shared.next() {
                 (Todo::End, _) => return,
@@ -202,6 +207,18 @@ impl AsyncEngine {
                 .on_event(Event::Completed(job, report), now);
             handler.finished(report, &batch);
         }
+    }
+}
+
+/// Marks the engine as stopped when its future ends or is dropped, so
+/// that no handle reports a job that nothing is running.
+struct Ended<'a>(&'a Shared);
+
+impl Drop for Ended<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.lock();
+        state.lifecycle = Lifecycle::Stopped;
+        state.waiting = None;
     }
 }
 

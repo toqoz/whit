@@ -7,8 +7,10 @@ use crate::{
 };
 use std::cell::{Cell, Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
+
+type Notice = Arc<dyn Fn() + Send + Sync>;
 
 /// A row of the queue or of the quarantine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,7 +36,7 @@ pub struct Memory<A = ()> {
     state: Mutex<(A, Rows)>,
     /// Held for a whole write, so writes run one at a time.
     writer: Mutex<()>,
-    scheduled: Option<Box<dyn Fn() + Send + Sync>>,
+    scheduled: Mutex<Option<Notice>>,
 }
 
 impl<A: Default> Default for Memory<A> {
@@ -48,15 +50,28 @@ impl<A> Memory<A> {
         Self {
             state: Mutex::new((app, Rows::default())),
             writer: Mutex::new(()),
-            scheduled: None,
+            scheduled: Mutex::new(None),
         }
     }
 
     /// Call `handler` after each committed write that registered new work,
     /// once the store is free again. A rollback calls nothing.
-    pub fn on_scheduled(mut self, handler: impl Fn() + Send + Sync + 'static) -> Self {
-        self.scheduled = Some(Box::new(handler));
+    pub fn on_scheduled(self, handler: impl Fn() + Send + Sync + 'static) -> Self {
+        self.notify(handler);
         self
+    }
+
+    /// Replace the handler of [`Memory::on_scheduled`], for example with
+    /// the waker of a new engine on this store. The earlier handler is
+    /// not called again.
+    pub fn notify(&self, handler: impl Fn() + Send + Sync + 'static) {
+        *self.notice() = Some(Arc::new(handler));
+    }
+
+    fn notice(&self) -> std::sync::MutexGuard<'_, Option<Notice>> {
+        self.scheduled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     #[cfg(test)]
@@ -105,7 +120,9 @@ impl<A: Clone> Store for Memory<A> {
         *self.state.lock().unwrap_or_else(PoisonError::into_inner) =
             (tx.app.into_inner(), tx.rows.into_inner());
         drop(writer);
-        if scheduled && let Some(handler) = &self.scheduled {
+        // Called outside the lock, so the handler can replace itself.
+        let handler = self.notice().clone();
+        if scheduled && let Some(handler) = handler {
             handler();
         }
         Ok(value)
@@ -325,9 +342,13 @@ impl<V> Default for AsyncMemory<V> {
 impl<V> AsyncMemory<V> {
     /// As [`Memory::on_scheduled`].
     pub fn on_scheduled(self, handler: impl Fn() + Send + Sync + 'static) -> Self {
-        Self {
-            memory: self.memory.on_scheduled(handler),
-        }
+        self.notify(handler);
+        self
+    }
+
+    /// As [`Memory::notify`].
+    pub fn notify(&self, handler: impl Fn() + Send + Sync + 'static) {
+        self.memory.notify(handler);
     }
 
     /// The same rows without waiting and without declarations, to set up
