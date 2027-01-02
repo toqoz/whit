@@ -6,11 +6,12 @@
 use super::diagnostics;
 use super::storage::AsyncTx;
 use super::{
-    Ask, AsyncStore, Attempt, Backend, Batch, Declare, Declared, Delivery, Outbox, OutboxKey, Pull,
-    Push, Read, Reserved, Scan, SyncTx, decode_checkpoint, encode_checkpoint, invalid, scan,
-    store_checkpoint, stored_checkpoint,
+    Ask, AsyncStore, Attempt, Backend, Batch, Declare, Declared, Delivery, Entry, Outbox,
+    OutboxKey, Pull, Push, Read, Reservation, Reserved, Scan, SyncTx, Taken, decode_checkpoint,
+    encode_checkpoint, invalid, scan, store_checkpoint, stored_checkpoint,
 };
 use serde::{Serialize, de::DeserializeOwned};
+use std::cell::Cell;
 
 type Fault<S> = <<S as AsyncStore>::Backend as Backend>::Error;
 
@@ -42,6 +43,8 @@ impl<K: OutboxKey, R: Serialize + DeserializeOwned> Outbox<K, R> {
             push,
             batch,
             scan: Scan::new(self.name),
+            seeking: false,
+            taken: Cell::new(None),
         }
     }
 }
@@ -53,6 +56,32 @@ pub struct AsyncDeliveries<'a, K, R, S, P> {
     push: &'a P,
     batch: &'a mut Batch,
     scan: Scan<K>,
+    /// A call of `next` is looking for a request. It stays true if the
+    /// caller drops that call while it waits.
+    seeking: bool,
+    /// The outcome of the reservation in progress, noted when the store
+    /// ran it, if that outcome took the row out of the queue.
+    taken: Cell<Option<Taken>>,
+}
+
+/// A scan never changes the batch while it waits: it does so right after
+/// an answer of the store, in one piece. What a dropped call of `next`
+/// still knew is kept here, and goes to the batch with the next call or,
+/// if there is none, now.
+impl<K, R, S, P> Drop for AsyncDeliveries<'_, K, R, S, P> {
+    fn drop(&mut self) {
+        if !self.seeking {
+            return;
+        }
+        // The queue was not scanned to its end. The run has to say so,
+        // whatever any other scan of it does.
+        self.batch.unfinished = true;
+        if let Some(taken) = self.taken.take() {
+            // The store ran this reservation, so count what it did. Only
+            // `Push::on_prepare_rejected` is not told any more.
+            let _ = self.scan.reserved::<R>(self.batch, taken.outcome());
+        }
+    }
 }
 
 impl<K, R, S, P> AsyncDeliveries<'_, K, R, S, P>
@@ -64,25 +93,20 @@ where
 {
     /// The returned delivery borrows this scan until settled or dropped.
     ///
-    /// The caller can drop this future while it waits. Nothing is lost
-    /// by that: the next call goes on where this one was, and a run that
-    /// ends without another call reports that it left work behind, as
-    /// [`Batch::exhausted`] does for a scan budget.
+    /// The caller can drop this future while it waits, and call `next`
+    /// again. The scan then goes on where it was and decides what it
+    /// would have decided, also if the store had already saved a
+    /// reservation. If the scan itself is dropped instead, the run
+    /// reports [`Batch::exhausted`], so that the driver starts another.
     pub async fn next(&mut self) -> Result<Option<Delivery<'_, Self, K, R>>, S::Error> {
         // A span is entered for each synchronous part only, never across
         // a wait.
         #[cfg(feature = "tracing")]
         let phase = self.batch.span();
-        // After a caller gave up on a reservation, the row it was for is
-        // not a failed delivery: this call asks for it again.
-        if !self.scan.interrupted() {
-            self.batch.back_off_unsettled();
-        }
-        // True for as long as the scan is under way. It stays true if the
-        // caller gives up before the scan has an answer.
-        self.batch.interrupted = true;
+        self.batch.back_off_unsettled();
+        self.seeking = true;
         let found = self.find().await;
-        self.batch.interrupted = false;
+        self.seeking = false;
         let Some((key, attempt)) = found? else {
             return Ok(None);
         };
@@ -97,18 +121,20 @@ where
         }))
     }
 
-    /// The next request to send, frozen in the store.
+    /// The next request to send, frozen in the store. Every change to the
+    /// batch is made between two waits, never across one.
     async fn find(&mut self) -> Result<Option<(K, Attempt<R>)>, S::Error> {
         #[cfg(feature = "tracing")]
         let phase = self.batch.span();
         let name = self.queue.name;
         loop {
-            match self.scan.ask(self.batch) {
+            let outcome = match self.scan.ask(self.batch) {
                 Ask::Done => return Ok(None),
                 Ask::Boundary => {
                     let rows = vec![Read::Last { queue: name.into() }];
                     let through = self.store.read(rows, |tx| tx.last(name)).await?;
                     self.scan.bounded(through);
+                    continue;
                 }
                 Ask::Page { after, through } => {
                     let page = Read::Page {
@@ -123,32 +149,65 @@ where
                     if !more.map_err(Fault::<S>::from)? {
                         return Ok(None);
                     }
+                    continue;
                 }
-                Ask::Reserve => {
-                    let key = self.scan.reserving();
-                    let needs = self.push.prepare_needs(key).and(self.queue.row(key));
-                    let reserve = |tx: &AsyncTx<'_, S>| self.queue.reserve(tx, key, self.push);
-                    // If the caller gives up here, the scan still knows
-                    // the row and asks for it again.
-                    let outcome = match self.store.write(needs, reserve).await {
-                        Ok(outcome) => outcome,
-                        Err(error) => {
-                            self.scan.refused(self.batch);
-                            return Err(error);
-                        }
-                    };
-                    #[cfg(feature = "tracing")]
-                    let _entered = phase.enter();
-                    match self.scan.reserved(self.batch, outcome) {
-                        Reserved::Deliver(key, attempt) => return Ok(Some((key, attempt))),
-                        // A panic here is not caught: the host rebuilds
-                        // its core, and the next one replays the queue.
-                        Reserved::Rejected(reason) => self.push.on_prepare_rejected(reason),
-                        Reserved::Skipped => {}
-                    }
-                }
+                Ask::Reserve => match self.recovered().await? {
+                    Some(outcome) => outcome,
+                    None => self.reserve().await?,
+                },
+            };
+            #[cfg(feature = "tracing")]
+            let _entered = phase.enter();
+            match self.scan.reserved(self.batch, outcome) {
+                Reserved::Deliver(key, attempt) => return Ok(Some((key, attempt))),
+                // A panic here is not caught: the host rebuilds its
+                // core, and the next one replays the queue.
+                Reserved::Rejected(reason) => self.push.on_prepare_rejected(reason),
+                Reserved::Skipped => {}
             }
         }
+    }
+
+    /// Reserve the row the scan asked for. The store may run and save the
+    /// reservation although the caller drops this future. An outcome that
+    /// cannot be found again is therefore noted as the store runs it.
+    async fn reserve(&mut self) -> Result<Reservation<R>, S::Error> {
+        let key = self.scan.reserving();
+        let needs = self.push.prepare_needs(key).and(self.queue.row(key));
+        let taken = &self.taken;
+        let reserve = |tx: &AsyncTx<'_, S>| {
+            let outcome = self.queue.reserve(tx, key, self.push)?;
+            taken.set(Taken::of(&outcome));
+            Ok(outcome)
+        };
+        let outcome = self.store.write(needs, reserve).await;
+        // The answer is here, so the note has done its part.
+        self.taken.set(None);
+        if outcome.is_err() {
+            self.scan.refused();
+        }
+        outcome
+    }
+
+    /// The outcome of a reservation whose answer an earlier call never
+    /// got, if the store saved it: the row is then no longer what was
+    /// reserved. `None` to reserve as usual.
+    async fn recovered(&mut self) -> Result<Option<Reservation<R>>, S::Error> {
+        if self.taken.get().is_none() {
+            return Ok(None);
+        }
+        let (seq, revision) = self.scan.reserving_id();
+        let row = self
+            .store
+            .read(vec![Read::Row(seq)], |tx| tx.get(seq))
+            .await?;
+        let same = |row: Entry| row.frozen.map_or(row.revision, |frozen| frozen.revision);
+        let taken = self.taken.take();
+        if row.map(same) == Some(revision) {
+            // Nothing was saved. Prepare the row again.
+            return Ok(None);
+        }
+        Ok(taken.map(Taken::outcome))
     }
 }
 

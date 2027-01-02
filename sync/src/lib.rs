@@ -21,7 +21,7 @@ pub use driver::{
 };
 pub use engine::{AsyncEngine, AsyncHandle, AsyncHandler, Sleep};
 pub use pull::Pull;
-use scan::{Ask, Reserved, Scan};
+use scan::{Ask, Reserved, Scan, Taken};
 #[cfg(feature = "sqlite")]
 pub use sqlite::{OutboxScheduled, SCHEMA, Sqlite};
 use storage::invalid;
@@ -432,7 +432,7 @@ where
                     let outcome = match outcome {
                         Ok(outcome) => outcome,
                         Err(error) => {
-                            self.scan.refused(self.batch);
+                            self.scan.refused();
                             return Err(error);
                         }
                     };
@@ -595,8 +595,9 @@ pub struct Batch {
     scan_limit: Option<u32>,
     scans: HashMap<&'static str, u32>,
     exhausted: bool,
-    /// An awaited scan was under way when its caller gave up.
-    interrupted: bool,
+    /// The caller of an awaited scan gave it up before it had scanned its
+    /// queue. Nothing in this run takes that back.
+    unfinished: bool,
     clock: Option<Deadlines>,
 }
 
@@ -626,7 +627,7 @@ impl Batch {
     /// caller of an awaited scan gave up while it was under way. Schedule
     /// a fresh run after the driver finishes. This does not guarantee backlog.
     pub fn exhausted(&self) -> bool {
-        self.exhausted || self.interrupted
+        self.exhausted || self.unfinished
     }
 
     /// The earliest alarm the runner holds for a failed delivery,

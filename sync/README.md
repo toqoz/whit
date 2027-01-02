@@ -580,16 +580,24 @@ engine.run(Timer, Notes).await; // until handle.stop()
 - **Panics.** The engine catches none, since such a host often cannot
   unwind. After a panic, build a new engine on the same store.
 - **Stopping.** `stop` lets the running step finish and starts no other.
-  Dropping the future of `run` abandons the step where it waits. The
-  handles then report no job and ignore requests.
+  `is_syncing` stays true until that step has finished and its job is
+  reported, and the future of `run` then ends. Dropping that future
+  abandons the step where it waits. Either way the handles report no
+  job from then on and ignore requests.
 - **Giving up a wait.** A host can drop any future of this path where
-  it waits, for example for a timeout. A dropped `next` loses no
-  request: call `next` again and the scan goes on where it was, also if
-  the store had already frozen a request for it. A run that ends
-  instead reports `Batch::exhausted`, so the driver starts another. A
-  dropped `settle` or `checkpoint` may or may not have been saved. The
-  request stays frozen and is sent again after a backoff, as an
-  unsettled delivery is. A request is never frozen twice.
+  it waits, for example for a timeout.
+  - A dropped `next`: call `next` again, and the scan goes on where it
+    was. It sends, counts and reports what it would have, also if the
+    store had already saved a reservation for the dropped call.
+  - A scan dropped before it has scanned its queue, which is an
+    `AsyncDeliveries` dropped after a dropped `next`: the run reports
+    `Batch::exhausted`, whatever its other scans do, so the driver
+    starts another job. A reservation that the store had saved is
+    counted. Only `Push::on_prepare_rejected` is not called for it.
+  - A dropped `settle` or `checkpoint` may or may not have been saved.
+    The request stays frozen and is sent again after a backoff, as an
+    unsettled delivery is.
+  - A request is never frozen twice.
 
 The same inputs give the same requests in the same order, and leave the
 same rows, with an awaited store as with a synchronous one. The
