@@ -54,13 +54,12 @@ fn encode<R: Serialize, E: From<Error>>(value: &R) -> Result<Vec<u8>, E> {
     serde_json::to_vec(value).map_err(|_| Error::Invalid("cannot encode operation").into())
 }
 
-/// Fails unless the row still holds the request this delivery froze.
-fn held<T: SyncTx>(tx: &T, seq: i64, revision: i64, owner: &str) -> Result<(), T::Error> {
+/// Whether the row still holds the request this delivery froze. A read
+/// that fails says nothing about that, so its error is returned as it is.
+fn held<T: SyncTx>(tx: &T, seq: i64, revision: i64, owner: &str) -> Result<bool, T::Error> {
     let frozen = tx.get(seq)?.filter(|row| row.owner == owner);
-    match frozen.and_then(|row| row.frozen) {
-        Some(frozen) if frozen.revision == revision => Ok(()),
-        _ => Err(Error::Invalid("delivery is no longer queued").into()),
-    }
+    let frozen = frozen.and_then(|row| row.frozen);
+    Ok(frozen.is_some_and(|frozen| frozen.revision == revision))
 }
 
 /// K names persisted rows through [`OutboxKey`]. R is a persisted wire
@@ -441,7 +440,9 @@ where
         let (seq, revision) = (self.attempt.seq, self.attempt.revision);
         let owner = self.pending.push.owner();
         let (format, bytes) = self.pending.store.read(|tx| {
-            held(tx, seq, revision, owner)?;
+            if !held(tx, seq, revision, owner)? {
+                return Err(Error::Invalid("delivery is no longer queued").into());
+            }
             tx.checkpoint(seq)
         })?;
         match (format, bytes) {
@@ -477,7 +478,7 @@ where
         let owner = self.pending.push.owner();
         self.pending.store.write(|tx| {
             // Progress in another format is never overwritten.
-            let current = held(tx, seq, revision, owner).is_ok();
+            let current = held(tx, seq, revision, owner)?;
             let (format, _) = tx.checkpoint(seq)?;
             if !current || format.is_some_and(|format| format != version) {
                 return Err(invalid::<S::Backend, _>("stale or unsupported checkpoint"));
