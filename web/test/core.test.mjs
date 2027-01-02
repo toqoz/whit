@@ -276,17 +276,18 @@ test(`one tab at a time without SharedWorker in ${engine}`, { timeout: 60000 }, 
     const e = await open('host=dedicated')
     await state(e, 'elsewhere')
     // Only the worker of that generation ends, just before it commits.
-    const lost = b.evaluate(held => app.send('own', 'k', 'owner', { die: 'before', only: held }), held)
+    const lost = b.evaluate(held => app.send('own', 'k', undefined, { die: 'before', only: held }), held)
     await state(e, 'active')
     // The tab whose worker ended is second now. Nothing moves its command to the new holder.
-    assert.equal(await lost, 'elsewhere: applied=undefined')
+    assert.match(await lost, /^elsewhere: applied=undefined opId=\d+\.\d+$/)
+    const opId = (await b.evaluate(() => app.unknown())).at(-1)
     await state(b, 'elsewhere')
     assert.equal(await e.evaluate(() => app.stored('own')), undefined)
     // Any tab that kept the input and the opId can send it again, and it is applied once.
-    assert.equal(await e.evaluate(() => app.send('own', 'k', 'owner')), 'k')
+    assert.equal(await e.evaluate(opId => app.send('own', 'k', opId), opId), 'k')
     await e.close()
     await state(b, 'active')
-    assert.equal(await b.evaluate(() => app.send('own', 'k', 'owner')), 'rejected: applied=true')
+    assert.equal(await b.evaluate(opId => app.send('own', 'k', opId), opId), 'k')
     assert.equal(await b.evaluate(() => app.stored('own')), 'k')
   })
   await t.test('a holder that answered and then stopped is replaced by the tab that returns', async () => {
@@ -351,7 +352,7 @@ test(`a core outside any worker in ${engine}`, { timeout: 60000 }, async t => {
   const page = await open()
   const result = await page.evaluate(async () => (await import('/test/core/inline.ts')).inline())
   assert.deepEqual(result, {
-    one: 'x', twice: 'x', again: 'x', refused: 'rejected: refused', late: 'StaleGeneration', after: 'xy',
+    one: 'x', refused: 'rejected: refused', late: 'StaleGeneration', after: 'xy',
     seen: [{ id: 'n', text: 'xy' }], generations: [0, 2], old: 'outdated'
   })
   assert.deepEqual(errors, [])
@@ -388,82 +389,87 @@ test(`the account and its generation in ${engine}`, { timeout: 60000 }, async t 
   }
 })
 
-test(`what a tab hears about its commands in ${engine}`, { timeout: 60000 }, async t => {
+test(`what a tab hears about its commands in ${engine}`, { timeout: 120000 }, async t => {
+  const unknown = reason => ({ reason, applied: 'undefined' })
+  const refused = { reason: 'rejected', applied: 'false' }
   await t.test('a command applied before a lost reply is not called unapplied when the storage then fails', async () => {
     assert.deepEqual(await inPage(t, 'resentIntoFailure'), {
-      first: { reason: 'rejected', applied: 'undefined' }, stored: 'x', again: 'x', after: 'x'
+      first: unknown('rejected'), stored: 'x', again: 'x', after: 'x'
     })
   })
-  await t.test('a command whose outcome is unknown stays unknown when the tab asks again as a second tab', async () => {
-    const unknown = { reason: 'elsewhere', applied: 'undefined' }
-    assert.deepEqual(await inPage(t, 'unknownStaysUnknown'), { first: unknown, again: unknown, stored: 'X' })
+  await t.test('a command whose outcome is unknown stays unknown for a tab that is second', async () => {
+    assert.deepEqual(await inPage(t, 'unknownStaysUnknown'), {
+      first: unknown('elsewhere'), again: unknown('elsewhere'), there: 'X', stored: 'X'
+    })
   })
   await t.test('a reply the core cannot post still settles the promise, and the command is applied once', async () => {
     assert.deepEqual(await inPage(t, 'replyCannotBePosted'), {
-      first: { reason: 'timeout', applied: 'undefined' }, again: 'B', stored: 'B', state: 'active', cannotSay: true
+      first: unknown('timeout'), again: 'B', stored: 'B', state: 'active', cannotSay: true
     })
   })
   await t.test('a refusal holds for a later copy of the command that crosses it', async () => {
-    assert.deepEqual(await inPage(t, 'refusalCrossesResend'), {
-      sent: { reason: 'rejected', applied: 'false' }, stored: null
-    })
+    assert.deepEqual(await inPage(t, 'refusalCrossesResend'), { sent: refused, stored: null })
   })
   for (const failing of [false, true]) {
     const when = failing ? ', while the storage fails' : ''
-    await t.test(`a result another tab fetched is not applied again for the tab still waiting${when}`, async () => {
-      assert.deepEqual(await inPage(t, 'settledByAnotherTab', failing), {
-        other: 'X', first: { reason: 'rejected', applied: 'true' }, stored: 'X'
+    await t.test(`another tab asks by opId, and no tab makes the core apply the command again${when}`, async () => {
+      assert.deepEqual(await inPage(t, 'retriedByAnotherTab', failing), {
+        lost: unknown('timeout'), other: 'X', own: 'X', next: 'XY', late: unknown('timeout'), stored: 'XY'
+      })
+    })
+  }
+  await t.test('a sender\'s numbers decide: the same pair is the same command for every tab', async () => {
+    assert.deepEqual(await inPage(t, 'senderNumbers'), {
+      seen: [
+        'result 2 ok b', 'result 1 applied=false', 'result 2 ok b', 'result 2 ok b',
+        'result 2 applied=null', 'result 3 ok bc', 'result 1 applied=untouched'
+      ],
+      other: ['result 3 ok bc', 'result 3 ok bc'],
+      stored: 'bc'
+    })
+  })
+  await t.test('a sender idle for less than the retention is kept', async () => {
+    assert.deepEqual(await inPage(t, 'clocks', 'short of the retention'), {
+      lost: unknown('timeout'), again: 'X', next: 'XY', stored: 'XY'
+    })
+  })
+  for (const move of ['past the retention', 'past it and back']) {
+    await t.test(`a clock moved ${move} retires the sender, and its command is not applied again`, async () => {
+      assert.deepEqual(await inPage(t, 'clocks', move), {
+        lost: unknown('timeout'), again: unknown('rejected'), next: 'XY', stored: 'XY'
       })
     })
   }
   await t.test('refusals that all arrive late still settle the promise', async () => {
-    assert.deepEqual(await inPage(t, 'lateRefusals'), { reason: 'rejected', applied: 'false' })
+    assert.deepEqual(await inPage(t, 'lateRefusals'), refused)
   })
   await t.test('a check of the model that throws refuses the command', async () => {
-    assert.deepEqual(await inPage(t, 'checkThrows'), { reason: 'rejected', applied: 'false' })
+    assert.deepEqual(await inPage(t, 'checkThrows'), refused)
   })
-  for (const chosen of [true, false]) {
-    await t.test(`one send is not applied twice when its record grows old before the tab sends again, ${chosen ? 'with an opId' : 'without'}`, async () => {
-      assert.deepEqual(await inPage(t, 'resendPastRetention', chosen), {
-        sent: { reason: 'timeout', applied: 'undefined' }, stored: 'X'
-      })
+  await t.test('a rejection names the command to ask about again, and no other name is taken', async () => {
+    assert.deepEqual(await inPage(t, 'opIdOnError'), {
+      applied: 'undefined', named: true, again: 'x', foreign: 'TypeError', stored: 'x'
     })
-  }
-  for (const clock of ['wall', 'steady']) {
-    await t.test(`a tab that stood still by its ${clock} clock gives a command up and posts nothing`, async () => {
-      assert.deepEqual(await inPage(t, 'stoodStill', clock), {
-        sent: { reason: 'timeout', applied: 'undefined' }, late: 0, stored: 'X'
-      })
-    })
-  }
-  await t.test('a rejection names the opId to send again', async () => {
-    assert.deepEqual(await inPage(t, 'opIdOnError'), { applied: 'undefined', again: 'x', stored: 'x' })
   })
   await t.test('a command due to be sent again does not spin a timer while the tab has no core', async () => {
-    assert.deepEqual(await inPage(t, 'idleTimers'), { sent: { reason: 'timeout', applied: 'undefined' }, few: true })
+    assert.deepEqual(await inPage(t, 'idleTimers'), { sent: unknown('timeout'), few: true })
   })
-  await t.test('the model cannot read or write the tables of the core', async () => {
-    const refused = { reason: 'rejected', applied: 'false' }
+  await t.test('the model cannot read or write the tables of the core, also when it hides that it tried', async () => {
     assert.deepEqual(await inPage(t, 'reservedTables'), {
-      once: 'X', declared: refused, undeclared: refused, again: { reason: 'rejected', applied: 'true' },
-      stored: 'X', ops: 'nothing'
-    })
-  })
-  await t.test('a command is remembered for the retention and no longer', async () => {
-    assert.deepEqual(await inPage(t, 'retention'), {
-      first: 'X', before: { reason: 'rejected', applied: 'true' }, after: 'XX', stored: 'XX', kept: 0
+      once: 'X', declared: refused, loudly: refused, quietly: refused, after: 'XY', stored: 'XY',
+      listed: 'nothing', peeked: 'nothing'
     })
   })
   await t.test('a command ends at its deadline or when it is cancelled, after asking more and more slowly', async () => {
     assert.deepEqual(await inPage(t, 'deadlines'), {
-      unanswered: { reason: 'timeout', applied: 'false' },
-      lost: { reason: 'timeout', applied: 'undefined' }, again: 'x', stored: 'x',
+      unanswered: { reason: 'timeout', applied: 'false', opId: 'undefined' },
+      lost: unknown('timeout'), again: 'x', stored: 'x',
       already: { reason: 'cancelled', applied: 'false' }, cancelled: { reason: 'cancelled', applied: 'false' },
       commands: 6, inquiries: true, slower: true
     })
   })
   await t.test('a command the model refused was not applied', async () => {
-    assert.deepEqual(await inPage(t, 'refusedByModel'), { reason: 'rejected', applied: 'false' })
+    assert.deepEqual(await inPage(t, 'refusedByModel'), refused)
   })
   await t.test('a command sent from a status listener follows the ones already waiting', async () => {
     assert.deepEqual(await inPage(t, 'orderAtWelcome'), { a: 'A', b: 'AB', stored: 'AB' })
@@ -479,15 +485,17 @@ test(`limits at the boundary in ${engine}`, { timeout: 60000 }, async t => {
   await t.test('the core answers only well-formed messages', async () => {
     assert.deepEqual(await inPage(t, 'malformed'), {
       seen: [
-        'welcome', 'result absent applied=untouched', 'result nan applied=untouched',
-        'result number applied=untouched', 'result large applied=untouched', 'result good ok', 'pong'
+        // Number 1 twice: once with a bad `settled`, once without a command.
+        'welcome', 'result 1 applied=untouched', 'result 1 applied=untouched', 'result 2 applied=untouched',
+        'result 3 applied=untouched', 'result 4 applied=untouched', 'result 5 ok x', 'pong'
       ],
       stored: 'x'
     })
   })
   await t.test('the core keeps a bounded number of commands waiting for one tab', async () => {
     assert.deepEqual(await inPage(t, 'corePending'), {
-      early: ['c applied=untouched'], seen: ['c applied=untouched', 'a ok', 'b ok'], stored: 'ab'
+      early: ['result 3 applied=untouched'],
+      seen: ['result 3 applied=untouched', 'result 1 ok a', 'result 2 ok ab'], stored: 'ab'
     })
   })
   await t.test('a tab refuses what it cannot send and leaves no promise waiting', async () => {
@@ -501,13 +509,9 @@ test(`limits at the boundary in ${engine}`, { timeout: 60000 }, async t => {
     const all = Array(6).fill('RangeError')
     assert.deepEqual(await inPage(t, 'badLimits'), { tab: all, core: all })
   })
-  await t.test('a deadline must be at most half the retention', async () => {
-    const all = ['RangeError', 'RangeError']
-    assert.deepEqual(await inPage(t, 'badWindows'), { tab: all, core: all })
-  })
-  await t.test('a timeout must be a positive, finite time', async () => {
-    const all = Array(4).fill('RangeError')
-    assert.deepEqual(await inPage(t, 'badTimeouts'), { tab: all, core: all })
+  await t.test('a time must be a whole number of milliseconds above zero, for the tab and the core alike', async () => {
+    const all = Array(6).fill('RangeError')
+    assert.deepEqual(await inPage(t, 'badTimeouts'), { timeout: all, deadline: all, holderTimeout: all, retention: all })
   })
 })
 
@@ -528,16 +532,18 @@ test(`a command without a reply, sent again after every tab closed in ${engine}`
   const old = await open('build=1')
   await state(old, 'active')
   await old.evaluate(() => { app.faults.dropResults = true })
-  const lost = old.evaluate(() => app.send('n', 'X', 'retry'))
-  await eventually(() => old.evaluate(() => app.commits()), commits => commits.length === 1)
+  const lost = old.evaluate(() => app.send('n', 'X'))
+  await eventually(() => old.evaluate(() => app.stored('n')), stored => stored === 'X')
   const next = await open('build=2')
   await Promise.all([state(next, 'active'), state(old, 'outdated')])
-  assert.equal(await lost, 'outdated: applied=undefined')
+  assert.match(await lost, /^outdated: applied=undefined opId=\d+\.\d+$/)
+  // The app keeps the command's name with its input, as it would in a draft.
+  const opId = (await old.evaluate(() => app.unknown())).at(-1)
   await Promise.all([old.close(), next.close()])
   const last = await open('build=3')
   await state(last, 'active')
   // The tabs that could have had the reply are gone. The record of the command is not.
-  assert.equal(await last.evaluate(() => app.send('n', 'X', 'retry')), 'X')
+  assert.equal(await last.evaluate(opId => app.send('n', 'X', opId), opId), 'X')
   await lists(last, 'n=X')
   assert.deepEqual(errors, [])
 })
@@ -560,8 +566,8 @@ async function workerRace(t, seed) {
   const next = random(seed)
   const pick = items => items[Math.floor(next() * items.length)]
   const dedicated = seed % 4 === 3
-  // With few results remembered, a tab soon forgets one and has to ask the core.
-  const query = `${dedicated ? 'host=dedicated&' : ''}${next() < 0.4 ? 'pending=4&' : ''}deadline=6000&retention=60000&`
+  // Some schedules let a tab have only a few commands waiting.
+  const query = `${dedicated ? 'host=dedicated&' : ''}${next() < 0.4 ? 'pending=4&' : ''}deadline=1500&retention=60000&`
   const log = []
   const seats = []
   const commands = []
@@ -575,22 +581,20 @@ async function workerRace(t, seed) {
     log.push(`open a tab of build ${build}`)
     return created
   }
-  /** How often the clocks passed the time the cores keep a record. */
-  let era = 0
   const send = (seat, command) => {
     command.waiting++
-    command.eras.add(era)
-    log.push(`send ${command.opId ?? command.token}`)
+    log.push(`send ${command.token}${command.opId ? ` again as ${command.opId}` : ''}`)
     seat.page.evaluate(([token, opId, refuse, poke]) =>
       app.send('n', token, opId ?? undefined, { refuse, ...(poke ? { poke } : {}) }),
     [command.token, command.opId, command.refuse, command.poke])
       // The tab closed with the command waiting.
       .catch(() => 'closed: applied=undefined')
       .then(outcome => {
-        if (outcome.endsWith('applied=false')) command.refused = true
-        // Applied, though with `applied=true` the result went to another tab.
-        else if (outcome.endsWith('applied=true') || !outcome.includes('applied=')) command.applied = true
-        log.push(`${command.opId ?? command.token}: ${outcome}`)
+        if (outcome.includes('applied=false')) command.refused = true
+        else if (!outcome.includes('applied=')) command.applied = true
+        // A rejection that cannot say names the command, for any tab to ask again.
+        command.opId ??= /applied=undefined opId=(\S+)$/.exec(outcome)?.[1]
+        log.push(`${command.token}: ${outcome}`)
         command.waiting--
       })
   }
@@ -626,29 +630,27 @@ async function workerRace(t, seed) {
         await on(pick(opened), fault => app.fault(fault), fault)
       }
     } else if (roll < 0.35) {
-      log.push('the cores forget')
-      await on(pick(opened), () => app.fault({ forget: true }))
-      era++
+      // The cores' clock: past the time a sender is kept, back again, a little, or far.
+      const by = pick([60001, -60001, 20000, -20000, 600000])
+      log.push(`the clock moves by ${by}`)
+      await on(pick(opened), by => app.fault({ clock: by }), by)
     } else if (roll < 0.4) {
       log.push('an old claim arrives')
       await on(pick(opened), index => { if (app.claims()) app.replay(index) }, Math.floor(next() * 100))
     } else if (roll < 0.58) {
-      // The same opId again from any tab: while another waits for it, after
-      // another has its result, and after it was refused.
-      // It may come from a tab that waits for the account or has no core.
+      // Ask about a command again by its opId from any tab: while another asks too,
+      // after another has the answer, after its sender was retired, and from a tab
+      // that waits for the account or has no core.
       const named = commands.filter(command => command.opId)
       if (opened.length && named.length) send(pick(opened), pick(named))
-    } else if (active.length) {
-      const named = commands.filter(command => command.opId)
-      // Now and then a command that tries to drop what the core knows of another.
-      const poke = named.length && next() < 0.08 ? pick(named).opId : undefined
+    } else if (opened.length) {
+      // Now and then a command that tries to drop what the core knows of a sender.
+      const poke = next() < 0.08 ? pick(['openly', 'undeclared', 'quietly']) : undefined
       const command = {
-        token: `<${commands.length}>`, refuse: !poke && next() < 0.15, poke, waiting: 0, applied: false, refused: false,
-        eras: new Set()
+        token: `<${commands.length}>`, refuse: !poke && next() < 0.15, poke, waiting: 0, applied: false, refused: false
       }
-      if (next() < 0.6) command.opId = `op-${commands.length}`
       commands.push(command)
-      send(pick(active), command)
+      send(pick(opened), command)
     }
     await new Promise(resolve => setTimeout(resolve, Math.floor(next() * 120)))
   }
@@ -673,7 +675,7 @@ async function workerRace(t, seed) {
     }, ([state, waiting]) => state === 'active' && !waiting)
   } catch {
     for (const command of commands.filter(command => command.waiting)) {
-      violations.push(`a promise for ${command.opId ?? command.token} never settled`)
+      violations.push(`a promise for ${command.token} never settled`)
     }
     if (await state(last) !== 'active') violations.push(`no tab of the newest build is active`)
   }
@@ -682,16 +684,14 @@ async function workerRace(t, seed) {
     if (!end.endsWith('<end>')) violations.push(`the last write: ${end}`)
   }
   const text = await last.page.evaluate(() => app.stored('n')) ?? ''
-  for (const { token, opId, refuse, poke, applied, refused, eras } of commands) {
-    const name = opId ?? token
+  for (const { token, refuse, poke, applied, refused } of commands) {
     const times = text.split(token).length - 1
-    if (refuse && times) violations.push(`${name} is stored though the model refuses it`)
-    if (poke && times) violations.push(`${name} is stored though it meddled with the core's tables`)
-    // One application for each time span in which send was called, and no more.
-    if (times > eras.size) violations.push(`${name} was applied ${times} times`)
-    if (eras.size > 1) continue
-    if (applied && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
-    if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
+    if (refuse && times) violations.push(`${token} is stored though the model refuses it`)
+    if (poke && times) violations.push(`${token} is stored though it meddled with the core's tables`)
+    // Whatever the clock did, and whoever asked again.
+    if (times > 1) violations.push(`${token} was applied ${times} times`)
+    if (applied && times !== 1) violations.push(`${token} resolved and is stored ${times} times`)
+    if (refused && times !== 0) violations.push(`${token} was called not applied and is stored ${times} times`)
   }
   // One core writes at a time: the generations only rise, and each has one writer.
   const commits = (await last.page.evaluate(() => app.commits())).filter(commit => commit.accepted)
@@ -743,6 +743,21 @@ test(`the test page and a save whose outcome is unknown in ${engine}`, { timeout
     assert.equal(await page.getByLabel('Text').inputValue(), '')
     await lists(page, 'a=X')
     assert.equal(await page.evaluate(() => app.stored('a')), 'X')
+  })
+  await t.test('Append pressed again while the first save waits does not save the text twice', async () => {
+    await page.evaluate(() => { app.faults.dropResults = true })
+    await page.getByLabel('Text').fill('Y')
+    const button = page.getByRole('button', { name: 'Append' })
+    await button.click()
+    // The page does not take a second press while it waits. Submitting the form past the button must not either.
+    assert.equal(await button.isDisabled(), true)
+    await page.evaluate(() => document.querySelector('form').requestSubmit())
+    await page.getByRole('alert').filter({ hasText: /not known/ }).waitFor()
+    await page.evaluate(() => { app.faults.dropResults = false })
+    await button.click()
+    await page.waitForFunction(() => document.querySelector('[role=alert]').textContent === '')
+    await lists(page, 'a=XY')
+    assert.equal(await page.evaluate(() => app.stored('a')), 'XY')
   })
   assert.deepEqual(errors, [])
 })

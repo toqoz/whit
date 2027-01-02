@@ -37,8 +37,7 @@ export function gated(inner: Disk, hold: (call: keyof Disk) => Promise<void> | u
 }
 
 type Start = Partial<Pick<CoreOptions<never, never, never, never>,
-  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits' | 'retention' | 'now' |
-  'deadline'>> & {
+  'build' | 'steal' | 'standby' | 'locks' | 'onEnvironment' | 'holderTimeout' | 'limits' | 'retention' | 'now'>> & {
   storage?: Storage
   /** In place of the notes. */
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

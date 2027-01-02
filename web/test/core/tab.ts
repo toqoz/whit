@@ -15,12 +15,9 @@ const worker = `/test/core/worker.ts?${new URLSearchParams({
   ...(params.has('pending') ? { pending: params.get('pending')! } : {}),
   ...(params.has('retention') ? { retention: params.get('retention')! } : {})
 })}`
-// ?retention= is how long the core keeps a record, in ms. A test moves the clocks past it.
-const retention = params.has('retention') ? Number(params.get('retention')) : undefined
-let shift = await clockShift.read()
-const faultChannel = new BroadcastChannel('whit-test-faults')
-faultChannel.onmessage = ({ data }) => { if (data.forget && retention) shift += retention + 1 }
+// ?retention= is how long the core keeps the record of an idle sender, in ms. A test moves the cores' clock.
 const account = params.get('account') ?? 'test'
+const faultChannel = new BroadcastChannel('whit-test-faults')
 
 const shared = params.get('host') !== 'dedicated' && typeof SharedWorker !== 'undefined'
 const faults = { dropResults: false, dropNext: 0, slowNext: 0, settledDelay: 0 }
@@ -57,8 +54,6 @@ const tab = openTab({
   account,
   timeout: Number(params.get('timeout') ?? 10_000),
   ...(params.has('deadline') ? { deadline: Number(params.get('deadline')) } : {}),
-  ...(retention ? { retention } : {}),
-  now: () => Date.now() + shift,
   limits,
   host: lossy(shared
     ? sharedWorkerHost(account, name => new SharedWorker(worker, { name, type: 'module' }))
@@ -106,37 +101,41 @@ show(hold<Note[] | undefined>({ list: '' }, undefined).source, notes => {
 })
 
 const form = element('append') as HTMLFormElement
-/** A save whose outcome nobody knows yet. Append asks about this one again, with its opId, before anything new. */
-let unsettled: { opId: string; id: string; text: string } | undefined
+/**
+ * The save in hand, from the moment Append is pressed. While it waits, and
+ * while nobody knows whether it was saved, Append asks about this one, by
+ * its opId once it has one. A new command could save the text twice.
+ */
+let inHand: { id: string; text: string; opId?: string; waiting: boolean } | undefined
 form.addEventListener('submit', async event => {
   event.preventDefault()
+  if (inHand?.waiting) return
   const data = new FormData(form)
-  const { id, text } = unsettled ?? { id: String(data.get('id')), text: String(data.get('text')) }
+  const save = inHand ??= { id: String(data.get('id')), text: String(data.get('text')), waiting: false }
   const fields = [form.elements.namedItem('id'), form.elements.namedItem('text')] as HTMLInputElement[]
+  const button = form.querySelector('button')!
   const lock = (locked: boolean) => { for (const field of fields) field.readOnly = locked }
-  const saved = () => {
-    unsettled = undefined
+  const done = (failure = '') => {
+    inHand = undefined
     lock(false)
-    form.text.value = ''
-    element('failure').textContent = ''
+    if (!failure) form.text.value = ''
+    element('failure').textContent = failure
   }
+  save.waiting = button.disabled = true
+  lock(true)
   try {
-    await tab.send({ append: { id, text } }, unsettled?.opId)
-    saved()
+    await tab.send({ append: { id: save.id, text: save.text } }, save.opId)
+    done()
   } catch (error) {
     const { applied, opId, message } = error as CoreError
-    // Applied earlier. Only its result went elsewhere.
-    if (applied === true) return saved()
-    if (applied === undefined) {
-      // The text stays, and the same command is sent next time. A new one could save it twice.
-      unsettled = { opId, id, text }
-      lock(true)
+    if (applied === false) done(`Not saved: ${message}`)
+    else {
+      // The text stays, and the next press asks about this command.
+      save.opId = opId
       element('failure').textContent = 'It is not known whether this was saved. Press Append to ask again.'
-    } else {
-      unsettled = undefined
-      lock(false)
-      element('failure').textContent = `Not saved: ${message}`
     }
+  } finally {
+    save.waiting = button.disabled = false
   }
 })
 
@@ -144,6 +143,9 @@ form.addEventListener('submit', async event => {
 const early = params.get('early')?.split(':')
 const sentEarly = early && tab.send<{ text: string }>({ append: { id: early[0], text: early[1] } })
   .then(result => result.text, error => `${error.reason}: applied=${error.applied}`)
+
+/** The opIds of commands that ended without an outcome, latest last, for a test to ask again. */
+const unknown: string[] = []
 
 const claims: unknown[] = []
 const peers = new BroadcastChannel(`whit:${account}`)
@@ -158,12 +160,10 @@ const app = {
   pending: () => hold<number>({ pending: true }, 0).source.getSnapshot(),
   early: () => sentEarly,
   /** Arm faults in every core worker: `{ writes: 1 }`, `{ posts: 1 }` or `{ die: true }`. `{ clear: true }` disarms. */
-  fault(fault: { writes?: number; posts?: number; die?: boolean; clear?: boolean; forget?: boolean }) {
-    // A channel does not deliver to the page that posts. Tabs and workers that start later read the new time.
-    if (fault.forget && retention) {
-      shift += retention + 1
-      void clockShift.write(shift).then(() => faultChannel.postMessage(fault))
-    } else faultChannel.postMessage(fault)
+  fault(fault: { writes?: number; posts?: number; die?: boolean; clear?: boolean; clock?: number }) {
+    // `clock` moves the cores' clock by so many ms, forwards or back. Workers that start later read it.
+    if (fault.clock) void clockShift.move(fault.clock).then(() => faultChannel.postMessage(fault))
+    else faultChannel.postMessage(fault)
   },
   /** End this tab's own dedicated worker, and no other. */
   terminate: () => own?.terminate(),
@@ -173,10 +173,14 @@ const app = {
   /** A note's text as stored, without asking a core. */
   stored: async (id: string) => (await disk.read([{ table: 'notes', key: id }]))[0]?.[2] as string | undefined,
   faults,
-  /** Like append, but tells how a refusal answered `applied`. */
+  /** Like append, but tells how a refusal answered `applied`. With an opId it asks about that command again. */
   send: (id: string, text: string, opId?: string, fault: Partial<Command> = {}) =>
     tab.send<{ text: string }>({ ...fault, append: { id, text } }, opId)
-      .then(result => result.text, error => `${error.reason}: applied=${error.applied}`),
+      .then(result => result.text, (error: CoreError) => {
+        if (error.applied === undefined && error.opId) unknown.push(error.opId)
+        return `${error.reason}: applied=${error.applied}${error.opId ? ` opId=${error.opId}` : ''}`
+      }),
+  unknown: () => unknown,
   /** Resolve to the text after the append, or to the reason it was refused. */
   append: (id: string, text: string, fault: Partial<Command> = {}, opId?: string) =>
     tab.send<{ text: string }>({ ...fault, append: { id, text } }, opId)

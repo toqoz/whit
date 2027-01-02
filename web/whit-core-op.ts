@@ -1,5 +1,5 @@
 /**
- * What a tab knows about one command, by its opId.
+ * What a tab knows about one command.
  *
  * ```
  * unsent ──sent──▶ unknown ──result──▶ applied
@@ -10,24 +10,22 @@
  * ```
  *
  * Only `refused` means that nothing was applied. A tab can say so for an
- * `unknown` command only after a core recorded that it refused it, or after
- * the one core that ever had it said it did nothing.
+ * `unknown` command only after a core said that it is refused for good, or
+ * after the one core that ever had it said it did nothing.
  *
- * The core's part of the bargain: for as long as it keeps records, it calls
- * a command absent only if no core applied it, and it never applies one that
- * it called absent. The tab cannot check that. The schedules in
- * test/core/race.ts do.
+ * The core's part of the bargain: it calls a command absent only if no core
+ * applied it, and never applies one that it called absent. The tab cannot
+ * check that. The schedules in test/core/race.ts do.
  */
 export type Op =
   /** No core was sent this command. */
   | { readonly state: 'unsent' }
   /**
-   * `sends` cores may have it. A command whose opId the caller chose starts
-   * here with `Infinity`: an earlier tab may have sent it.
+   * `sends` cores may have it. A command that is sent again by its opId
+   * starts here with `Infinity`: whoever had the opId may have sent it.
    */
   | { readonly state: 'unknown'; readonly sends: number }
-  /** Without a result when a tab fetched it earlier and the core let it go. */
-  | { readonly state: 'applied'; readonly result?: { readonly value: unknown } }
+  | { readonly state: 'applied'; readonly value: unknown }
   | { readonly state: 'refused' }
 
 export type OpEvent =
@@ -35,9 +33,7 @@ export type OpEvent =
   | { readonly type: 'sent' }
   /** A core applied it, now or earlier, and this is the result. */
   | { readonly type: 'result'; readonly value: unknown }
-  /** A core applied it earlier and no longer has the result. */
-  | { readonly type: 'spent' }
-  /** A core recorded that the command is refused. No core applies it after that. */
+  /** A core says that the command was not applied and never will be. */
   | { readonly type: 'absent' }
   /** A core did nothing with this attempt and did not look for a result. */
   | { readonly type: 'untouched' }
@@ -45,7 +41,7 @@ export type OpEvent =
   | { readonly type: 'abandoned' }
 
 export const fresh: Op = { state: 'unsent' }
-/** The caller names the opId, so an earlier tab may have sent it. */
+/** The caller has the opId from an earlier try, so a tab may have sent the command. */
 export const named: Op = { state: 'unknown', sends: Number.POSITIVE_INFINITY }
 
 export function advance(op: Op, event: OpEvent): Op {
@@ -58,8 +54,7 @@ export function advance(op: Op, event: OpEvent): Op {
     case 'unknown':
       switch (event.type) {
         case 'sent': return { state: 'unknown', sends: op.sends + 1 }
-        case 'result': return { state: 'applied', result: { value: event.value } }
-        case 'spent': return { state: 'applied' }
+        case 'result': return { state: 'applied', value: event.value }
         case 'absent': return { state: 'refused' }
         // The one core that had it did nothing. With more sends, another may have.
         case 'untouched': return op.sends === 1 ? { state: 'refused' } : op
@@ -72,14 +67,8 @@ export function advance(op: Op, event: OpEvent): Op {
   }
 }
 
-/** A command whose promise ends without a result. */
-export type Unresolved = Exclude<Op, { state: 'unsent' }>
+/** A command whose promise ends without a result: nothing was applied, or nobody can tell. */
+export type Unresolved = Extract<Op, { state: 'refused' | 'unknown' }>
 
-/**
- * What a rejection tells the caller: true when the command was applied,
- * false when it was not and will not be, undefined when nobody can tell.
- * `false` can come from `refused` alone.
- */
-export function appliedOf(op: Unresolved): boolean | undefined {
-  return op.state === 'applied' ? true : op.state === 'refused' ? false : undefined
-}
+/** What a rejection tells the caller. `false` can come from `refused` alone. */
+export const appliedOf = (op: Unresolved): false | undefined => op.state === 'refused' ? false : undefined

@@ -27,10 +27,7 @@ export async function inline() {
   }
   const first = openTab({ account, host: place(1), timeout: 1000 })
   await until(first, 'active')
-  // The same opId is the same command, while it waits and right after its reply.
-  const [one, twice] = await Promise.all(['op-1', 'op-1'].map(opId =>
-    first.send<{ text: string }>({ append: { id: 'n', text: 'x' } }, opId)))
-  const again = await first.send<{ text: string }>({ append: { id: 'n', text: 'x' } }, 'op-1')
+  const one = await first.send<{ text: string }>({ append: { id: 'n', text: 'x' } })
   const refused = await first.send({ append: { id: 'n', text: '!' }, refuse: true })
     .catch(error => `${error.reason}: ${error.message}`)
 
@@ -43,7 +40,7 @@ export async function inline() {
     .catch(error => error.name)
   const after = await second.send<{ text: string }>({ append: { id: 'n', text: 'y' } })
   const result = {
-    one: one!.text, twice: twice!.text, again: again.text, refused, late, after: after.text,
+    one: one.text, refused, late, after: after.text,
     seen: list.getSnapshot(),
     generations: [first.status.getSnapshot().generation, second.status.getSnapshot().generation],
     old: await first.send({ append: { id: 'n', text: 'z' } }).catch(error => error.reason)

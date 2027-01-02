@@ -10,8 +10,11 @@ export type Command = {
   die?: 'before' | 'after'
   hang?: number
   refuse?: boolean
-  /** Try to drop the core's record of this opId. The worker's model and the schedules act on it. */
-  poke?: string
+  /**
+   * Try to drop a record of the core: naming its table, or just reaching for
+   * it, or reaching and hiding the error. The worker's model and the schedules act on it.
+   */
+  poke?: 'openly' | 'undeclared' | 'quietly'
 }
 
 const NOTES = 'notes'

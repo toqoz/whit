@@ -173,54 +173,49 @@ await tab.send({ append: { id, text } })            // resolves once the write i
   from the value it read. If it was robbed in between, the advance fails or
   the thief advances past it. A write by the core that holds the lock is
   therefore never refused as stale.
-- **A command has one fate.** Each command has an `opId`. In the same
-  transaction as the change, the core records that the `opId` was applied
-  and with what result. A command it refuses it records as refused before
-  it says so. For `retention`, 30 days by default, an `opId` that may have
-  been applied is never applied again and never reported as not applied,
-  and one that was refused is never applied, whichever tab sends it and
-  however often. After that time the core forgets the `opId`, and the same
-  one would be a new command. The core drops a record when it is that old,
-  to the millisecond, also while it keeps running.
-- **A result can go early, the fate stays.** A tab tells the core when a
-  result arrived, and the core may then drop the result. It keeps that the
-  command was applied. Another tab that sends the same `opId` later gets a
-  rejection with `applied: true` in place of the result.
-- **A command is sent again until it is answered.** If the core is replaced
-  or no reply comes within `timeout`, the tab posts the command again with
-  the same `opId`, then after twice as long, and so on. After four copies
-  it only asks what became of the command, which applies nothing. Commands
-  reach the core in the order of the `send` calls.
+- **A command is applied at most once, and no clock has a say in it.** The
+  core gives each tab a number as a sender, and numbers are never given out
+  twice. A tab counts its commands from 1. The pair of sender and count is
+  the command's name, its `opId`. For each sender the core stores how far
+  its commands are decided and the outcomes the sender may still ask for.
+  In one transaction it reads that row, applies the command if it is not
+  decided, and writes the row with the change. The same pair is the same
+  command, whichever tab posts it and however often: a decided one gets its
+  outcome again and is not applied again.
+- **A command is posted again until it is answered.** If the core is
+  replaced or no reply comes within `timeout`, the tab posts the command
+  again under the same name, then after twice as long, and so on. After
+  four copies it only asks what became of the command, which applies
+  nothing. Commands reach the core in the order of the `send` calls.
 - **A command does not wait for ever.** At its `deadline`, 30 times
   `timeout` by default, the promise is rejected with `timeout`. Pass
   `{ deadline }` or `{ signal }` as the third argument of `send` for a
-  shorter one or to cancel. Either way `applied` is undefined if a core may
-  have the command, and the same `opId` can be sent again later.
-- **One call of `send` is applied at most once, whatever the clocks do.**
-  The tab stops sending a command again at its deadline, measured both by
-  the time of day and by a clock that cannot be set. A tab that slept
-  through its deadline gives the command up when it wakes and posts nothing.
-  The deadline is at most half of `retention`: `openTab` and `startCore`
-  throw otherwise, and a core refuses a tab with a longer deadline than its
-  own. The core, for its part, does not apply a copy that arrives more than
-  half the retention after the tab first sent the command. It only looks up
-  what became of it. Calling `send` again after the retention is a new
-  command, as above.
-- **A rejection names its `opId`**, also one the tab made. While
-  `error.applied` is undefined, send the command again with `error.opId`
-  and say that the outcome is unknown, not that nothing was saved.
-  [The test page](test/core/tab.ts) does so.
+  shorter one or to cancel.
 - **A rejection tells what is known.** [A command is](whit-core-op.ts)
   unsent, unknown, applied or refused. `error.applied` is false only for a
-  refused one: it never left the tab, the core recorded the refusal, or the
-  one core that was ever sent it did nothing with it. It
-  is true when the command was applied and its result is gone. It is
-  undefined while nobody can tell. Then send it again with the same `opId`.
-- **An `opId` you choose may have been sent before.** `send(command)` makes
-  a new one, which starts unsent. `send(command, opId)` starts unknown, since
-  an earlier tab may have sent it. The tab answers an `opId` that resolved
-  with the same result for its next 1,024 commands, and after that the core
-  answers for it.
+  refused one: it never left the tab, the core recorded that it refused it,
+  or the sender went on to a later command before this one arrived. No
+  command with such an answer is applied later. `error.applied` is
+  undefined while nobody can tell.
+- **Ask again by `opId`.** A rejection with `applied` undefined has the
+  command's `opId`. Call `send(command, error.opId)`, from this tab or from
+  another, now or after a reload: the core answers with what became of the
+  command, or applies it now. Keep the `opId` with the input, and say that
+  the outcome is unknown, not that nothing was saved.
+  [The test page](test/core/tab.ts) does so, and takes no second press
+  while a save waits. `send` takes no `opId` of the caller's own making.
+- **The core forgets outcomes only where it can say so.** A tab tells the
+  core how far it needs no more answers, and the core lets those outcomes
+  go. It keeps the outcomes of commands that ended without one for the
+  caller, so that asking again works. Asking about a command whose outcome
+  is gone gets `applied` undefined, never a second application.
+- **A sender that sends nothing is retired.** After `retention`, 30 days by
+  default, the core drops the row of a sender that had no command decided.
+  None of that sender's commands is applied after that, and asking about
+  one gets `applied` undefined. A tab that still uses the sender gets a new
+  number for its next command. This is the one thing a clock decides. A
+  clock that jumps retires a sender early or late. It cannot make the core
+  apply a command twice or take back an answer.
 - **A query is read once for all tabs.** The core reads it again after a
   write to a table it declared, and sends the value only to tabs that have an
   older one. A value that did not change is not sent. A snapshot the command
@@ -235,7 +230,7 @@ await tab.send({ append: { id, text } })            // resolves once the write i
 
 | What happens | How it is noticed | What follows |
 | --- | --- | --- |
-| A tab closes | The tab's Web Lock frees | The core drops its subscriptions. It keeps the results of its commands |
+| A tab closes | The tab's Web Lock frees | The core drops its subscriptions. It keeps the sender's row until the sender is retired |
 | The core ends | The core's Web Lock frees | Each tab connects to a new core, subscribes again and sends unanswered commands again |
 | The core holds its lock and does not answer | No reply within `timeout` when the page is shown again | The tab connects again. If that fails it starts a core under another name, which steals the lock and advances the generation |
 | A tab is in the background | Not noticed | The core keeps its subscriptions, sends nothing new while it is hidden, and the latest values when it is shown. A slow tab is never disconnected |
@@ -278,7 +273,8 @@ half way. Its callbacks are
 synchronous, so a model declares the rows it needs before the transaction
 starts and reading any other row fails. Tables whose names start with
 `whit.` are the core's. A query or a command that names one, or reads or
-writes one, is refused. `memoryStorage()` is the only one
+writes one, is refused as a whole, also when the model catches the error
+and goes on. `memoryStorage()` is the only one
 here. [The tests](test/core/disk.ts) put a small IndexedDB disk behind the
 same boundary, because a core that is replaced must find what the last one
 wrote.
@@ -298,16 +294,17 @@ body the core cannot take is answered as not handled.
 | A query or a command, in bytes of UTF-8 JSON text | 1 MiB |
 | A snapshot or a result, in bytes of UTF-8 JSON text | 16 MiB |
 | Subscriptions of one tab | 1,024 |
-| Commands of one tab without a reply, and results a tab remembers | 1,024 |
-| Settled commands named in one message | 256 |
+| Commands of one tab without a reply, and commands without an outcome that it keeps track of | 1,024 |
+| Outcomes the core keeps for one sender | 2,048, twice the above |
 | The text of an error | 1,024 characters |
 
-Pass `limits` to `openTab` and `startCore` to change the first five, with
+Pass `limits` to `openTab` and `startCore` to change the first four, with
 the same values on both. Each is a whole number above zero, and anything
-else throws. `timeout`, `holderTimeout`, `deadline` and `retention` must be
-finite numbers above zero, and `deadline` at most half of `retention`. A model can add `isQuery` and `isCommand` to
-refuse JSON that is none of its own. One that throws refuses. Whit Build is
-to generate those.
+else throws. `timeout`, `holderTimeout`, `deadline` and `retention` are
+whole numbers of milliseconds above zero, for the tab and the core alike.
+No message carries a time. A model can add `isQuery` and `isCommand` to refuse
+JSON that is none of its own. One that throws refuses. Whit Build is to
+generate those.
 
 ### Not covered yet
 
@@ -321,8 +318,10 @@ to generate those.
   orders in which cores start, steal, hand over and end, tabs close, replies
   and writes fail or arrive late, records grow old, and commands are sent
   again from any tab. No model check covers all of them.
-- The core reads every record to find the old ones. With IndexedDB that
-  wants an index on the time and deletion in parts.
+- The core reads every sender's row to find the ones to retire. With
+  IndexedDB that wants an index on the time and deletion in parts.
+- A sender's row is written whole with each of its commands. It holds up
+  to 2,048 outcomes.
 - In Chromium a dedicated Worker that is ended while it computes keeps its
   Web Locks until the computation returns. A waiting tab takes over only
   then, or when its own check finds the holder silent.

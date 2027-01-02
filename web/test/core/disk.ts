@@ -108,13 +108,17 @@ export const disk: Disk & { commits(): Promise<Commit[]> } = {
 }
 
 /**
- * How far a test has moved the clocks of this profile, in ms. Tabs and
- * workers that start later read it here, so that all of them tell one time.
+ * How far a test has moved the clock of the cores of this profile, in ms.
+ * A worker that starts later reads it here.
  */
 export const clockShift = {
   read: () => transact<number>('readonly', (tx, result) => {
     const read = tx.objectStore('meta').get('shift')
     read.onsuccess = () => result(read.result ?? 0)
   }),
-  write: (shift: number) => transact<void>('readwrite', tx => { tx.objectStore('meta').put(shift, 'shift') })
+  move: (by: number) => transact<void>('readwrite', tx => {
+    const store = tx.objectStore('meta')
+    const read = store.get('shift')
+    read.onsuccess = () => { store.put((read.result ?? 0) + by, 'shift') }
+  })
 }

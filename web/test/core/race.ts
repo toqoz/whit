@@ -8,24 +8,22 @@ import { sleep } from './world.js'
 /**
  * Start cores, steal the account, bring in a newer build, end cores without
  * warning, close tabs, lose replies or hold them back, hold back what a tab
- * says it has, fail posts and writes, fail a write half way, cancel, send
- * commands that reach for the core's tables, bring back old claims of the account,
- * move the clock past the time a record is kept, and send commands and send
- * them again with the same opId from any tab, in an order drawn from a seed. Every call to the disk
- * waits until the schedule lets it go, so a core can stop at any of them
- * while the others move on.
+ * says it has settled, fail posts and writes, fail a write half way, cancel,
+ * send commands that reach for the core's tables, bring back old claims of
+ * the account, move the cores' clock forwards and back by any amount, and
+ * send commands and ask about them again by opId from any tab, in an order
+ * drawn from a seed. Every call to the disk waits until the schedule lets it
+ * go, so a core can stop at any of them while the others move on.
  *
  * Checked at every step:
  * - a generation belongs to one core, and only the latest generation writes
  * - a write by the core that holds the account lock is never refused as stale
  * Checked once the schedule has run out, the faults stop and every call is let go:
  * - exactly one core is active, it has the highest build, and it can write
- * - no call of send was applied more than once, however long it took and
- *   whatever the clock did meanwhile. An opId is applied once for each time
- *   span, between two moves of the clock past the retention, in which send
- *   was called for it, and no more
- * - an opId a tab heard was applied is in the note once, and one it heard
- *   "not applied" for is not, if all its calls were in one time span
+ * - no command was applied more than once, whatever the clock did and
+ *   whichever tabs asked about it again
+ * - a command a tab heard was applied is in the note once, and one it heard
+ *   "not applied" for is not
  * - a write that failed stored nothing, and no command changed the core's tables
  * - every promise of `send` has settled
  */
@@ -52,7 +50,7 @@ globalThis.BroadcastChannel = class extends Channel {
   }
 }
 
-export async function race(seed: number, steps = 80) {
+export async function race(seed: number, steps = 160) {
   const next = random(seed)
   const pick = <T>(items: T[]) => items[Math.floor(next() * items.length)]!
   const account = `race-${seed}-${crypto.randomUUID()}`
@@ -169,7 +167,8 @@ export async function race(seed: number, steps = 80) {
           locks: locksOf(address, mine),
           model: meddling,
           holderTimeout: 100,
-          limits, retention: RETENTION, deadline: 5000, now: clock,
+          // `deadline` is for the heads before senders had numbers, which this file also runs against.
+          limits, retention: RETENTION, now: clock, ...({ deadline: 5000 } as object),
           onStop(reason) {
             if (mine.dead) return
             stops.push([address, reason])
@@ -196,22 +195,25 @@ export async function race(seed: number, steps = 80) {
   const RETENTION = 60_000
   let shift = 0
   const clock = () => Date.now() + shift
-  // With few results remembered, a tab soon forgets one and has to ask the core.
+  // Some schedules let a tab have only a few commands waiting, and a sender keep only a few outcomes.
   const limits = next() < 0.4 ? { pending: 4 } : {}
 
   /** Faults the schedule arms. Each takes effect once. */
   const faults = { commits: 0, posts: 0, partial: 0 }
 
-  /** The notes, with commands that try to drop the core's record of another command. */
+  /** The notes, with commands that try to drop a record of the core. */
   const meddling: typeof notes = {
     ...notes,
-    writes: command => {
-      const { poke } = command as { poke?: string }
-      return [...notes.writes(command), ...(poke ? [{ table: 'whit.ops', key: poke }] : [])]
-    },
+    writes: command =>
+      [...notes.writes(command), ...(command.poke === 'openly' ? [{ table: 'whit.senders', key: '1' }] : [])],
     apply(tx, command) {
-      const { poke } = command as { poke?: string }
-      if (poke) tx.delete('whit.ops', poke)
+      if (command.poke) {
+        try {
+          tx.delete('whit.senders', '1')
+        } catch (error) {
+          if (command.poke !== 'quietly') throw error
+        }
+      }
       return notes.apply(tx, command)
     }
   }
@@ -268,7 +270,10 @@ export async function race(seed: number, steps = 80) {
     const seat: Seat = {
       build, drops: 0, slow: 0, open: true,
       tab: openTab({
-        account, host: host(address, () => seat), timeout: 500, deadline: 5000, retention: RETENTION, now: clock, limits
+        // A short deadline ends many commands without an outcome, which the schedule then asks about again.
+        account, host: host(address, () => seat), timeout: 200, deadline: 600, limits,
+        // For the heads before senders had numbers, where a tab told the time too.
+        ...({ retention: RETENTION, now: clock } as object)
       })
     }
     // A subscription makes the core read between a commit and its reply, where it can stop.
@@ -277,42 +282,30 @@ export async function race(seed: number, steps = 80) {
     return seat
   }
 
-  /** How often the cores' clock passed the time they keep a record. */
-  let era = 0
-
-  /** One command. Its token is in the note once for each time it was applied. */
+  /** One command: a call of `send`, and every later call that asks about it by its opId. */
   interface Sent {
     token: string
-    /** Given by the schedule, so that any tab can send the command again. */
+    /** From a rejection that could not say whether it was applied. Any tab can ask again with it. */
     opId?: string
     /** The model refuses this one, or it meddles with the core's tables. Either way it must never be stored. */
     refuse: boolean
-    poke?: string
+    poke?: 'openly' | 'undeclared' | 'quietly'
     /** Promises not settled yet. */
     waiting: number
     applied: boolean
     refused: boolean
-    /**
-     * The eras in which `send` was called for it. Within one, the command is
-     * applied at most once, however long the call takes and however often the
-     * tab sends it again by itself. A call in a later era is a new command.
-     */
-    eras: Set<number>
   }
   const sent: Sent[] = []
   const cancels: AbortController[] = []
-  function write(seat: Seat, entry?: Sent, poke?: string) {
+  function write(seat: Seat, entry?: Sent, poke?: Sent['poke']) {
     if (!entry) {
       entry = {
-        token: `<${sent.length}>`, refuse: !poke && next() < 0.15, poke, waiting: 0, applied: false, refused: false,
-        eras: new Set()
+        token: `<${sent.length}>`, refuse: !poke && next() < 0.15, poke, waiting: 0, applied: false, refused: false
       }
-      if (next() < 0.6) entry.opId = `op-${sent.length}`
       sent.push(entry)
-    } else log.push(`send ${entry.opId} again`)
+    } else log.push(`ask about ${entry.token} again as ${entry.opId}`)
     const command = entry
     command.waiting++
-    command.eras.add(era)
     const control = new AbortController()
     cancels.push(control)
     seat.tab.send(
@@ -321,20 +314,19 @@ export async function race(seed: number, steps = 80) {
     ).then(
       () => { command.applied = true },
       (error: CoreError) => {
-        // Applied, though the result went to another tab.
-        if (error.applied === true) command.applied = true
+        if (error.applied === undefined && error.opId) command.opId ??= error.opId
         if (error.applied === false) {
           command.refused = true
-          log.push(`${command.opId ?? command.token} was refused: ${error.message}`)
+          log.push(`${command.token} was refused: ${error.message}`)
         }
       }
     ).finally(() => { command.waiting-- })
   }
 
   /**
-   * Send a command again with its opId from any tab, as an app does that kept
-   * it: while another tab waits for it, after another tab has its result,
-   * after it was refused, and from a tab that has no core or is second.
+   * Ask about a command again by its opId from any tab, as an app does that
+   * kept it: while another tab asks too, after another tab has the answer,
+   * after its sender was retired, and from a tab that has no core or is second.
    */
   function again() {
     const open = tabs.filter(seat => seat.open)
@@ -351,53 +343,55 @@ export async function race(seed: number, steps = 80) {
   for (let step = 0; step < steps; step++) {
     const roll = next()
     const open = tabs.filter(seat => seat.open)
-    if (roll < 0.1 && cores.size < 8) {
+    if (roll < 0.05 && cores.size < 8) {
       // A newer build appears now and then, and old tabs keep opening after it.
       if (next() < 0.25) builds++
       const build = next() < 0.7 ? builds : Math.max(1, builds - 1)
       seatAt(start(build, next() < 0.35), build)
-    } else if (roll < 0.5 && held.length) {
+    } else if (roll < 0.45 && held.length) {
       const index = Math.floor(next() * held.length)
       const [call] = held.splice(index, 1)
       log.push(`let ${call!.core} ${call!.call}`)
       call!.go()
-    } else if (roll < 0.56 && kills.size) {
+    } else if (roll < 0.48 && kills.size) {
       pick([...kills.values()])()
-    } else if (roll < 0.6 && open.length > 1) {
+    } else if (roll < 0.51 && open.length > 1) {
       const seat = pick(open)
       log.push('close a tab')
       seat.open = false
       seat.tab.close()
-    } else if (roll < 0.63 && open.length) {
+    } else if (roll < 0.54 && open.length) {
       pick(open).drops++
-    } else if (roll < 0.65 && open.length) {
+    } else if (roll < 0.56 && open.length) {
       pick(open).slow += 3
-    } else if (roll < 0.66) {
-      log.push('the cores forget')
-      shift += RETENTION + 1
-      era++
-    } else if (roll < 0.67 && cancels.length) {
+    } else if (roll < 0.59) {
+      // Forwards past the time a sender is kept, back again, a little, or far.
+      const by = pick([RETENTION + 1, -(RETENTION + 1), Math.round(RETENTION / 3), -Math.round(RETENTION / 3), RETENTION * 10])
+      log.push(`the clock moves by ${by}`)
+      shift += by
+    } else if (roll < 0.62 && cancels.length) {
       cancels.splice(Math.floor(next() * cancels.length), 1)[0]!.abort()
-    } else if (roll < 0.68) {
+    } else if (roll < 0.63) {
       faults.posts++
-    } else if (roll < 0.69) {
+    } else if (roll < 0.64) {
       faults.commits++
-    } else if (roll < 0.7) {
+    } else if (roll < 0.65) {
       faults.partial++
-    } else if (roll < 0.715 && sent.some(entry => entry.opId)) {
-      // A command that tries to drop what the core knows of another.
+    } else if (roll < 0.66) {
+      // A command that tries to drop what the core knows of a sender.
       const active = open.filter(({ tab }) => tab.status.getSnapshot().state === 'active')
-      if (active.length) write(pick(active), undefined, pick(sent.filter(entry => entry.opId)).opId)
-    } else if (roll < 0.73 && claims.length) {
+      if (active.length) write(pick(active), undefined, pick(['openly', 'undeclared', 'quietly'] as const))
+    } else if (roll < 0.67 && claims.length) {
       log.push('an old claim arrives')
       listener.postMessage(pick(claims))
-    } else if (roll < 0.8) {
+    } else if (roll < 0.82) {
       again()
-    } else {
-      const active = open.filter(({ tab }) => tab.status.getSnapshot().state === 'active')
-      if (active.length) write(pick(active))
+    } else if (open.length) {
+      // From any tab. One without a core keeps the command until it has one, or until its deadline.
+      write(pick(open))
     }
-    await sleep(Math.floor(next() * 4))
+    // Mostly at once. Now and then long enough for a deadline to pass and for a tab to send again.
+    await sleep(Math.floor(next() < 0.06 ? 100 + next() * 250 : next() * 4))
   }
   // Tabs of an older build can only ask for a reload, so end with one of the newest.
   const newest = Math.max(1, ...tabs.map(({ build }) => build))
@@ -440,18 +434,15 @@ export async function race(seed: number, steps = 80) {
   }
   const text = (await disk.read([{ table: 'notes', key: 'n' }]))[0]?.[2] as string | undefined ?? ''
   if ((await disk.read([{ table: 'junk' }])).length) violations.push('a write that failed left rows behind')
-  for (const { token, opId, refuse, poke, applied, refused, waiting, eras } of sent) {
-    const name = opId ?? token
+  for (const { token, refuse, poke, applied, refused, waiting } of sent) {
     const times = text.split(token).length - 1
-    if (waiting) violations.push(`a promise for ${name} never settled`)
-    if (refuse && times) violations.push(`${name} is stored though the model refuses it`)
-    if (poke && times) violations.push(`${name} is stored though it meddled with the core's tables`)
-    // One application for each era in which send was called, and no more.
-    if (times > eras.size) violations.push(`${name} was applied ${times} times`)
-    // Past the time the cores keep a record, a call is a new command, which can end differently.
-    if (eras.size > 1) continue
-    if (applied && times !== 1) violations.push(`${name} resolved and is stored ${times} times`)
-    if (refused && times !== 0) violations.push(`${name} was called not applied and is stored ${times} times`)
+    if (waiting) violations.push(`a promise for ${token} never settled`)
+    if (refuse && times) violations.push(`${token} is stored though the model refuses it`)
+    if (poke && times) violations.push(`${token} is stored though it meddled with the core's tables`)
+    // Whatever the clock did, and whoever asked again.
+    if (times > 1) violations.push(`${token} was applied ${times} times`)
+    if (applied && times !== 1) violations.push(`${token} resolved and is stored ${times} times`)
+    if (refused && times !== 0) violations.push(`${token} was called not applied and is stored ${times} times`)
   }
   const final = states()
   for (const { tab } of tabs) tab.close()

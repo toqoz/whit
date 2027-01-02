@@ -1,6 +1,6 @@
 import {
-  ERROR_LENGTH, PROTOCOL, RESERVED, RETENTION, channelName, coreLock, duration, instanceLock, jsonSize, limitsWith,
-  parseWorkerName, windows,
+  ERROR_LENGTH, PROTOCOL, RESERVED, channelName, coreLock, duration, instanceLock, jsonSize, limitsWith, opIdOf,
+  parseWorkerName,
   readPeerMessage, readTabMessage, refusedCommand, tabLock,
   type CoreMessage, type Limits, type PeerMessage, type Retired, type TabMessage
 } from './whit-core-protocol.js'
@@ -78,17 +78,12 @@ export interface CoreOptions<Query, Snapshot, Command, Result> {
   /** How long to wait for the holder to answer before calling it silent, in ms. */
   holderTimeout?: number
   /**
-   * How long the core remembers what became of a command, in ms. Within this
-   * time the same `opId` is not applied again, whichever tab sends it, and a
-   * command the core refused stays refused. The default is 30 days.
+   * How long the core keeps the record of a sender that has sent nothing, in
+   * whole ms. After that the sender is retired: none of its commands is
+   * applied any more, and a tab that still uses it gets a new number. The
+   * default is 30 days. No clock decides whether a command is applied.
    */
   retention?: number
-  /**
-   * The longest deadline a tab of this core may have for a command, in ms.
-   * At most half of `retention`, so that a copy of a command always finds
-   * the record of the first. The default is 5 minutes.
-   */
-  deadline?: number
   /** The time in ms, for `retention`. The default is Date.now. */
   now?(): number
   limits?: Partial<Limits>
@@ -105,23 +100,50 @@ export interface Core {
 }
 
 /**
- * What became of each command, by opId, for `retention` after it was decided.
- * A command is applied or refused once, and this is the only place that says
- * which. A result can go early, when a tab has it. The fact that the command
- * was applied stays.
+ * One row for each sender, by its number. It says which of the sender's
+ * commands are decided and keeps the outcomes the sender may still ask for.
+ * Whether a command is applied depends on this row alone, read and written
+ * in the transaction that applies it. A sender without a row was retired.
  */
-const OPS = 'whit.ops'
+const SENDERS = 'whit.senders'
+/** The last number given to a sender. Numbers only rise, so a retired one never comes back. */
+const COUNT: Need = { table: 'whit.counts', key: 'senders' }
+
+interface Sender {
+  /** Every command below this number is decided: applied, refused, or skipped and so never to be applied. */
+  next: number
+  /** The sender needs no answer about its commands up to this one. Their outcomes are gone. */
+  settled: number
+  /** The outcomes of decided commands above `settled`, by number. A decided command without one was skipped. */
+  fates: Record<number, Fate>
+  /** When a command of the sender was last decided, for retiring it. */
+  seen: number
+}
+
+type Fate = { value: unknown } | { refused: string }
+
+/** What the row of a sender says about one of its commands. */
+type Found =
+  | { is: 'fate'; fate: Fate }
+  /** Not decided. It may be applied now. */
+  | { is: 'open'; row: Sender }
+  /** Decided, and the sender said that it needs no answer. Applied or not, nobody knows any more. */
+  | { is: 'settled' }
+  /** The sender went on to a later command before this one arrived. It was never applied and never will be. */
+  | { is: 'skipped' }
+  /** The sender was retired. */
+  | { is: 'gone' }
+  /** No sender was given this number. */
+  | { is: 'unknown' }
 
 interface Connection {
   port: MessagePort
   tab?: string
   visible: boolean
   subscriptions: Map<number, Subscription>
-  /** Commands accepted and not yet answered, by opId. */
+  /** Commands accepted and not yet answered, by sender and number. */
   running: Set<string>
 }
-
-type Fate = { at: number } & ({ value: unknown } | { spent: true } | { refused: string })
 
 interface Entry {
   key: string
@@ -149,7 +171,10 @@ export function startCore<Query, Snapshot, Command, Result>(
   const readable = options.standby === 'read'
   const limits = limitsWith(options.limits)
   const holderTimeout = duration('holderTimeout', options.holderTimeout ?? 2000)
-  const { retention, deadline } = windows(options.retention ?? RETENTION, options.deadline ?? 5 * 60 * 1000)
+  const retention = options.retention ?? 30 * 24 * 60 * 60 * 1000
+  if (!Number.isSafeInteger(retention) || retention <= 0) {
+    throw new RangeError(`retention must be a whole number of milliseconds above zero, not ${String(retention)}`)
+  }
   const clock = options.now ?? Date.now
   const instance = crypto.randomUUID()
   const channel = new BroadcastChannel(channelName(account))
@@ -194,7 +219,7 @@ export function startCore<Query, Snapshot, Command, Result>(
       // The tab must not wait for a reply that cannot come. The command may well
       // be applied, so this says nothing about that. The tab can ask with the same opId.
       to.port.postMessage({
-        type: 'result', opId: message.opId, ok: false, applied: null,
+        type: 'result', sender: message.sender, seq: message.seq, ok: false, applied: null,
         error: 'the reply could not be sent'
       } satisfies CoreMessage)
     } catch {
@@ -321,7 +346,7 @@ export function startCore<Query, Snapshot, Command, Result>(
     if (connection.tab === undefined) return
     for (const id of [...connection.subscriptions.keys()]) unsubscribe(connection, id)
     if (state === 'stopped') post(connection, { type: 'retired', reason: retired! })
-    else if (state === 'active') post(connection, { type: 'welcome', instance, generation, retention })
+    else if (state === 'active') post(connection, { type: 'welcome', instance, generation })
     else if (holder === 'silent') post(connection, { type: 'standby', instance, silent: true, readable: false })
     else if (holder) post(connection, { type: 'standby', instance, address: holder.address, silent: false, readable })
   }
@@ -353,55 +378,105 @@ export function startCore<Query, Snapshot, Command, Result>(
 
   const brief = (error: unknown) => (error instanceof Error ? error.message : String(error)).slice(0, ERROR_LENGTH)
 
-  /** The record of a command, unless it is older than `retention`. Then it counts as never made. */
-  function fateOf(record: unknown) {
-    const fate = record as Fate | undefined
-    return fate && fate.at > clock() - retention ? fate : undefined
+  const SENDER = (sender: number): Need => ({ table: SENDERS, key: String(sender) })
+
+  /** What the stored rows say about a command. The only place that decides whether it may be applied. */
+  function look(rows: Rows, sender: number, seq: number): Found {
+    const row = rows.get(SENDERS, String(sender)) as Sender | undefined
+    if (!row) return { is: sender <= ((rows.get(COUNT.table, COUNT.key!) as number | undefined) ?? 0) ? 'gone' : 'unknown' }
+    const fate = row.fates[seq]
+    if (fate) return { is: 'fate', fate }
+    if (seq <= row.settled) return { is: 'settled' }
+    return seq < row.next ? { is: 'skipped' } : { is: 'open', row }
   }
 
-  /** What a tab hears of a command that was decided. */
-  function answer(opId: string, fate: Fate): CoreMessage {
-    if ('value' in fate) return { type: 'result', opId, ok: true, value: fate.value }
-    return 'refused' in fate
-      ? { type: 'result', opId, ok: false, applied: false, error: fate.refused }
-      : { type: 'result', opId, ok: false, applied: true, error: 'the command was applied, and a tab already has its result' }
+  /** Decide a command that was open, with everything else the transaction writes. */
+  function decide(tx: Tx, row: Sender, sender: number, seq: number, fate: Fate, settled = 0) {
+    const fates = { ...row.fates, [seq]: fate }
+    let known = Math.max(row.settled, Math.min(settled, seq - 1))
+    // A sender that never says what it has settled may not fill the row.
+    const numbers = Object.keys(fates).map(Number).sort((a, b) => a - b)
+    const spare = numbers.length - limits.pending * 2
+    if (spare > 0) known = Math.max(known, numbers[spare - 1]!)
+    for (const number of numbers) if (number <= known) delete fates[number]
+    tx.put(SENDERS, String(sender), { next: seq + 1, settled: known, fates, seen: clock() } satisfies Sender)
   }
 
-  /** Drop the records older than `retention`. Until then every command keeps its fate. */
-  function forget() {
+  /** What a tab hears of a command that is not open. */
+  function answer(sender: number, seq: number, found: Exclude<Found, { is: 'open' }>): CoreMessage {
+    const failed = (applied: false | 'untouched' | null, error: string, gone?: true): CoreMessage =>
+      ({ type: 'result', sender, seq, ok: false, applied, error, ...(gone ? { gone } : {}) })
+    switch (found.is) {
+      case 'fate':
+        return 'value' in found.fate
+          ? { type: 'result', sender, seq, ok: true, value: found.fate.value }
+          : failed(false, found.fate.refused)
+      case 'skipped': return failed(false, 'the sender went on to a later command before this one arrived')
+      case 'settled': return failed(null, 'the sender needs no answer about this command, and none is kept')
+      case 'gone': return failed(null, 'the sender was retired, and none of its commands is applied any more', true)
+      case 'unknown': return failed('untouched', 'no sender has this number')
+    }
+  }
+
+  /** Give a tab a number for its commands. Numbers only rise, so a retired sender cannot come back as a new one. */
+  function register(connection: Connection) {
     void queue(async () => {
       if (state !== 'active') return
-      const records = await storage.read([{ table: OPS }], rows => rows.all(OPS))
-      const keys = records.filter(([, record]) => !fateOf(record)).map(([key]) => key)
-      if (!keys.length) return
-      await storage.write(generation, keys.map(OPS_ROW), tx => {
-        for (const key of keys) if (!fateOf(tx.get(OPS, key))) tx.delete(OPS, key)
+      // The row to write is named by the count, so read that first. Nothing else writes in between.
+      const last = await storage.read([COUNT], rows => (rows.get(COUNT.table, COUNT.key!) as number | undefined) ?? 0)
+      const sender = last + 1
+      await storage.write(generation, [COUNT, SENDER(sender)], tx => {
+        tx.put(COUNT.table, COUNT.key!, sender)
+        tx.put(SENDERS, String(sender), { next: 1, settled: 0, fates: {}, seen: clock() } satisfies Sender)
       })
+      post(connection, { type: 'sender', sender })
     }).catch(stale)
   }
 
   /**
-   * A tab has these results. Let the results go and keep that the commands
-   * were applied: another tab may still wait for a reply to the same opId.
+   * Retire the senders that had no command decided for `retention`. This is
+   * the one use of a clock. A clock that is wrong retires a sender early or
+   * late. It never lets a command be applied twice: a retired sender has no
+   * row, its number is not given out again, and a command without a row is
+   * not applied.
    */
-  function settle(opIds: string[]) {
+  function forget() {
     void queue(async () => {
       if (state !== 'active') return
-      await storage.write(generation, opIds.map(OPS_ROW), tx => {
-        for (const opId of opIds) {
-          const fate = fateOf(tx.get(OPS, opId))
-          if (fate && 'value' in fate) tx.put(OPS, opId, { at: fate.at, spent: true } satisfies Fate)
+      const old = (row: unknown) => !((row as Sender).seen > clock() - retention)
+      const keys = (await storage.read([{ table: SENDERS }], rows => rows.all(SENDERS)))
+        .filter(([, row]) => old(row)).map(([key]) => key)
+      if (!keys.length) return
+      await storage.write(generation, keys.map(key => ({ table: SENDERS, key })), tx => {
+        for (const key of keys) {
+          const row = tx.get(SENDERS, key)
+          if (row && old(row)) tx.delete(SENDERS, key)
         }
       })
     }).catch(stale)
   }
 
-  /** Tell a tab what became of a command, if that is decided. Nothing is applied here. */
-  function inquire(connection: Connection, opId: string) {
+  /** The sender needs no answer about its commands up to `seq`. Let their outcomes go. */
+  function settle(sender: number, seq: number) {
     void queue(async () => {
       if (state !== 'active') return
-      const fate = fateOf(await storage.read([OPS_ROW(opId)], rows => rows.get(OPS, opId)))
-      if (fate) post(connection, answer(opId, fate))
+      await storage.write(generation, [SENDER(sender)], tx => {
+        const row = tx.get(SENDERS, String(sender)) as Sender | undefined
+        const settled = row ? Math.min(seq, row.next - 1) : 0
+        if (!row || settled <= row.settled) return
+        const fates = { ...row.fates }
+        for (const number of Object.keys(fates).map(Number)) if (number <= settled) delete fates[number]
+        tx.put(SENDERS, String(sender), { ...row, settled, fates } satisfies Sender)
+      })
+    }).catch(stale)
+  }
+
+  /** Tell a tab what became of a command, if that is decided. Nothing is applied here. */
+  function inquire(connection: Connection, sender: number, seq: number) {
+    void queue(async () => {
+      if (state !== 'active') return
+      const found = await storage.read([SENDER(sender), COUNT], rows => look(rows, sender, seq))
+      if (found.is === 'fate' || found.is === 'skipped' || found.is === 'gone') post(connection, answer(sender, seq, found))
     }).catch(stale)
   }
 
@@ -462,7 +537,22 @@ export function startCore<Query, Snapshot, Command, Result>(
   /** Read a query once for every tab, and publish only a value that changed. */
   async function refresh(entry: Entry) {
     if (state === 'stopped' || !entry.subscribers.size) return
-    const value = await storage.read(entry.needs, rows => model.read(rows, entry.query as Query)) ?? null
+    const value = await storage.read(entry.needs, rows => {
+      // The model reads through a guard. If it reaches for a table of the core,
+      // the whole read fails, also when the model catches the error.
+      let reached = false
+      const guard = (table: string) => {
+        if (!table.startsWith(RESERVED)) return
+        reached = true
+        reserved(table)
+      }
+      const value = model.read({
+        get(table, key) { guard(table); return rows.get(table, key) },
+        all(table) { guard(table); return rows.all(table) }
+      }, entry.query as Query)
+      if (reached) reserved(RESERVED)
+      return value
+    }) ?? null
     if (jsonSize(value, limits.value) === undefined) {
       return console.error('whit: a snapshot that is not a JSON value within the size limit was not sent')
     }
@@ -484,62 +574,62 @@ export function startCore<Query, Snapshot, Command, Result>(
     })
   }
 
-  async function run(connection: Connection, opId: string, first: number, command: Command) {
+  async function run(connection: Connection, sender: number, seq: number, settled: number | undefined, command: Command) {
     const written = new Set<string>()
-    /** What the transaction saw of this opId, if it got to look. */
-    let earlier: 'none' | 'found' | undefined
+    /** What the transaction found out about the command, if it got to look. */
+    let found: Found | undefined
     let reply: CoreMessage
     try {
       if (state !== 'active') return
-      // This copy comes long after the tab first sent the command, or the clock
-      // moved. The record of the first copy may be too old to find by now, so
-      // applying this one could apply the command twice. Only look.
-      if (Math.abs(clock() - first) > retention / 2) {
-        const known = fateOf(await storage.read([OPS_ROW(opId)], rows => rows.get(OPS, opId)))
-        // Whatever follows, the core cannot say that the command was not applied.
-        earlier = 'found'
-        if (!known) throw new Error('the command was first sent too long ago to apply it now')
-        return post(connection, answer(opId, known))
-      }
-      const fate = await storage.write(generation, [OPS_ROW(opId), ...own(model.writes(command))], tx => {
-        // The record and the change commit together, so a command sent again finds what became of it.
-        const known = fateOf(tx.get(OPS, opId))
-        earlier = known ? 'found' : 'none'
-        if (known) return known
+      const needs = [SENDER(sender), COUNT, ...own(model.writes(command))]
+      const outcome = await storage.write(generation, needs, (tx): Exclude<Found, { is: 'open' }> => {
+        // The look, the change and the record of it commit together. Nothing
+        // outside this transaction, and no clock, decides whether to apply.
+        found = look(tx, sender, seq)
+        if (found.is !== 'open') return found
+        // The model writes through a guard. If it reaches for a table of the
+        // core, the whole command fails, also when the model catches the error.
+        let reached = false
+        const guard = (table: string) => {
+          if (!table.startsWith(RESERVED)) return
+          reached = true
+          reserved(table)
+        }
         const value: unknown = model.apply({
-          get(table, key) { reserved(table); return tx.get(table, key) },
-          all(table) { reserved(table); return tx.all(table) },
-          put(table, key, value) { reserved(table); written.add(table); tx.put(table, key, value) },
-          delete(table, key) { reserved(table); written.add(table); tx.delete(table, key) }
+          get(table, key) { guard(table); return tx.get(table, key) },
+          all(table) { guard(table); return tx.all(table) },
+          put(table, key, value) { guard(table); written.add(table); tx.put(table, key, value) },
+          delete(table, key) { guard(table); written.add(table); tx.delete(table, key) }
         }, command) ?? null
+        if (reached) reserved(RESERVED)
         if (jsonSize(value, limits.value) === undefined) {
           throw new Error('the result is not a JSON value within the size limit')
         }
-        const fate: Fate = { at: clock(), value }
-        tx.put(OPS, opId, fate)
-        return fate
+        const fate: Fate = { value }
+        decide(tx, found.row, sender, seq, fate, settled)
+        return { is: 'fate', fate }
       })
-      reply = answer(opId, fate)
+      reply = answer(sender, seq, outcome)
     } catch (error) {
       // A core of an older generation says nothing. The tab asks the next one.
       if (named(error) === 'StaleGeneration') return void retire('superseded')
       written.clear()
-      if (earlier === 'none') {
+      const failed = (applied: 'untouched' | null): CoreMessage =>
+        ({ type: 'result', sender, seq, ok: false, applied, error: brief(error) })
+      if (found?.is === 'open') {
         // "Not applied" is a promise that it never will be. Record it first, so that
         // a copy of the command that comes later is refused too. If that cannot be
         // written, nothing is decided.
-        reply = await refuse(opId, brief(error)).catch(failed => {
-          if (named(failed) === 'StaleGeneration') throw failed
-          return { type: 'result', opId, ok: false, applied: null, error: brief(error) } satisfies CoreMessage
+        reply = await refuse(sender, seq, brief(error)).catch(unwritten => {
+          if (named(unwritten) === 'StaleGeneration') throw unwritten
+          return failed(null)
         })
       } else {
         // Without a look, all that is known is that this attempt wrote nothing.
-        reply = {
-          type: 'result', opId, ok: false, applied: earlier === undefined ? 'untouched' : null, error: brief(error)
-        }
+        reply = failed(found ? null : 'untouched')
       }
     } finally {
-      connection.running.delete(opId)
+      connection.running.delete(opIdOf(sender, seq))
     }
     if (written.size) {
       for (const entry of [...queries.values()]) {
@@ -550,26 +640,26 @@ export function startCore<Query, Snapshot, Command, Result>(
     post(connection, reply)
   }
 
-  /** Record that a command is refused, unless it has a fate by now, and answer with what the record says. */
-  async function refuse(opId: string, reason: string) {
-    const fate = await storage.write(generation, [OPS_ROW(opId)], tx => {
-      const known = fateOf(tx.get(OPS, opId))
-      if (known) return known
-      const fate: Fate = { at: clock(), refused: reason }
-      tx.put(OPS, opId, fate)
-      return fate
+  /** Record that a command is refused, unless it is decided by now, and answer with what the row says. */
+  async function refuse(sender: number, seq: number, reason: string) {
+    const outcome = await storage.write(generation, [SENDER(sender), COUNT], (tx): Exclude<Found, { is: 'open' }> => {
+      const found = look(tx, sender, seq)
+      if (found.is !== 'open') return found
+      const fate: Fate = { refused: reason }
+      decide(tx, found.row, sender, seq, fate)
+      return { is: 'fate', fate }
     })
-    return answer(opId, fate)
+    return answer(sender, seq, outcome)
   }
 
   function receive(connection: Connection, data: unknown) {
     const message = readTabMessage(data, limits)
     if (!message) {
       // A command with a body the core cannot take still gets an answer. This attempt did nothing.
-      const opId = connection.tab === undefined ? undefined : refusedCommand(data)
-      if (opId !== undefined) {
+      const refused = connection.tab === undefined ? undefined : refusedCommand(data)
+      if (refused) {
         post(connection, {
-          type: 'result', opId, ok: false, applied: 'untouched',
+          type: 'result', ...refused, ok: false, applied: 'untouched',
           error: 'the command is not a JSON value within the size limit'
         })
       }
@@ -579,8 +669,6 @@ export function startCore<Query, Snapshot, Command, Result>(
       if (message.protocol !== PROTOCOL || message.account !== account) {
         return post(connection, { type: 'retired', reason: 'outdated' })
       }
-      // This tab would send a command again for longer than the core can vouch for its record.
-      if (message.deadline > deadline) return post(connection, { type: 'retired', reason: 'mismatched' })
       // The tab connected again. Its earlier port is dead.
       for (const other of [...connections]) if (other !== connection && other.tab === message.tab) drop(other)
       connection.tab = message.tab
@@ -594,23 +682,27 @@ export function startCore<Query, Snapshot, Command, Result>(
     switch (message.type) {
       case 'subscribe': return subscribe(connection, message.id, message.query)
       case 'unsubscribe': return unsubscribe(connection, message.id)
+      case 'register':
+        return state === 'active' ? register(connection) : undefined
       case 'command': {
-        const { opId, first, command } = message
+        const { sender, seq, settled, command } = message
+        const failed = (error: string): CoreMessage =>
+          ({ type: 'result', sender, seq, ok: false, applied: 'untouched', error })
         // The tab asks again for a reply that is still to come.
-        if (connection.running.has(opId)) return
+        if (connection.running.has(opIdOf(sender, seq))) return
         const refusal = state !== 'active' ? 'another core holds the account'
           : !accepts(model.isCommand, command) ? 'the model does not know this command'
           : connection.running.size >= limits.pending ? 'too many commands are waiting'
           : undefined
-        // Nothing was looked up, so this does not say whether an earlier core applied it.
-        if (refusal) return post(connection, { type: 'result', opId, ok: false, error: refusal, applied: 'untouched' })
-        connection.running.add(opId)
-        return void queue(() => run(connection, opId, first, command as Command).catch(stale))
+        // Nothing was looked up, so this does not say whether the command was applied before.
+        if (refusal) return post(connection, failed(refusal))
+        connection.running.add(opIdOf(sender, seq))
+        return void queue(() => run(connection, sender, seq, settled, command as Command).catch(stale))
       }
       case 'inquire':
-        return state === 'active' ? inquire(connection, message.opId) : undefined
+        return state === 'active' ? inquire(connection, message.sender, message.seq) : undefined
       case 'settled':
-        return state === 'active' ? settle(message.opIds) : undefined
+        return state === 'active' ? settle(message.sender, message.seq) : undefined
       case 'visible':
         connection.visible = message.visible
         if (message.visible) for (const subscription of connection.subscriptions.values()) deliver(subscription)
@@ -655,7 +747,6 @@ export function startCore<Query, Snapshot, Command, Result>(
   }
 }
 
-const OPS_ROW = (key: string): Need => ({ table: OPS, key })
 
 /** Where a worker places a core. */
 export interface Place {

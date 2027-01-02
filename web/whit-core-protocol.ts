@@ -5,33 +5,29 @@ export const PROTOCOL = 1
 
 export type TabMessage =
   /** First on every port. The tab already holds its lock. */
-  | {
-      type: 'hello'; protocol: number; account: string; tab: string; visible: boolean; online: boolean
-      /** The longest this tab keeps sending one command, in ms. */
-      deadline: number
-    }
+  | { type: 'hello'; protocol: number; account: string; tab: string; visible: boolean; online: boolean }
   | { type: 'subscribe'; id: number; query: unknown }
   | { type: 'unsubscribe'; id: number }
+  /** Ask for a sender's number. The core answers with `sender`. */
+  | { type: 'register' }
   /**
-   * `first` is the tab's clock when it first posted this call of `send`, in
-   * ms. A copy that arrives long after that is not applied: its record may
-   * have grown old in between.
+   * The command `seq` of a sender. A sender counts its commands from 1, and
+   * the pair names the command for good: the same pair is the same command,
+   * whichever tab posts it and however often. `settled`, from the sender
+   * itself, says that it needs no answer any more about commands up to that one.
    */
-  | { type: 'command'; opId: string; first: number; command: unknown }
-  /** Ask what became of a command, without applying it. The core answers only if it has a record. */
-  | { type: 'inquire'; opId: string }
-  /**
-   * The tab has the results of these commands. The core may drop the results,
-   * and keeps the fact that the commands were applied.
-   */
-  | { type: 'settled'; opIds: string[] }
+  | { type: 'command'; sender: number; seq: number; settled?: number; command: unknown }
+  /** Ask what became of a command, without applying it. The core answers only if it is decided. */
+  | { type: 'inquire'; sender: number; seq: number }
+  /** The sender needs no answer any more about its commands up to `seq`. */
+  | { type: 'settled'; sender: number; seq: number }
   | { type: 'visible'; visible: boolean }
   | { type: 'online'; online: boolean }
   | { type: 'ping'; id: number }
 
 export type CoreMessage =
   /** This core holds the account and has advanced the generation. Earlier subscriptions on the port are void. */
-  | { type: 'welcome'; instance: string; generation: number; retention: number }
+  | { type: 'welcome'; instance: string; generation: number }
   /**
    * Another core holds the account. `address` names it when tabs can connect
    * to it. `silent` means it did not answer. Earlier subscriptions are void.
@@ -41,26 +37,30 @@ export type CoreMessage =
   | { type: 'retired'; reason: Retired }
   /** `generation` is 0 from a core on standby. `sequence` rises within one core. */
   | { type: 'snapshot'; id: number; generation: number; sequence: number; value: unknown }
+  /** A number no sender had before and none will have again. */
+  | { type: 'sender'; sender: number }
   /** Sent after the write is durable. */
-  | { type: 'result'; opId: string; ok: true; value: unknown }
+  | { type: 'result'; sender: number; seq: number; ok: true; value: unknown }
   /**
    * What the core knows of the command when it does not send a result:
-   * - true: it was applied, and a tab has fetched its result, which is gone.
-   * - false: it was not applied and never will be. The core has recorded the
-   *   refusal, so a later copy of the command is refused too.
+   * - false: it was not applied and never will be.
    * - `untouched`: this attempt did nothing, and the core did not look.
    * - null: the core cannot say.
+   * With `gone` the core has no record of the sender any more. None of its
+   * commands will be applied, and the tab needs a new number.
    */
-  | { type: 'result'; opId: string; ok: false; error: string; applied: boolean | 'untouched' | null }
+  | {
+      type: 'result'; sender: number; seq: number; ok: false; error: string
+      applied: false | 'untouched' | null; gone?: boolean
+    }
   | { type: 'pong'; id: number }
 
 /**
  * `outdated`: a newer build owns the account, or the protocols differ. Reload the tab.
  * `superseded`: another core took the account from this one.
  * `failed`: the storage could not be opened.
- * `mismatched`: the tab's deadline is longer than this core allows.
  */
-export type Retired = 'outdated' | 'superseded' | 'failed' | 'mismatched'
+export type Retired = 'outdated' | 'superseded' | 'failed'
 
 /** Cores of one account talk on this BroadcastChannel. */
 export type PeerMessage =
@@ -106,13 +106,11 @@ export interface Limits {
   value: number
   /** Subscriptions of one tab. */
   subscriptions: number
-  /** Commands of one tab without a reply. Also the results a tab remembers. */
+  /** Commands of one tab without a reply. Also the commands with an unknown outcome that a tab keeps track of. */
   pending: number
-  /** Settled commands named in one message. */
-  settled: number
 }
 
-export const LIMITS: Limits = { json: 1 << 20, value: 1 << 24, subscriptions: 1024, pending: 1024, settled: 256 }
+export const LIMITS: Limits = { json: 1 << 20, value: 1 << 24, subscriptions: 1024, pending: 1024 }
 
 /** The characters of an error's text that cross a port. */
 export const ERROR_LENGTH = 1024
@@ -176,32 +174,20 @@ export function jsonSize(value: unknown, most: number, depth = 0): number | unde
 /** Tables whose names start so are the core's. A model may not name them. */
 export const RESERVED = 'whit.'
 
-/** How long the core remembers what became of a command, unless told otherwise: 30 days. */
-export const RETENTION = 30 * 24 * 60 * 60 * 1000
+/** The name of a command for callers: its sender and its number there. */
+export const opIdOf = (sender: number, seq: number) => `${sender}.${seq}`
 
-/**
- * A retention, and a deadline that it covers. A command is sent again until
- * its deadline, and each copy must still find the record of the first. So
- * the deadline is at most half the retention, which leaves the other half
- * for a copy that waits in a core, and for clocks that differ.
- */
-export function windows(retention: unknown, deadline: unknown) {
-  if (typeof retention !== 'number' || !Number.isFinite(retention) || retention <= 0) {
-    throw new RangeError(`retention must be a positive number of milliseconds, not ${String(retention)}`)
-  }
-  const wait = duration('deadline', deadline)
-  if (wait * 2 > retention) {
-    throw new RangeError(`deadline (${wait} ms) must be at most half of retention (${retention} ms)`)
-  }
-  return { retention, deadline: wait }
+export function parseOpId(opId: unknown) {
+  const match = typeof opId === 'string' ? /^([1-9]\d{0,15})\.([1-9]\d{0,15})$/.exec(opId) : null
+  return match ? { sender: Number(match[1]), seq: Number(match[2]) } : undefined
 }
 
-/** A time for setTimeout: a finite number above zero and within its 32 bits. */
+/** A time in whole milliseconds, above zero and within the 32 bits of setTimeout. */
 export function duration(name: string, ms: unknown) {
-  if (typeof ms !== 'number' || !Number.isFinite(ms) || ms <= 0 || ms > 0x7fffffff) {
-    throw new RangeError(`${name} must be a positive number of milliseconds, not ${String(ms)}`)
+  if (!Number.isSafeInteger(ms) || (ms as number) <= 0 || (ms as number) > 0x7fffffff) {
+    throw new RangeError(`${name} must be a whole number of milliseconds above zero, not ${String(ms)}`)
   }
-  return ms
+  return ms as number
 }
 
 // The one description of every message. A receiver passes what arrives
@@ -215,6 +201,7 @@ type Shape = Record<string, Check>
 
 const text = (most = 128): Check => value => typeof value === 'string' && value.length > 0 && value.length <= most
 const count: Check = value => Number.isSafeInteger(value) && (value as number) >= 0
+const number: Check = value => Number.isSafeInteger(value) && (value as number) >= 1
 const flag: Check = value => typeof value === 'boolean'
 const is = (...allowed: unknown[]): Check => value => allowed.includes(value)
 const absent: Check = value => value === undefined
@@ -228,30 +215,33 @@ const address = optional(text(2048))
 
 const tabMessages: Record<TabMessage['type'], Shape[]> = {
   hello: [
-    { protocol: is(PROTOCOL), account: text(1024), tab: id, visible: flag, online: flag, deadline: count },
+    { protocol: is(PROTOCOL), account: text(1024), tab: id, visible: flag, online: flag },
     // Another protocol may shape the rest differently. The core refuses it by its number.
     { protocol: value => count(value, LIMITS) && value !== PROTOCOL }
   ],
   subscribe: [{ id: count, query: json('json') }],
   unsubscribe: [{ id: count }],
-  command: [{ opId: id, first: count, command: json('json') }],
-  inquire: [{ opId: id }],
-  settled: [{ opIds: list(id, limits => limits.settled) }],
+  register: [{}],
+  command: [{ sender: number, seq: number, settled: optional(count), command: json('json') }],
+  inquire: [{ sender: number, seq: number }],
+  settled: [{ sender: number, seq: count }],
   visible: [{ visible: flag }],
   online: [{ online: flag }],
   ping: [{ id: count }]
 }
 
 const coreMessages: Record<CoreMessage['type'], Shape[]> = {
-  welcome: [{ instance: id, generation: count, retention: count }],
+  welcome: [{ instance: id, generation: count }],
   standby: [{ instance: id, address, silent: flag, readable: flag }],
-  retired: [{ reason: is('outdated', 'superseded', 'failed', 'mismatched') }],
+  retired: [{ reason: is('outdated', 'superseded', 'failed') }],
+  sender: [{ sender: number }],
   snapshot: [{ id: count, generation: count, sequence: count, value: json('value') }],
   result: [
-    { opId: id, ok: is(true), value: json('value') },
+    { sender: number, seq: number, ok: is(true), value: json('value') },
     {
-      opId: id, ok: is(false), error: value => typeof value === 'string' && value.length <= ERROR_LENGTH,
-      applied: is(true, false, 'untouched', null)
+      sender: number, seq: number, ok: is(false),
+      error: value => typeof value === 'string' && value.length <= ERROR_LENGTH,
+      applied: is(false, 'untouched', null), gone: optional(flag)
     }
   ],
   pong: [{ id: count }]
@@ -282,13 +272,14 @@ export const readCoreMessage = (data: unknown, limits: Limits) => read<CoreMessa
 export const readPeerMessage = (data: unknown) => read<PeerMessage>(peerMessages, data, LIMITS)
 
 /**
- * The opId of a command that `readTabMessage` refused for its body alone.
- * The core answers it, so that the tab's promise does not wait for nothing.
+ * The sender and number of a command that `readTabMessage` refused for its
+ * body alone. The core answers it, so that the tab's promise does not wait
+ * for nothing.
  */
 export function refusedCommand(data: unknown) {
-  const fields = data as { type?: unknown; opId?: unknown; first?: unknown } | null
-  return typeof fields === 'object' && fields?.type === 'command' && id(fields.opId, LIMITS) &&
-    count(fields.first, LIMITS)
-    ? fields.opId as string
+  const fields = data as { type?: unknown; sender?: unknown; seq?: unknown } | null
+  return typeof fields === 'object' && fields?.type === 'command' &&
+    number(fields.sender, LIMITS) && number(fields.seq, LIMITS)
+    ? { sender: fields.sender as number, seq: fields.seq as number }
     : undefined
 }

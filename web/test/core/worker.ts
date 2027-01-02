@@ -9,19 +9,19 @@ const build = Number(params.get('build') ?? 1)
 const scope = globalThis as unknown as { close(): void }
 
 identity.writer = crypto.randomUUID()
-// ?retention= is how long this core keeps a record, in ms. A test moves the clock past it.
+// ?retention= is how long this core keeps the record of an idle sender, in ms. A test moves the clock.
 const RETENTION = params.has('retention') ? Number(params.get('retention')) : undefined
 let shift = 0
-// The time the other tabs and workers of this profile tell. Known before this core opens its storage.
-const told = clockShift.read().then(stored => { shift = Math.max(shift, stored) })
+// How far the clock was moved before this worker started. Known before this core opens its storage.
+const told = clockShift.read().then(stored => { shift = stored })
 
 // A page arms faults for every core worker of the profile. Each takes effect once.
 const armed = { writes: 0, posts: 0 }
 new BroadcastChannel('whit-test-faults').onmessage = ({ data }) => {
   if (data.die) return scope.close()
   if (data.clear) armed.writes = armed.posts = 0
-  // Move this core's clock past the time it keeps a record.
-  if (data.forget && RETENTION) shift += RETENTION + 1
+  // Move this core's clock, forwards or back.
+  if (data.clock) shift += data.clock
   armed.writes += data.writes ?? 0
   armed.posts += data.posts ?? 0
 }
@@ -80,7 +80,7 @@ const start = (place: Place) => startCore({
   storage: faulty(storageOn(disk)),
   standby: params.get('standby') === 'read' ? 'read' : 'closed',
   holderTimeout: Number(params.get('holderTimeout') ?? 300),
-  ...(RETENTION ? { retention: RETENTION, deadline: RETENTION / 2 } : {}),
+  ...(RETENTION ? { retention: RETENTION } : {}),
   now: () => Date.now() + shift,
   limits: params.has('pending') ? { pending: Number(params.get('pending')) } : {},
   onEnvironment: next => { environment = next },
@@ -94,14 +94,20 @@ const start = (place: Place) => startCore({
     isCommand: notes.isCommand,
     // A command can reach for the core's own table, which must get it refused.
     writes: (command: Command) =>
-      [...notes.writes(command), ...(command.poke ? [{ table: 'whit.ops', key: command.poke }] : [])],
+      [...notes.writes(command), ...(command.poke === 'openly' ? [{ table: 'whit.senders', key: '1' }] : [])],
     apply(tx, command: Command) {
       // The core that replaces this one gets the same command and must not fail the same way.
       const mine = command.only === current
       dying = mine ? command.die : undefined
       // Hold the thread between the read and the commit. No message is answered meanwhile.
       if (mine && command.hang) for (const end = performance.now() + command.hang; performance.now() < end;);
-      if (command.poke) tx.delete('whit.ops', command.poke)
+      if (command.poke) {
+        try {
+          tx.delete('whit.senders', '1')
+        } catch (error) {
+          if (command.poke !== 'quietly') throw error
+        }
+      }
       return notes.apply(tx, command)
     }
   }
