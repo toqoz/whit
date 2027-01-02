@@ -1,8 +1,9 @@
-#![cfg(feature = "tracing")]
+#![cfg(all(feature = "tracing", feature = "sqlite"))]
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 use whit_sqlite::{Config, Database, Error, Session};
+use whit_sync::Sqlite;
 use whit_sync::{
     Batch, Decision, Engine, Failure, Handler, Options, Outbox, Prepare, Pull, PullOutcome, Push,
     Report, Revision, Runner, Step, StepFailure, Worker,
@@ -38,7 +39,7 @@ impl Capture {
 }
 
 struct Transport;
-impl Push<String, String> for Transport {
+impl Push<Sqlite, String, String> for Transport {
     type Error = Error;
     type Reply = bool;
 

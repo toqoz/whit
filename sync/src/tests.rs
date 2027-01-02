@@ -1,6 +1,6 @@
 use super::*;
 use std::cell::{Cell, RefCell};
-use whit_sqlite::{Config, Database};
+use whit_sqlite::{Config, Database, Error, Result as SqlResult, Session, rusqlite::params};
 
 // Deliberately no application types, schema, credentials or HTTP client.
 const MESSAGES: Outbox<String, String> = Outbox::new("messages");
@@ -19,7 +19,7 @@ struct Sink {
     reject: Cell<bool>,
 }
 
-impl Push<String, String> for Sink {
+impl Push<Sqlite, String, String> for Sink {
     type Reply = ();
     type Error = Error;
     fn owner(&self) -> &str {
@@ -62,7 +62,7 @@ impl Push<String, String> for Sink {
 // A synchronous driver for these tests. Production has no runtime or
 // transport trait to implement.
 impl Outbox<String, String> {
-    fn drain_from<S: Store<Error = Error>>(
+    fn drain_from<S: Store<Backend = Sqlite, Error = Error>>(
         &self,
         store: &S,
         sink: &Sink,
@@ -1090,6 +1090,7 @@ struct Counting<'a> {
 }
 
 impl Store for Counting<'_> {
+    type Backend = Sqlite;
     type Error = Error;
     fn read<T>(&self, f: impl FnOnce(&Session<'_>) -> SqlResult<T>) -> SqlResult<T> {
         self.reads.set(self.reads.get() + 1);

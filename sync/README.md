@@ -4,6 +4,10 @@ Commit a local edit and its outgoing work together. Send the request after
 the transaction ends. Commit the reply and acknowledgement together.
 The application supplies its transport, retry policy and conflict rules.
 
+The rows live in a [Whit SQLite](../sqlite) database by default. The
+decisions do not depend on that: [another store](#keeping-the-rows-elsewhere)
+can hold them.
+
 ## A durable command
 
 Install `SCHEMA` once in the application's migration history. Use one
@@ -12,17 +16,17 @@ stream names are persistent identifiers. The owner is a consistency check.
 Mixing accounts in one database is unsupported. An owner mismatch aborts
 the scan before sending the request. Reopening the same queue will encounter
 the same row until the host selects the correct database or repairs its data.
-Choose a stable SQLite key encoding.
+A key is an `i64` or a `String`. Choose an encoding that stays stable.
 
 ```rust
 use whit_sqlite::{Config, Database, Error, Session};
-use whit_sync::{Decision, Outbox, Prepare, Push, Revision, Runner, SCHEMA};
+use whit_sync::{Decision, Outbox, Prepare, Push, Revision, Runner, SCHEMA, Sqlite};
 
 const SUBMIT: Outbox<String, String> = Outbox::new("submit");
 
 struct Client;
 
-impl Push<String, String> for Client {
+impl Push<Sqlite, String, String> for Client {
     type Reply = bool;
     type Error = Error;
 
@@ -81,7 +85,7 @@ idempotent operation or a stable server-side deduplication key.
 - `schedule_with` and `enqueue_with` run a local write and register its
   delivery in one transaction. The closure returns its result together
   with the key to schedule or the request to enqueue. Use `schedule`,
-  `enqueue` and `cancel_pending` directly inside `Database::write` when
+  `enqueue` and `cancel_pending` directly inside a write transaction when
   one operation needs several of them or a condition between them.
   Funnel every write to a synced table through these paths, since no
   trigger schedules a missed write.
@@ -97,7 +101,7 @@ idempotent operation or a stable server-side deduplication key.
   `batch.rejected`. Return `Err` to roll back and stop the scan, for
   example if a database write fails. Frozen requests bypass preparation.
 - Use `enqueue` for independent commands with unique IDs. Never store
-  credentials in the request. Payloads and checkpoints persist in SQLite.
+  credentials in the request. Payloads and checkpoints persist in the store.
 - `Retry` preserves the frozen request. `Rejected` consumes the attempted
   revision. `Park` transfers responsibility for the entire target to the
   application. `Stop` commits local failure handling and propagates an error.
@@ -145,10 +149,96 @@ is distinguishable with `completed`.
 Custom `Store` implementations must roll back all writes on closure failure.
 Keep transport outside `prepare`, `apply` and all transaction callbacks.
 
+## Keeping the rows elsewhere
+
+Whit Sync decides which rows to read and write. A backend only stores them.
+The two meet in three traits.
+
+| Trait | Role |
+| --- | --- |
+| `SyncTx` | One transaction's view of the outbox rows and pull positions, and the notice that new work was registered. Each method reads or stores what it is given and decides nothing. |
+| `Backend` | A kind of storage, named by its transaction type and its error. `Push<B, K, R>` callbacks receive `B::Tx`, so they read and write application data with the backend's own API. |
+| `Store` | The host's transaction boundary over one backend: `read` and `write`. It can be the database itself or a wrapper that maps errors to the application's type. |
+
+`Sqlite` is the backend of Whit SQLite. Its transaction is a `Session`, and
+`Database` is a `Store` over it. It comes with the `sqlite` feature, which
+is on by default, as do `SCHEMA` and `OutboxScheduled`. Turn the feature
+off to build without SQLite, for example for `wasm32-unknown-unknown`:
+
+```toml
+whit-sync = { path = "../whit/sync", default-features = false }
+```
+
+`memory::Memory<A>` keeps the rows in memory next to application data of
+type `A`, and commits both together. It copies its whole state for each
+transaction, which suits tests and small data. Call `on_scheduled` for
+the notice that SQLite delivers as `OutboxScheduled`.
+
+```rust
+use whit_sync::memory::{Memory, MemoryTx};
+use whit_sync::{Batch, Decision, Error, Outbox, Prepare, Push, Revision};
+
+const NOTES: Outbox<i64, String> = Outbox::new("notes");
+
+struct Client;
+
+// The application data is the list of notes the server accepted.
+impl Push<Memory<Vec<i64>>, i64, String> for Client {
+    type Reply = bool;
+    type Error = Error;
+
+    fn owner(&self) -> &str { "account" }
+
+    fn prepare(&self, _: &MemoryTx<Vec<i64>>, id: &i64) -> Result<Prepare<String>, Error> {
+        Ok(Prepare::Ready(format!("note {id}")))
+    }
+
+    fn apply(&self, tx: &MemoryTx<Vec<i64>>, id: &i64, _: &String, accepted: bool,
+             _: Revision) -> Result<Decision<Error>, Error> {
+        if !accepted { return Ok(Decision::Retry); }
+        tx.app_mut()?.push(*id);
+        Ok(Decision::Done)
+    }
+}
+
+# fn main() -> Result<(), Error> {
+let store = Memory::default();
+NOTES.schedule_with(&store, "account", |_| Ok(((), 7)))?;
+let mut batch = Batch::default();
+let mut pending = NOTES.deliveries(&store, &Client, &mut batch);
+while let Some(delivery) = pending.next()? {
+    delivery.settle(true)?;
+}
+assert_eq!(batch.sent, 1);
+# Ok(())
+# }
+```
+
+A refusal that Whit Sync decides itself, such as a stale pull range or an
+owner mismatch, is a `whit_sync::Error`. A backend's error type must be
+able to carry it. With SQLite it arrives as `whit_sqlite::Error::Invalid`
+with the same message.
+
+A backend must keep these promises, which
+[the tests](tests/backend.rs) check for SQLite and `Memory`:
+
+- A write sees its own changes, and a failed write keeps none of them,
+  including application data.
+- A row's `seq` increases and is never used again, even after the last
+  row is removed. The runner names its retries by `seq`.
+- A queue holds at most one row for a key.
+- The notice of new work is delivered once per committed write, after the
+  store is free again, and never for a rollback.
+
+The [replay](tests/outbox_replay.rs) and [retry](tests/retries.rs) tests
+and the [Runner model](src/driver/model/runner.rs) run on both stores and
+require the same result from each.
+
 ## Starting a push after commit
 
-Every successful `schedule` and `enqueue` raises the `OutboxScheduled`
-signal of [whit-sqlite](../sqlite), including calls from `Push::apply`.
+Every successful `schedule` and `enqueue` tells the store that new work
+was registered, including calls from `Push::apply`. With SQLite that is
+the `OutboxScheduled` signal of [whit-sqlite](../sqlite).
 Preparing, checkpointing and acknowledging deliveries also write to
 `sync_outbox` but do not signal, and neither does `cancel_pending`. The
 handler runs once per committed transaction, after the writer is released.
@@ -188,12 +278,12 @@ use std::sync::Arc;
 use whit_sqlite::{Config, Database, Error, Session};
 use whit_sync::{
     Batch, Decision, Engine, Failure, Handler, JobKind, Outbox, OutboxScheduled,
-    Prepare, PullOutcome, Push, Report, Revision, SCHEMA,
+    Prepare, PullOutcome, Push, Report, Revision, SCHEMA, Sqlite,
 };
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
 # struct Client;
-# impl Push<String, String> for Client {
+# impl Push<Sqlite, String, String> for Client {
 #     type Reply = bool;
 #     type Error = Error;
 #     fn owner(&self) -> &str { "account" }
@@ -492,7 +582,7 @@ call or use Rust tracing's `Instrument` for a future.
 
 ```rust
 # async fn send<S, P>(db: &S, push: &P, batch: &mut whit_sync::Batch) -> Result<(), S::Error>
-# where S: whit_sync::Store, P: whit_sync::Push<String, String, Error = S::Error, Reply = bool> {
+# where S: whit_sync::Store, P: whit_sync::Push<S::Backend, String, String, Error = S::Error, Reply = bool> {
 # async fn transmit(_key: &str, _body: &str) -> bool { true }
 #[cfg(feature = "tracing")]
 use tracing::Instrument;

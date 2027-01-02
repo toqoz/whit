@@ -33,7 +33,7 @@ impl<F: Fn() -> Instant + Send + Sync> Clock for F {
         self()
     }
 }
-use whit_sqlite::Error;
+use crate::Error;
 
 /// Something that can change what the driver should do next.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

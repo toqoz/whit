@@ -1,12 +1,15 @@
-//! The real `Runner`, `Driver` and SQLite outbox under random faults, on a
+//! The real `Runner`, `Driver` and outbox under random faults, on a
 //! simulated clock. Unlike the model in `tests/driver.rs`, nothing about
 //! the runner's retry bookkeeping is imitated here.
+//!
+//! The simulation knows no storage. It runs on every [`Fixture`]: a SQLite
+//! file and rows in memory.
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use whit_sqlite::{Config, Database, Error, Session};
+use whit_sync::memory::{Memory, MemoryTx};
 use whit_sync::{
-    Backoff, Decision, Driver, Event, Failure, Next, Outbox, Prepare, Pull, Push, Report, Revision,
-    Runner, SCHEMA, Step, StepFailure,
+    Backend, Backoff, Decision, Driver, Error, Event, Failure, Key, Next, Outbox, Prepare, Pull,
+    Push, Report, Revision, Runner, Step, StepFailure, Store, SyncTx, Tx,
 };
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -21,11 +24,78 @@ const SETTLE: Duration = Duration::from_secs(300 + 10);
 /// deadline in the past must not start more.
 const STALL: u32 = 2;
 
-/// A SQLite trigger refuses acknowledgements while `faults.ack` is set.
-const ACK_FAULT: &str = "CREATE TABLE faults(ack INTEGER NOT NULL);
-INSERT INTO faults VALUES(0);
-CREATE TRIGGER fail_ack BEFORE DELETE ON sync_outbox WHEN (SELECT ack FROM faults)
-BEGIN SELECT RAISE(ABORT, 'cannot save acknowledgement'); END;";
+/// A store that can refuse to save acknowledgements, which are the
+/// removals of delivered rows.
+trait Fixture: Store<Backend: Faults, Error = Fault<Self>> + Sized {
+    fn open(dir: &tempfile::TempDir) -> Self;
+    fn ack_fault(&self) -> bool;
+    fn set_ack_fault(&self, on: bool);
+}
+
+type Fault<S> = <<S as Store>::Backend as Backend>::Error;
+
+trait Faults: Backend {
+    /// Whether `apply` has to fail the acknowledgement itself, because
+    /// the storage has no way to refuse the removal.
+    fn refuses_ack(tx: &Self::Tx<'_>) -> bool;
+}
+
+/// The application data is the fault switch.
+impl Faults for Memory<bool> {
+    fn refuses_ack(tx: &MemoryTx<bool>) -> bool {
+        *tx.app()
+    }
+}
+
+impl Fixture for Memory<bool> {
+    fn open(_: &tempfile::TempDir) -> Self {
+        Self::default()
+    }
+    fn ack_fault(&self) -> bool {
+        self.read(|tx| Ok(*tx.app())).unwrap()
+    }
+    fn set_ack_fault(&self, on: bool) {
+        self.write(|tx| {
+            *tx.app_mut()? = on;
+            Ok(())
+        })
+        .unwrap();
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use super::{Faults, Fixture};
+    use whit_sqlite::{Config, Database, Session};
+    use whit_sync::{SCHEMA, Sqlite};
+
+    /// A SQLite trigger refuses acknowledgements while `faults.ack` is set.
+    const ACK_FAULT: &str = "CREATE TABLE faults(ack INTEGER NOT NULL);
+    INSERT INTO faults VALUES(0);
+    CREATE TRIGGER fail_ack BEFORE DELETE ON sync_outbox WHEN (SELECT ack FROM faults)
+    BEGIN SELECT RAISE(ABORT, 'cannot save acknowledgement'); END;";
+
+    impl Faults for Sqlite {
+        fn refuses_ack(_: &Session<'_>) -> bool {
+            false
+        }
+    }
+
+    impl Fixture for Database {
+        fn open(dir: &tempfile::TempDir) -> Self {
+            let migrations = [SCHEMA, ACK_FAULT];
+            Database::open(dir.path().join("test.db"), Config::default(), &migrations).unwrap()
+        }
+        fn ack_fault(&self) -> bool {
+            self.read(|tx| tx.one("SELECT ack FROM faults", [], |r| r.get(0)))
+                .unwrap()
+        }
+        fn set_ack_fault(&self, on: bool) {
+            self.write(|tx| tx.execute("UPDATE faults SET ack=?1", [on]))
+                .unwrap();
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Answer {
@@ -35,27 +105,31 @@ enum Answer {
 }
 
 struct Remote;
-impl Push<String, String> for Remote {
-    type Error = Error;
+impl<B: Faults> Push<B, String, String> for Remote {
+    type Error = B::Error;
     type Reply = Answer;
     fn owner(&self) -> &str {
         "user"
     }
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+    fn prepare(&self, _: &B::Tx<'_>, key: &String) -> Result<Prepare<String>, B::Error> {
         Ok(Prepare::Ready(key.clone()))
     }
     fn apply(
         &self,
-        _: &Session<'_>,
+        tx: &B::Tx<'_>,
         _: &String,
         _: &String,
         answer: Answer,
-        _: Revision,
-    ) -> Result<Decision<Error>, Error> {
+        revision: Revision,
+    ) -> Result<Decision<B::Error>, B::Error> {
         Ok(match answer {
+            // Only the acknowledgement of a current edit removes its row.
+            Answer::Done if revision == Revision::Current && B::refuses_ack(tx) => {
+                return Err(Error::Invalid("cannot save acknowledgement").into());
+            }
             Answer::Done => Decision::Done,
             Answer::Retry => Decision::Retry,
-            Answer::Stop(_) => Decision::Stop(Error::Invalid("stop")),
+            Answer::Stop(_) => Decision::Stop(Error::Invalid("stop").into()),
         })
     }
 }
@@ -77,8 +151,8 @@ impl Rng {
     }
 }
 
-struct World {
-    db: std::rc::Rc<Database>,
+struct World<S> {
+    db: std::rc::Rc<S>,
     runner: Runner,
     driver: Driver,
     rng: Rng,
@@ -86,24 +160,20 @@ struct World {
     clock: Arc<Mutex<Instant>>,
     cursor: i64,
     jobs: u32,
+    /// Every request sent: when, for which key, and whether its reply
+    /// was saved.
+    sent: Vec<(Duration, String, bool)>,
     /// Hold every pull back, as for a request in a newer format.
     hold_pulls: bool,
 }
 
-impl World {
+impl<S: Fixture> World<S> {
     fn new(dir: &tempfile::TempDir, seed: u64) -> Self {
         let start = Instant::now();
         let clock = Arc::new(Mutex::new(start));
         let time = clock.clone();
         Self {
-            db: std::rc::Rc::new(
-                Database::open(
-                    dir.path().join("test.db"),
-                    Config::default(),
-                    &[SCHEMA, ACK_FAULT],
-                )
-                .unwrap(),
-            ),
+            db: std::rc::Rc::new(S::open(dir)),
             runner: Runner::with_clock(Backoff::default(), Arc::new(move || *time.lock().unwrap())),
             driver: Driver::default(),
             rng: Rng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1),
@@ -111,6 +181,7 @@ impl World {
             clock,
             cursor: 0,
             jobs: 0,
+            sent: Vec::new(),
             hold_pulls: false,
         }
     }
@@ -139,10 +210,11 @@ impl World {
         self.driver.on_event(event, now);
     }
 
-    fn pending(&self) -> i64 {
+    fn pending(&self) -> usize {
+        let rows = |tx: &Tx<'_, S>| tx.page("notes", 0, i64::MAX, usize::MAX);
         self.db
-            .read(|tx| tx.one("SELECT count(*) FROM sync_outbox", [], |r| r.get(0)))
-            .unwrap()
+            .read(rows)
+            .map_or_else(|_| panic!(), |rows| rows.len())
     }
 
     /// Something outside the sync loop happens.
@@ -150,7 +222,7 @@ impl World {
         match self.rng.below(10) {
             0..=4 => {
                 let key = format!("k{}", self.rng.below(6));
-                self.db.write(|tx| NOTES.schedule(tx, key, "user")).unwrap();
+                self.schedule(key);
                 self.event(Event::Scheduled);
             }
             5 => self.event(Event::Refresh),
@@ -175,10 +247,9 @@ impl World {
         }
     }
 
-    fn set_ack_fault(&self, on: bool) {
-        self.db
-            .write(|tx| tx.execute("UPDATE faults SET ack=?1", [on]))
-            .unwrap();
+    fn schedule(&self, key: String) {
+        let scheduled = |tx: &Tx<'_, S>| NOTES.schedule(tx, key, "user");
+        assert!(self.db.write(scheduled).is_ok());
     }
 
     /// The pull imports a remote deletion of a request, frozen or not.
@@ -190,25 +261,19 @@ impl World {
         let remove = self.rng.chance(30);
         let from = self.cursor;
         // Only acknowledgements fail, not the import.
-        let ack_fault: bool = self
-            .db
-            .read(|tx| tx.one("SELECT ack FROM faults", [], |r| r.get(0)))
-            .unwrap();
+        let ack_fault = self.db.ack_fault();
         if ack_fault {
-            self.set_ack_fault(false);
+            self.db.set_ack_fault(false);
         }
-        FEED.commit(&*self.db, from, from + 1, |tx| {
-            if remove {
-                tx.execute(
-                    "DELETE FROM sync_outbox WHERE queue='notes' AND target=?1",
-                    [&victim],
-                )?;
+        let imported = FEED.commit(&*self.db, from, from + 1, |tx| {
+            if remove && let Some(row) = tx.find("notes", &Key::Text(victim))? {
+                tx.remove(row.seq)?;
             }
             Ok(())
-        })
-        .unwrap();
+        });
+        assert!(imported.is_ok());
         if ack_fault {
-            self.set_ack_fault(true);
+            self.db.set_ack_fault(true);
         }
         self.cursor += 1;
         // A slow pull lets retry deadlines pass during the job.
@@ -234,7 +299,7 @@ impl World {
         }
         let ack_fault = self.faulty() && self.rng.chance(10);
         if ack_fault {
-            self.set_ack_fault(true);
+            self.db.set_ack_fault(true);
         }
         let db = self.db.clone();
         'steps: while failure.is_none() {
@@ -247,11 +312,14 @@ impl World {
                 None => break,
                 Some(Step::Push(batch)) => {
                     let mut pending = NOTES.deliveries(&*db, &Remote, batch);
-                    while let Some(delivery) = pending.next().unwrap() {
+                    while let Some(delivery) = pending.next().unwrap_or_else(|_| panic!()) {
                         let took = SECOND * self.rng.below(2) as u32;
                         self.advance(took);
                         let answer = self.answer();
-                        if delivery.settle(answer).is_err() {
+                        let key = delivery.request().0.clone();
+                        let saved = delivery.settle(answer);
+                        self.sent.push((self.elapsed(), key, saved.is_ok()));
+                        if saved.is_err() {
                             let f = match answer {
                                 Answer::Stop(f) => f,
                                 // The acknowledgement rolled back.
@@ -276,14 +344,14 @@ impl World {
                         // another push through a concurrent `Runner::start` alone, so
                         // the driver does not hear of it.
                         let key = format!("k{}", self.rng.below(6));
-                        db.write(|tx| NOTES.schedule(tx, key, "user")).unwrap();
+                        self.schedule(key);
                         drop(runner.start());
                     }
                 }
             }
         }
         if ack_fault {
-            self.set_ack_fault(false);
+            self.db.set_ack_fault(false);
         }
         let mut report = Report::from_batch(&run.batch);
         if pulled {
@@ -298,9 +366,9 @@ impl World {
     }
 }
 
-fn simulate(seed: u64) {
+fn simulate<S: Fixture>(seed: u64) -> Vec<(Duration, String, bool)> {
     let dir = tempfile::tempdir().unwrap();
-    let mut world = World::new(&dir, seed);
+    let mut world = World::<S>::new(&dir, seed);
     world.event(Event::Resumed);
     let mut stalled = (world.now(), 0);
     let mut renewed = false;
@@ -361,19 +429,49 @@ fn simulate(seed: u64) {
         "seed {seed}: requests left {SETTLE:?} after the faults ended"
     );
     assert!(world.jobs > 10, "seed {seed}: only {} jobs", world.jobs);
+    world.sent
 }
 
-#[test]
-fn random_faults_with_the_real_runner_still_deliver_everything() {
-    // Each seed is independent and mostly waits on SQLite.
+fn random_faults_with_the_real_runner_still_deliver_everything<S: Fixture>() {
+    // Each seed is independent and mostly waits on its store.
     const THREADS: u64 = 4;
     std::thread::scope(|scope| {
         for first in 0..THREADS {
             scope.spawn(move || {
                 for seed in (first..100).step_by(THREADS as usize) {
-                    simulate(seed);
+                    simulate::<S>(seed);
                 }
             });
         }
     });
+}
+
+#[test]
+fn random_faults_in_memory() {
+    random_faults_with_the_real_runner_still_deliver_everything::<Memory<bool>>();
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+fn random_faults_in_sqlite() {
+    random_faults_with_the_real_runner_still_deliver_everything::<whit_sqlite::Database>();
+}
+
+/// The decisions do not depend on the store: the same seed sends the same
+/// requests at the same times and saves the same replies.
+#[cfg(feature = "sqlite")]
+#[test]
+fn both_stores_send_the_same_requests() {
+    for seed in 0..16 {
+        let memory = simulate::<Memory<bool>>(seed);
+        assert!(
+            memory.len() > 10,
+            "seed {seed}: only {} requests",
+            memory.len()
+        );
+        assert!(
+            memory == simulate::<whit_sqlite::Database>(seed),
+            "seed {seed}: the stores took different paths"
+        );
+    }
 }

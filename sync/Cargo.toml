@@ -4,15 +4,22 @@ version = "0.1.0"
 edition = "2024"
 rust-version.workspace = true
 license.workspace = true
-description = "Durable outbox, replayable deliveries and pull checkpoints for Whit SQLite"
+description = "Durable outbox, replayable deliveries and pull checkpoints, on Whit SQLite by default"
 repository = "https://github.com/toqoz/whit"
 publish = false
+
+[features]
+default = ["sqlite"]
+# Keep the rows in a Whit SQLite database. Without it the crate knows no
+# storage but `Memory`, and builds for targets that cannot link SQLite.
+sqlite = ["dep:whit-sqlite"]
+tracing = ["dep:tracing"]
 
 [dependencies]
 tracing = { workspace = true, optional = true }
 serde = "1"
 serde_json = "1"
-whit-sqlite = { path = "../sqlite" }
+whit-sqlite = { path = "../sqlite", optional = true }
 
 # Explore the worker's thread interleavings: RUSTFLAGS="--cfg shuttle".
 [target.'cfg(shuttle)'.dependencies]

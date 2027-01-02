@@ -1,5 +1,5 @@
-//! The real Driver, Runner and SQLite outbox together, run the way the
-//! standard Worker runs a job. Reports come from the actual batch, not from
+//! The real Driver, Runner and outbox together, run the way the standard
+//! Worker runs a job, once over SQLite and once over rows in memory. Reports come from the actual batch, not from
 //! a chosen outcome. Two keys, one second per tick, backoffs of one and two
 //! seconds for deliveries and jobs, and budgets for every external input.
 //!
@@ -7,12 +7,12 @@
 //! waits for its reply or a pull runs. Between jobs the state is a snapshot
 //! of the outbox rows, the Driver and the Runner's retries.
 use super::super::*;
-use crate::{Decision, Outbox, Prepare, Push, Revision, Runner, SCHEMA, Step};
+use crate::memory::{Memory, Rows};
+use crate::{Backend, Decision, Error, Key as Target, Outbox, Prepare, Push, Revision, Runner};
+use crate::{Step, Store, SyncTx, Tx};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use whit_machine::{Graph, explore};
-use whit_sqlite::rusqlite::{params_from_iter, types::Value};
-use whit_sqlite::{Config, Database, Error, Session};
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
 const KEYS: [&str; 2] = ["a", "b"];
@@ -100,20 +100,124 @@ enum Await {
     Pull,
 }
 
-struct World {
-    rows: Vec<Vec<Value>>,
-    seq: i64,
+/// A store whose outbox the model can copy and put back.
+trait Rewind: Store + Sized {
+    type Saved: Clone + Default;
+    fn open(dir: &std::path::Path) -> Self;
+    fn save(&self) -> Self::Saved;
+    fn restore(&self, saved: &Self::Saved);
+    /// Each row as its `seq`, its target, and everything that decides its
+    /// future. The numbers a row happened to get are left out of the last.
+    fn rows(saved: &Self::Saved) -> Vec<(i64, String, String)>;
+}
+
+impl Rewind for Memory {
+    type Saved = Rows;
+    fn open(_: &std::path::Path) -> Self {
+        Self::default()
+    }
+    fn save(&self) -> Rows {
+        self.rows()
+    }
+    fn restore(&self, saved: &Rows) {
+        self.set_rows(saved.clone());
+    }
+    fn rows(saved: &Rows) -> Vec<(i64, String, String)> {
+        let row = |(seq, row): (&i64, &crate::memory::Stored)| {
+            let entry = &row.entry;
+            let rest = (entry.revision, &entry.owner, &entry.frozen, entry.immutable);
+            let future = format!("{:?}", (&row.target, rest, &row.checkpoint));
+            (*seq, format!("{:?}", row.target), future)
+        };
+        saved.outbox.iter().map(row).collect()
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use super::Rewind;
+    use crate::SCHEMA;
+    use whit_sqlite::rusqlite::{params_from_iter, types::Value};
+    use whit_sqlite::{Config, Database};
+
+    impl Rewind for Database {
+        type Saved = (Vec<Vec<Value>>, i64);
+
+        fn open(dir: &std::path::Path) -> Self {
+            let config = Config {
+                readers: 1,
+                ..Config::default()
+            };
+            Database::open(dir.join("model.db"), config, &[SCHEMA]).unwrap()
+        }
+
+        fn save(&self) -> Self::Saved {
+            self.read(|tx| {
+                let rows = tx.query(
+                    "SELECT seq,queue,target,revision,owner,frozen,payload,immutable,
+                            payload_version,checkpoint,checkpoint_version
+                     FROM sync_outbox ORDER BY seq",
+                    [],
+                    |r| (0..11).map(|i| r.get::<_, Value>(i)).collect(),
+                )?;
+                let seq = tx.one(
+                    "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='sync_outbox'), 0)",
+                    [],
+                    |r| r.get(0),
+                )?;
+                Ok((rows, seq))
+            })
+            .unwrap()
+        }
+
+        fn restore(&self, (rows, seq): &Self::Saved) {
+            self.write(|tx| {
+                tx.execute("DELETE FROM sync_outbox", [])?;
+                tx.execute("DELETE FROM sqlite_sequence WHERE name='sync_outbox'", [])?;
+                for row in rows {
+                    tx.execute(
+                        "INSERT INTO sync_outbox(seq,queue,target,revision,owner,frozen,payload,
+                            immutable,payload_version,checkpoint,checkpoint_version)
+                         VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
+                        params_from_iter(row.iter()),
+                    )?;
+                }
+                if *seq > 0 {
+                    tx.execute(
+                        "INSERT INTO sqlite_sequence(name,seq) VALUES('sync_outbox',?1)",
+                        [seq],
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        fn rows((rows, _): &Self::Saved) -> Vec<(i64, String, String)> {
+            let row = |r: &Vec<Value>| {
+                let Value::Integer(seq) = r[0] else {
+                    panic!("seq is an integer");
+                };
+                (seq, format!("{:?}", r[2]), format!("{:?}", &r[2..]))
+            };
+            rows.iter().map(row).collect()
+        }
+    }
+}
+
+struct World<S: Rewind> {
+    saved: S::Saved,
     driver: Driver,
     runner: Runner,
     clock: Arc<AtomicU64>,
     history: History,
     budget: Budget,
-    job: Option<Paused>,
+    job: Option<Paused<S>>,
 }
 
 /// A job waiting at `waiting`, after `actions` since the state in `start`.
-struct Paused {
-    start: Box<World>,
+struct Paused<S: Rewind> {
+    start: Box<World<S>>,
     actions: Vec<Action>,
     waiting: Await,
 }
@@ -141,36 +245,36 @@ fn backoff() -> Backoff {
 
 struct Remote;
 
-impl Push<String, String> for Remote {
-    type Error = Error;
+impl<B: Backend> Push<B, String, String> for Remote {
+    type Error = B::Error;
     type Reply = Reply;
 
     fn owner(&self) -> &str {
         "user"
     }
 
-    fn prepare(&self, _: &Session<'_>, key: &String) -> Result<Prepare<String>, Error> {
+    fn prepare(&self, _: &B::Tx<'_>, key: &String) -> Result<Prepare<String>, B::Error> {
         Ok(Prepare::Ready(key.clone()))
     }
 
     fn apply(
         &self,
-        _: &Session<'_>,
+        _: &B::Tx<'_>,
         _: &String,
         _: &String,
         reply: Reply,
         _: Revision,
-    ) -> Result<Decision<Error>, Error> {
+    ) -> Result<Decision<B::Error>, B::Error> {
         Ok(match reply {
             Reply::Done => Decision::Done,
             Reply::Retry => Decision::Retry,
-            Reply::Transient | Reply::Outage => Decision::Stop(Error::Invalid("stop")),
+            Reply::Transient | Reply::Outage => Decision::Stop(Error::Invalid("stop").into()),
             Reply::Drop => unreachable!("never settled"),
         })
     }
 }
 
-impl World {
+impl<S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>> World<S> {
     fn new(limits: &Limits) -> Self {
         let ms = Arc::new(AtomicU64::new(0));
         let clock = Arc::new(SimClock {
@@ -181,8 +285,7 @@ impl World {
         // As `Engine::new`: the first job recovers earlier work.
         driver.on_event(Event::Resumed, base());
         Self {
-            rows: Vec::new(),
-            seq: 0,
+            saved: S::Saved::default(),
             driver,
             runner: Runner::with_clock(backoff(), clock),
             clock: ms,
@@ -209,8 +312,7 @@ impl World {
             ms: ms.clone(),
         });
         Self {
-            rows: self.rows.clone(),
-            seq: self.seq,
+            saved: self.saved.clone(),
             driver: self.driver.clone(),
             runner: self.runner.fork(clock),
             clock: ms,
@@ -257,11 +359,10 @@ impl World {
             (sat(outage.failures), rel(outage.until.map(|u| u.0))),
             unauthorized,
         );
+        let stored = S::rows(&self.saved);
         let target = |seq: i64| {
-            self.rows
-                .iter()
-                .find(|r| r[0] == Value::Integer(seq))
-                .map(|r| format!("{:?}", r[2]))
+            let mut rows = stored.iter();
+            rows.find(|row| row.0 == seq).map(|row| row.1.clone())
         };
         let mut retries: Vec<_> = self
             .runner
@@ -281,7 +382,7 @@ impl World {
             })
             .collect();
         retries.sort();
-        let rows: Vec<_> = self.rows.iter().map(|r| format!("{:?}", &r[2..])).collect();
+        let rows: Vec<_> = stored.iter().map(|row| &row.2).collect();
         let mut history = self.history;
         for nb in &mut history.not_before {
             *nb = nb.map(|t| t.saturating_sub(self.ms()));
@@ -293,51 +394,9 @@ impl World {
     }
 }
 
-fn snapshot(db: &Database) -> (Vec<Vec<Value>>, i64) {
-    db.read(|tx| {
-        let rows = tx.query(
-            "SELECT seq,queue,target,revision,owner,frozen,payload,immutable,
-                    payload_version,checkpoint,checkpoint_version
-             FROM sync_outbox ORDER BY seq",
-            [],
-            |r| (0..11).map(|i| r.get::<_, Value>(i)).collect(),
-        )?;
-        let seq = tx.one(
-            "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='sync_outbox'), 0)",
-            [],
-            |r| r.get(0),
-        )?;
-        Ok((rows, seq))
-    })
-    .unwrap()
-}
-
-fn restore(db: &Database, rows: &[Vec<Value>], seq: i64) {
-    db.write(|tx| {
-        tx.execute("DELETE FROM sync_outbox", [])?;
-        tx.execute("DELETE FROM sqlite_sequence WHERE name='sync_outbox'", [])?;
-        for row in rows {
-            tx.execute(
-                "INSERT INTO sync_outbox(seq,queue,target,revision,owner,frozen,payload,
-                    immutable,payload_version,checkpoint,checkpoint_version)
-                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
-                params_from_iter(row.iter()),
-            )?;
-        }
-        if seq > 0 {
-            tx.execute(
-                "INSERT INTO sqlite_sequence(name,seq) VALUES('sync_outbox',?1)",
-                [seq],
-            )?;
-        }
-        Ok(())
-    })
-    .unwrap();
-}
-
 /// What the inputs can change, with or without a running job.
-struct Inputs<'a> {
-    db: &'a Database,
+struct Inputs<'a, S> {
+    db: &'a S,
     driver: &'a mut Driver,
     runner: &'a Runner,
     clock: &'a AtomicU64,
@@ -346,7 +405,7 @@ struct Inputs<'a> {
     running: bool,
 }
 
-impl Inputs<'_> {
+impl<S: Store> Inputs<'_, S> {
     fn now(&self) -> Instant {
         base() + Duration::from_millis(self.clock.load(Ordering::SeqCst))
     }
@@ -356,9 +415,8 @@ impl Inputs<'_> {
         match action {
             Write(k) => {
                 self.budget.writes -= 1;
-                self.db
-                    .write(|tx| NOTES.schedule(tx, KEYS[k].to_string(), "user"))
-                    .unwrap();
+                let write = |tx: &Tx<'_, S>| Ok(NOTES.schedule(tx, KEYS[k].to_string(), "user")?);
+                assert!(self.db.write(write).is_ok());
                 if !h.owed[k] {
                     // A new row: nothing about an earlier one carries over.
                     h.forget(k);
@@ -403,9 +461,12 @@ fn reply_failure(reply: Reply) -> Option<Failure> {
 
 /// Start the job `start` polls for and replay `actions` into it. Returns the
 /// world between jobs once it completes, or the paused job.
-fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> World {
+fn run<S>(start: &World<S>, actions: &[Action], db: &S, limits: &Limits) -> World<S>
+where
+    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+{
     let mut w = start.fork();
-    restore(db, &w.rows, w.seq);
+    db.restore(&w.saved);
     let now = w.now();
     let (job, kind) = match w.driver.poll(now) {
         Next::Push(job) => (job, JobKind::Push),
@@ -454,7 +515,7 @@ fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> Wor
         match next {
             Step::Push(batch) => {
                 let mut pending = NOTES.deliveries(db, &Remote, batch);
-                while let Some(delivery) = pending.next().unwrap() {
+                while let Some(delivery) = pending.next().unwrap_or_else(|_| panic!("scan")) {
                     let k = KEYS.iter().position(|k| k == delivery.request().0).unwrap();
                     let h = &mut *inputs.history;
                     let ms = inputs.clock.load(Ordering::SeqCst);
@@ -508,7 +569,7 @@ fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> Wor
                         failure = Some(StepFailure::Push(f));
                         break 'job None;
                     }
-                    result.unwrap();
+                    assert!(result.is_ok());
                 }
             }
             Step::Pull(_) => {
@@ -528,13 +589,13 @@ fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> Wor
                     }
                     Pulled::Remove(k) => {
                         inputs.budget.removals -= 1;
-                        db.write(|tx| {
-                            tx.execute(
-                                "DELETE FROM sync_outbox WHERE queue='notes' AND target=?1",
-                                [KEYS[k]],
-                            )
-                        })
-                        .unwrap();
+                        let remove = |tx: &Tx<'_, S>| {
+                            if let Some(row) = tx.find("notes", &Target::Text(KEYS[k].into()))? {
+                                tx.remove(row.seq)?;
+                            }
+                            Ok(())
+                        };
+                        assert!(db.write(remove).is_ok());
                         inputs.history.owed[k] = false;
                         inputs.history.forget(k);
                         pulled = true;
@@ -574,15 +635,15 @@ fn run(start: &World, actions: &[Action], db: &Database, limits: &Limits) -> Wor
     h.refresh_owed |= std::mem::take(&mut h.refresh_in_job);
     h.ticks_in_job = 0;
     w.driver.on_event(Event::Completed(job, report), w.now());
-    (w.rows, w.seq) = snapshot(db);
+    w.saved = db.save();
     w.runner = runner;
     w
 }
 
-impl World {
-    fn input(&self, action: Action, db: &Database) -> World {
+impl<S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>> World<S> {
+    fn input(&self, action: Action, db: &S) -> Self {
         let mut w = self.fork();
-        restore(db, &w.rows, w.seq);
+        db.restore(&w.saved);
         Inputs {
             db,
             driver: &mut w.driver,
@@ -593,7 +654,7 @@ impl World {
             running: false,
         }
         .apply(action);
-        (w.rows, w.seq) = snapshot(db);
+        w.saved = db.save();
         w
     }
 
@@ -615,7 +676,7 @@ impl World {
         actions
     }
 
-    fn steps(&self, db: &Database, limits: &Limits) -> Vec<(Action, World)> {
+    fn steps(&self, db: &S, limits: &Limits) -> Vec<(Action, Self)> {
         let mut steps = vec![];
         let Some(paused) = &self.job else {
             for a in self.inputs(limits) {
@@ -675,7 +736,10 @@ struct Key {
     stale_retry: bool,
 }
 
-fn key(w: &World) -> Key {
+fn key<S>(w: &World<S>) -> Key
+where
+    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+{
     let idle_ok = w.job.is_some() || {
         let mut probe = w.driver.clone();
         let owed = w.history.owed.contains(&true) || w.history.refresh_owed;
@@ -688,7 +752,7 @@ fn key(w: &World) -> Key {
             .lock()
             .unwrap()
             .keys()
-            .any(|&(seq, _)| !w.rows.iter().any(|r| r[0] == Value::Integer(seq)));
+            .any(|&(seq, _)| !S::rows(&w.saved).iter().any(|row| row.0 == seq));
     Key {
         stale_retry,
         state: w.key(),
@@ -699,24 +763,19 @@ fn key(w: &World) -> Key {
     }
 }
 
-fn check(name: &str, limits: Limits, state_limit: usize) -> Graph<Key, Action> {
+fn check<S>(name: &str, limits: Limits, state_limit: usize) -> Graph<Key, Action>
+where
+    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+{
     let dir = tempfile::tempdir_in(if std::path::Path::new("/dev/shm").is_dir() {
         "/dev/shm"
     } else {
         "."
     })
     .unwrap();
-    let db = Database::open(
-        dir.path().join("model.db"),
-        Config {
-            readers: 1,
-            ..Config::default()
-        },
-        &[SCHEMA],
-    )
-    .unwrap();
+    let db = S::open(dir.path());
     let started = std::time::Instant::now();
-    let graph = explore(World::new(&limits), state_limit, key, |w| {
+    let graph = explore(World::<S>::new(&limits), state_limit, key, |w| {
         w.steps(&db, &limits)
     });
     println!(
@@ -751,33 +810,56 @@ fn check(name: &str, limits: Limits, state_limit: usize) -> Graph<Key, Action> {
 }
 
 /// Small enough for every test run. Each fault kind appears once.
-#[test]
-fn deliveries_with_the_real_runner() {
-    check(
-        "RunnerDriver",
-        Limits {
-            budget: Budget {
-                writes: 2,
-                faults: 1,
-                pull_faults: 0,
-                removals: 1,
-                refreshes: 1,
-                resumes: 0,
-            },
-            scan_limit: Some(1),
-            ticks_per_job: 1,
+fn small() -> Limits {
+    Limits {
+        budget: Budget {
+            writes: 2,
+            faults: 1,
+            pull_faults: 0,
+            removals: 1,
+            refreshes: 1,
+            resumes: 0,
         },
-        1 << 16,
-    );
+        scan_limit: Some(1),
+        ticks_per_job: 1,
+    }
 }
 
-/// About 100,000 states and two minutes in release: run when changing the
-/// runner, `cargo test --release -p whit-sync --lib runner -- --ignored`.
+/// The size of the small graph over SQLite, explored once per test run.
+#[cfg(feature = "sqlite")]
+fn small_over_sqlite() -> (usize, usize) {
+    static SIZE: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
+    *SIZE.get_or_init(|| {
+        let graph = check::<whit_sqlite::Database>("RunnerDriver", small(), 1 << 16);
+        (graph.len(), graph.edges().count())
+    })
+}
+
+#[cfg(feature = "sqlite")]
 #[test]
-#[ignore = "slow"]
-fn deliveries_with_the_real_runner_and_wider_budgets() {
+fn deliveries_with_the_real_runner() {
+    small_over_sqlite();
+}
+
+/// The outbox decides the same over any store: as many states and
+/// transitions as over SQLite.
+#[test]
+fn deliveries_with_the_real_runner_in_memory() {
+    let graph = check::<Memory>("RunnerDriverMemory", small(), 1 << 16);
+    let size = (graph.len(), graph.edges().count());
+    assert!(size.0 > 1, "nothing was explored");
+    #[cfg(feature = "sqlite")]
+    assert_eq!(size, small_over_sqlite());
+}
+
+/// About 100,000 states and two minutes in release over SQLite: run when
+/// changing the runner, `cargo test --release -p whit-sync --lib runner -- --ignored`.
+fn wide<S>()
+where
+    S: Rewind<Error = <<S as Store>::Backend as Backend>::Error>,
+{
     for scan_limit in [Some(1), None] {
-        check(
+        check::<S>(
             "RunnerDriverWide",
             Limits {
                 budget: Budget {
@@ -794,4 +876,17 @@ fn deliveries_with_the_real_runner_and_wider_budgets() {
             1 << 20,
         );
     }
+}
+
+#[cfg(feature = "sqlite")]
+#[test]
+#[ignore = "slow"]
+fn deliveries_with_the_real_runner_and_wider_budgets() {
+    wide::<whit_sqlite::Database>();
+}
+
+#[test]
+#[ignore = "slow"]
+fn deliveries_with_the_real_runner_and_wider_budgets_in_memory() {
+    wide::<Memory>();
 }
