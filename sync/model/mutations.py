@@ -30,6 +30,16 @@ REFRESH = [
     ("PollContract", "JobKind::Sync => Next::Sync(job)", "JobKind::Sync => Next::Sync(Job(0))"),
 ]
 
+# Faults in the Runner and in the scan of the outbox.
+RUNNER = [
+    ("NotBefore", "            Decision::Retry => self.back_off(queue, id),",
+     "            Decision::Retry => {}", "sync/src/lib.rs"),
+    ("NotBefore", UNSETTLED, "            let _ = (queue, id);", "sync/src/lib.rs"),
+    ("IdleWithWork", UNSETTLED, UNSETTLED + " self.take_alarm(id);", "sync/src/lib.rs"),
+    ("RetryForgotten", "        for id in std::mem::take(&mut self.unseen) {\n"
+     "            batch.forget(id);\n        }",
+     "        self.unseen.clear();", "sync/src/scan.rs"),
+]
 
 SUITES = {
     f"{MODEL}::check_driver": REFRESH,
@@ -56,15 +66,9 @@ SUITES = {
         ("CombinedEvents", "Some(Failure::Outage | Failure::Interrupted)", "Some(Failure::Outage)"),
     ],
     # The real Runner and outbox under the Driver. A fault names its file.
-    f"{MODEL}::runner::deliveries_with_the_real_runner": [
-        ("NotBefore", "            Decision::Retry => self.back_off(queue, id),",
-         "            Decision::Retry => {}", "sync/src/lib.rs"),
-        ("NotBefore", UNSETTLED, "            let _ = (queue, id);", "sync/src/lib.rs"),
-        ("IdleWithWork", UNSETTLED, UNSETTLED + " self.take_alarm(id);", "sync/src/lib.rs"),
-        ("RetryForgotten", "        for id in std::mem::take(&mut self.unseen) {\n"
-         "            batch.forget(id);\n        }",
-         "        self.unseen.clear();", "sync/src/scan.rs"),
-    ],
+    f"{MODEL}::runner::deliveries_with_the_real_runner": RUNNER,
+    # The same faults must show when the store is awaited.
+    f"{MODEL}::runner::deliveries_with_the_real_runner_in_an_awaited_store": RUNNER,
     f"{MODEL}::scenarios::completion_identity": [
         ("CompletionIdentity", "self.running.filter(|r| r.job == job)", "self.running"),
     ],

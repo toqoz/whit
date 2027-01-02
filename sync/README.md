@@ -401,8 +401,189 @@ releasing the last reference to an account on the sync thread, stops it
 after that step without waiting for itself.
 
 Applications with their own async runtime can drive `Driver` and
-`Runner` directly, as in the next section. Then that code is the
-only owner of the runner: do not also start it elsewhere.
+`Runner` directly, as in [Driving sync yourself](#driving-sync-yourself).
+Then that code is the only owner of the runner: do not also start it
+elsewhere.
+
+## Running sync without threads
+
+A Web worker has no thread to block, and its store commits later: a
+transaction of IndexedDB ends as soon as the code waits for anything else.
+For such a host, `AsyncStore` awaits each transaction and `AsyncEngine`
+awaits each step. The decisions are the same code as on a thread.
+
+### Say what a callback reads
+
+`prepare` and `apply` stay synchronous. The store loads what they read
+before it calls them, so they must say what that is. `Declare` does it
+for a `Push`:
+
+- `prepare_needs(key)` covers `prepare`, and `quarantined` for a request
+  that turns out to be unreadable.
+- `apply_needs(key, request, reply)` covers `apply`. The reply is known
+  by then, so a row that only the reply names can be declared, such as
+  the owner of the key that a create returned.
+
+Both return a `Declared`: application data in the store's own terms
+(`AsyncStore::Needs`), and rows of Whit Sync as `Read` values. Whit Sync
+adds the row it delivers. Add `Outbox::row(key)` for each key a callback
+schedules, enqueues or cancels itself.
+
+A callback that reads anything else gets an error, and the store undoes
+the whole transaction even if the callback goes on. The delivery stays
+frozen. What a callback reads cannot depend on another row it reads in
+the same transaction.
+
+`memory::AsyncMemory<V>` is such a store in memory, for tests. Its
+application data is a map from names to values, and a callback declares
+the names.
+
+```rust
+use whit_sync::memory::{AsyncMemory, DeclaredTx};
+use whit_sync::{
+    AsyncStore, Batch, Decision, Declare, Declared, Error, Outbox, Prepare, Push, Revision,
+};
+
+const NOTES: Outbox<i64, String> = Outbox::new("notes");
+
+struct Client;
+
+impl Push<AsyncMemory, i64, String> for Client {
+    type Reply = Option<String>;
+    type Error = Error;
+
+    fn owner(&self) -> &str { "account" }
+
+    fn prepare(&self, tx: &DeclaredTx<'_, String>, id: &i64) -> Result<Prepare<String>, Error> {
+        Ok(match tx.value(&format!("note/{id}"))? {
+            Some(body) => Prepare::Ready(body),
+            None => Prepare::Skip,
+        })
+    }
+
+    // The server answers a create with the key it chose.
+    fn apply(&self, tx: &DeclaredTx<'_, String>, id: &i64, _: &String, created: Option<String>,
+             _: Revision) -> Result<Decision<Error>, Error> {
+        let Some(key) = created else { return Ok(Decision::Retry) };
+        if tx.value(&format!("remote/{key}"))?.is_some() {
+            return Ok(Decision::Park); // Another note already has this key.
+        }
+        tx.set_value(&format!("remote/{key}"), Some(id.to_string()))?;
+        Ok(Decision::Done)
+    }
+}
+
+impl Declare<i64, String, Option<String>> for Client {
+    type Needs = Vec<String>;
+
+    fn prepare_needs(&self, id: &i64) -> Declared<Vec<String>> {
+        Declared::app(vec![format!("note/{id}")])
+    }
+
+    fn apply_needs(&self, _: &i64, _: &String, created: &Option<String>) -> Declared<Vec<String>> {
+        Declared::app(created.iter().map(|key| format!("remote/{key}")).collect())
+    }
+}
+
+async fn push(store: &AsyncMemory, batch: &mut Batch) -> Result<(), Error> {
+    // An edit and its delivery, in one awaited write.
+    let needs = Declared::app(vec!["note/7".to_string()]).and(NOTES.row(&7));
+    store.write(needs, |tx| {
+        tx.set_value("note/7", Some("hello".into()))?;
+        NOTES.schedule(tx, 7, "account")
+    }).await?;
+
+    let mut pending = NOTES.deliveries_async(store, &Client, batch);
+    while let Some(delivery) = pending.next().await? {
+        // Await the transport here. No transaction is open.
+        delivery.settle(Some("K7".into())).await?;
+    }
+    Ok(())
+}
+# fn main() {
+# let (store, mut batch) = (AsyncMemory::default(), Batch::default());
+# {
+# let mut run = std::pin::pin!(push(&store, &mut batch));
+# let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+# while std::future::Future::poll(run.as_mut(), &mut context).is_pending() {}
+# }
+# assert_eq!(batch.sent, 1);
+# }
+```
+
+`Delivery::checkpoint` takes the needs of its closure. `Pull` has
+`position_async`, `completed_async` and `commit_async`.
+
+### Run the engine
+
+`AsyncEngine` owns the `Runner` and the `Driver` as `Engine` does, with
+the same `Options`. `run` is a future for the host's executor.
+`AsyncHandler` has the steps of `Handler`, awaited.
+
+```rust
+use whit_sync::memory::AsyncMemory;
+use whit_sync::{
+    AsyncEngine, AsyncHandler, Batch, Failure, Instant, PullOutcome, Sleep,
+};
+
+struct Notes;
+impl AsyncHandler for Notes {
+    async fn push(&mut self, batch: &mut Batch) -> Result<(), Failure> {
+        // Drain the outboxes with `deliveries_async`, as above.
+        Ok(())
+    }
+    async fn pull(&mut self, batch: &Batch) -> Result<PullOutcome, Failure> {
+        // Fetch, then import with `Pull::commit_async`.
+        Ok(PullOutcome::Committed)
+    }
+}
+
+// On the Web, resolve from `setTimeout`.
+struct Timer;
+impl Sleep for Timer {
+    async fn until(&self, deadline: Instant) {
+        # let _ = deadline;
+        # std::future::pending::<()>().await
+    }
+}
+
+# async fn core() {
+let engine = AsyncEngine::default();
+let handle = engine.handle();
+// The engine hears of each committed write from the first one on.
+let store = AsyncMemory::<String>::default().on_scheduled(engine.waker());
+# let _ = store;
+handle.refresh(); // a pull-to-refresh of some tab
+handle.pause();   // no tab is visible
+handle.resume();  // visible or online again: retry failures now
+engine.run(Timer, Notes).await; // until handle.stop()
+# }
+```
+
+- **Waiting.** The driver answers with a job or a time. The engine waits
+  for that time through `Sleep`, and stops waiting when a request
+  arrives. The future of `Sleep` only has to resolve at the deadline or
+  later.
+- **Time.** `Instant` is `whit_sync::Instant`. It is the standard
+  library's type, except on `wasm32-unknown-unknown`, where the standard
+  clock panics and [web-time](https://docs.rs/web-time) reads the
+  browser's. Replace `Options::clock` to use another source.
+- **One engine.** The runner's exclusion and the deadlines of failed
+  deliveries and jobs live in memory, in the one engine of an account.
+  Keeping a second engine off the same store is the host's task.
+- **A new engine.** Its first job pushes. That sends every request an
+  earlier engine left frozen, exactly as it was frozen, and at once:
+  the deadlines of the earlier engine are gone with it. This is what a
+  new process does on a thread.
+- **Panics.** The engine catches none, since such a host often cannot
+  unwind. After a panic, build a new engine on the same store.
+- **Stopping.** `stop` lets the running step finish and starts no other.
+  Dropping the future of `run` abandons the step where it waits.
+
+The same inputs give the same requests in the same order, and leave the
+same rows, with an awaited store as with a synchronous one. The
+[replay](tests/outbox_replay.rs) and [retry](tests/retries.rs) tests and
+the [Runner model](src/driver/model/runner.rs) check that.
 
 ## Driving sync yourself
 

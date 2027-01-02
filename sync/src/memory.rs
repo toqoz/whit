@@ -1,10 +1,14 @@
 //! The rows in memory, next to application data of type `A`. Nothing is
 //! persisted. Every transaction works on a copy of the whole state, so
 //! this fits tests and small data, not a large store.
-use crate::{Backend, Entry, Error, Frozen, Key, Queued, Store, StoredCheckpoint, SyncTx};
+use crate::{
+    AsyncStore, Backend, Declared, Entry, Error, Frozen, Key, Queued, Read, Store,
+    StoredCheckpoint, SyncTx,
+};
 use std::cell::{Cell, Ref, RefCell, RefMut};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Mutex, PoisonError};
+use std::task::Poll;
 
 /// A row of the queue or of the quarantine.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -295,5 +299,259 @@ impl<A> SyncTx for MemoryTx<A> {
 
     fn scheduled(&self) {
         self.scheduled.set(true);
+    }
+}
+
+/// Rows in memory behind awaited transactions, for tests of code that
+/// will run on a store such as IndexedDB. The application data is a map
+/// from names to values of type `V`, and [`AsyncStore::Needs`] lists the
+/// names a callback reads.
+///
+/// Every transaction waits before it opens and a write waits again before
+/// it reports its commit, so nothing runs in one go. A callback sees only
+/// what was declared, as on a store that has to load its rows first.
+pub struct AsyncMemory<V = String> {
+    memory: Memory<BTreeMap<String, V>>,
+}
+
+impl<V> Default for AsyncMemory<V> {
+    fn default() -> Self {
+        Self {
+            memory: Memory::new(BTreeMap::new()),
+        }
+    }
+}
+
+impl<V> AsyncMemory<V> {
+    /// As [`Memory::on_scheduled`].
+    pub fn on_scheduled(self, handler: impl Fn() + Send + Sync + 'static) -> Self {
+        Self {
+            memory: self.memory.on_scheduled(handler),
+        }
+    }
+
+    /// The same rows without waiting and without declarations, to set up
+    /// and inspect a test.
+    pub fn memory(&self) -> &Memory<BTreeMap<String, V>> {
+        &self.memory
+    }
+}
+
+impl<V: Clone + 'static> Backend for AsyncMemory<V> {
+    type Error = Error;
+    type Tx<'a> = DeclaredTx<'a, V>;
+}
+
+impl<V: Clone + 'static> AsyncStore for AsyncMemory<V> {
+    type Backend = Self;
+    type Error = Error;
+    type Needs = Vec<String>;
+
+    async fn read<T>(
+        &self,
+        rows: Vec<Read>,
+        f: impl FnOnce(&DeclaredTx<'_, V>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        later().await;
+        let needs = Declared { rows, app: vec![] };
+        self.memory.read(|inner| DeclaredTx::run(inner, &needs, f))
+    }
+
+    async fn write<T>(
+        &self,
+        needs: Declared<Vec<String>>,
+        f: impl FnOnce(&DeclaredTx<'_, V>) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        later().await;
+        let result = self.memory.write(|inner| DeclaredTx::run(inner, &needs, f));
+        later().await;
+        result
+    }
+}
+
+/// Pending once. It wakes itself, so any executor polls it again.
+async fn later() {
+    let mut waited = false;
+    std::future::poll_fn(|context| {
+        if std::mem::replace(&mut waited, true) {
+            return Poll::Ready(());
+        }
+        context.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+}
+
+const UNDECLARED: Error = Error::Invalid("undeclared read");
+
+/// A transaction that shows only what was declared for it.
+pub struct DeclaredTx<'a, V> {
+    inner: &'a MemoryTx<BTreeMap<String, V>>,
+    needs: &'a Declared<Vec<String>>,
+    /// Rows a declared read has found. They can be used by their `seq`.
+    found: RefCell<BTreeSet<i64>>,
+    undeclared: Cell<bool>,
+}
+
+impl<'a, V> DeclaredTx<'a, V> {
+    /// A callback that read something undeclared fails, even if it went on.
+    fn run<T>(
+        inner: &'a MemoryTx<BTreeMap<String, V>>,
+        needs: &'a Declared<Vec<String>>,
+        f: impl FnOnce(&Self) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let tx = Self {
+            inner,
+            needs,
+            found: RefCell::default(),
+            undeclared: Cell::new(false),
+        };
+        let result = f(&tx);
+        if tx.undeclared.get() {
+            return Err(UNDECLARED);
+        }
+        result
+    }
+
+    fn declared(&self, declared: bool) -> Result<(), Error> {
+        if declared {
+            return Ok(());
+        }
+        self.undeclared.set(true);
+        Err(UNDECLARED)
+    }
+
+    fn row(&self, seq: i64) -> Result<(), Error> {
+        let declared = self.needs.rows.contains(&Read::Row(seq));
+        self.declared(declared || self.found.borrow().contains(&seq))
+    }
+
+    fn target(&self, queue: &str, target: &Key) -> Result<(), Error> {
+        let declared = |read: &Read| matches!(read, Read::Target { queue: q, target: t } if q == queue && t == target);
+        self.declared(self.needs.rows.iter().any(declared))
+    }
+
+    fn stream(&self, stream: &str) -> Result<(), Error> {
+        let declared = |read: &Read| matches!(read, Read::Position { stream: s } if s == stream);
+        self.declared(self.needs.rows.iter().any(declared))
+    }
+
+    fn name(&self, name: &str) -> Result<(), Error> {
+        self.declared(self.needs.app.iter().any(|declared| declared == name))
+    }
+}
+
+impl<V: Clone> DeclaredTx<'_, V> {
+    /// The application value under a declared name.
+    pub fn value(&self, name: &str) -> Result<Option<V>, Error> {
+        self.name(name)?;
+        Ok(self.inner.app().get(name).cloned())
+    }
+
+    /// Store or remove the application value under a declared name.
+    pub fn set_value(&self, name: &str, value: Option<V>) -> Result<(), Error> {
+        self.name(name)?;
+        let mut app = self.inner.app_mut()?;
+        match value {
+            Some(value) => app.insert(name.into(), value),
+            None => app.remove(name),
+        };
+        Ok(())
+    }
+}
+
+impl<V> SyncTx for DeclaredTx<'_, V> {
+    type Error = Error;
+
+    fn find(&self, queue: &str, target: &Key) -> Result<Option<Entry>, Error> {
+        self.target(queue, target)?;
+        let row = self.inner.find(queue, target)?;
+        if let Some(row) = &row {
+            self.found.borrow_mut().insert(row.seq);
+        }
+        Ok(row)
+    }
+
+    fn get(&self, seq: i64) -> Result<Option<Entry>, Error> {
+        self.row(seq)?;
+        self.inner.get(seq)
+    }
+
+    fn insert(
+        &self,
+        queue: &str,
+        target: &Key,
+        owner: &str,
+        command: Option<(i64, &[u8])>,
+    ) -> Result<(), Error> {
+        self.target(queue, target)?;
+        self.inner.insert(queue, target, owner, command)
+    }
+
+    fn set_revision(&self, seq: i64, revision: i64) -> Result<(), Error> {
+        self.row(seq)?;
+        self.inner.set_revision(seq, revision)
+    }
+
+    fn set_frozen(&self, seq: i64, frozen: Option<&Frozen>) -> Result<(), Error> {
+        self.row(seq)?;
+        self.inner.set_frozen(seq, frozen)
+    }
+
+    fn remove(&self, seq: i64) -> Result<(), Error> {
+        self.row(seq)?;
+        self.inner.remove(seq)
+    }
+
+    fn quarantine(&self, seq: i64) -> Result<(), Error> {
+        self.row(seq)?;
+        self.inner.quarantine(seq)
+    }
+
+    fn last(&self, queue: &str) -> Result<i64, Error> {
+        let declared = |read: &Read| matches!(read, Read::Last { queue: q } if q == queue);
+        self.declared(self.needs.rows.iter().any(declared))?;
+        self.inner.last(queue)
+    }
+
+    fn page(
+        &self,
+        queue: &str,
+        after: i64,
+        through: i64,
+        limit: usize,
+    ) -> Result<Vec<Queued>, Error> {
+        let page = Read::Page {
+            queue: queue.into(),
+            after,
+            through,
+            limit,
+        };
+        self.declared(self.needs.rows.contains(&page))?;
+        self.inner.page(queue, after, through, limit)
+    }
+
+    fn checkpoint(&self, seq: i64) -> Result<StoredCheckpoint, Error> {
+        self.row(seq)?;
+        self.inner.checkpoint(seq)
+    }
+
+    fn set_checkpoint(&self, seq: i64, checkpoint: Option<(i64, &[u8])>) -> Result<(), Error> {
+        self.row(seq)?;
+        self.inner.set_checkpoint(seq, checkpoint)
+    }
+
+    fn position(&self, stream: &str) -> Result<Option<i64>, Error> {
+        self.stream(stream)?;
+        self.inner.position(stream)
+    }
+
+    fn set_position(&self, stream: &str, position: i64) -> Result<(), Error> {
+        self.stream(stream)?;
+        self.inner.set_position(stream, position)
+    }
+
+    fn scheduled(&self) {
+        self.inner.scheduled();
     }
 }

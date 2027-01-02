@@ -189,6 +189,95 @@ pub trait Store {
 /// The transaction type of a [`Store`].
 pub type Tx<'a, S> = <<S as Store>::Backend as Backend>::Tx<'a>;
 
+/// One read of Whit Sync's rows that a transaction is going to make. A
+/// store whose reads are awaited loads these before the callback runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Read {
+    /// The row of a key in a queue, present or not. `schedule`, `enqueue`
+    /// and `cancel_pending` read it, and a row found this way can be read
+    /// and changed by its `seq` in the same transaction.
+    Target { queue: String, target: Key },
+    /// A row by its `seq`, with its checkpoint.
+    Row(i64),
+    /// The largest `seq` of a queue.
+    Last { queue: String },
+    /// One page of a scan.
+    Page {
+        queue: String,
+        after: i64,
+        through: i64,
+        limit: usize,
+    },
+    /// The position of a stream.
+    Position { stream: String },
+}
+
+/// Everything a callback reads, said before its transaction opens: rows
+/// of Whit Sync, and application data in the store's own terms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Declared<N> {
+    pub rows: Vec<Read>,
+    pub app: N,
+}
+
+impl<N> Declared<N> {
+    /// Application data alone.
+    pub fn app(app: N) -> Self {
+        Self {
+            rows: Vec::new(),
+            app,
+        }
+    }
+
+    /// Also a row of Whit Sync, for example the key that the callback
+    /// schedules in another queue.
+    pub fn and(mut self, read: Read) -> Self {
+        self.rows.push(read);
+        self
+    }
+}
+
+/// A store that commits later, such as IndexedDB. No transaction can stay
+/// open across an unrelated wait there, so the callback stays synchronous
+/// and the store loads what it reads first.
+///
+/// A callback that reads anything else gets an error, and the whole
+/// transaction is undone even if the callback goes on.
+pub trait AsyncStore {
+    type Backend: Backend;
+    type Error: From<<Self::Backend as Backend>::Error>;
+    /// The application data a callback reads, in this store's terms.
+    type Needs;
+
+    fn read<T>(
+        &self,
+        rows: Vec<Read>,
+        f: impl FnOnce(&AsyncTx<'_, Self>) -> Result<T, <Self::Backend as Backend>::Error>,
+    ) -> impl Future<Output = Result<T, Self::Error>>;
+
+    /// Resolves once the write is durable, or with the reason it is not.
+    fn write<T>(
+        &self,
+        needs: Declared<Self::Needs>,
+        f: impl FnOnce(&AsyncTx<'_, Self>) -> Result<T, Self::Error>,
+    ) -> impl Future<Output = Result<T, Self::Error>>;
+}
+
+/// The transaction type of an [`AsyncStore`].
+pub type AsyncTx<'a, S> = <<S as AsyncStore>::Backend as Backend>::Tx<'a>;
+
+/// What the callbacks of a [`Push`](crate::Push) read, for a store that
+/// must know before they run. Whit Sync adds the row being delivered.
+pub trait Declare<K, R, Reply> {
+    type Needs;
+    /// For `prepare`, and for `quarantined` if the stored request turns
+    /// out to be unreadable.
+    fn prepare_needs(&self, key: &K) -> Declared<Self::Needs>;
+    /// For `apply`. The reply is known by now, so what it names can be
+    /// declared: a row that a successful create has to look up, for example.
+    fn apply_needs(&self, key: &K, request: &R, reply: &Reply) -> Declared<Self::Needs>;
+}
+
 /// A refusal of Whit Sync in the error type of a host on backend `B`.
 pub(crate) fn invalid<B: Backend, E: From<B::Error>>(message: &'static str) -> E {
     B::Error::from(Error::Invalid(message)).into()

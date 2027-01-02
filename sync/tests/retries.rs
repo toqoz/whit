@@ -3,13 +3,15 @@
 //! the runner's retry bookkeeping is imitated here.
 //!
 //! The simulation knows no storage. It runs on every [`Fixture`]: a SQLite
-//! file and rows in memory.
+//! file and rows in memory. It also runs on a store whose transactions are
+//! awaited, and must take the same path there.
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use whit_sync::memory::{Memory, MemoryTx};
+use whit_sync::memory::{AsyncMemory, DeclaredTx, Memory, MemoryTx};
 use whit_sync::{
-    Backend, Backoff, Decision, Driver, Error, Event, Failure, Key, Next, Outbox, Prepare, Pull,
-    Push, Report, Revision, Runner, Step, StepFailure, Store, SyncTx, Tx,
+    AsyncStore, Backend, Backoff, Batch, Decision, Declare, Declared, Driver, Error, Event,
+    Failure, Key, Next, Outbox, Prepare, Pull, Push, Report, Revision, Runner, Step, StepFailure,
+    Store, SyncTx, Tx,
 };
 
 const NOTES: Outbox<String, String> = Outbox::new("notes");
@@ -97,6 +99,168 @@ mod sqlite {
     }
 }
 
+/// What the simulation does with a store, each call to its end. A store
+/// with awaited transactions is driven until each call resolves.
+trait Lane: Sized {
+    fn open(dir: &tempfile::TempDir) -> Self;
+    fn ack_fault(&self) -> bool;
+    fn set_ack_fault(&self, on: bool);
+    fn schedule(&self, key: String);
+    fn pending(&self) -> usize;
+    /// Commit one pulled range, which can remove the request of `victim`.
+    fn import(&self, from: i64, victim: Option<String>);
+    /// Send every delivery of one push step. `answer` returns the reply
+    /// to the next request and the time of that reply. Returns what was
+    /// sent, and the answer whose settlement failed, which ends the step.
+    fn drain(
+        &self,
+        batch: &mut Batch,
+        answer: &mut dyn FnMut() -> (Answer, Duration),
+    ) -> (Vec<(Duration, String, bool)>, Option<Answer>);
+}
+
+impl<S: Fixture> Lane for S {
+    fn open(dir: &tempfile::TempDir) -> Self {
+        Fixture::open(dir)
+    }
+    fn ack_fault(&self) -> bool {
+        Fixture::ack_fault(self)
+    }
+    fn set_ack_fault(&self, on: bool) {
+        Fixture::set_ack_fault(self, on);
+    }
+    fn schedule(&self, key: String) {
+        let scheduled = |tx: &Tx<'_, S>| NOTES.schedule(tx, key, "user");
+        assert!(self.write(scheduled).is_ok());
+    }
+    fn pending(&self) -> usize {
+        let rows = |tx: &Tx<'_, S>| tx.page("notes", 0, i64::MAX, usize::MAX);
+        self.read(rows).map_or_else(|_| panic!(), |rows| rows.len())
+    }
+    fn import(&self, from: i64, victim: Option<String>) {
+        let imported = FEED.commit(self, from, from + 1, |tx| {
+            if let Some(victim) = victim
+                && let Some(row) = tx.find("notes", &Key::Text(victim))?
+            {
+                tx.remove(row.seq)?;
+            }
+            Ok(())
+        });
+        assert!(imported.is_ok());
+    }
+    fn drain(
+        &self,
+        batch: &mut Batch,
+        answer: &mut dyn FnMut() -> (Answer, Duration),
+    ) -> (Vec<(Duration, String, bool)>, Option<Answer>) {
+        let mut sent = Vec::new();
+        let mut pending = NOTES.deliveries(self, &Remote, batch);
+        while let Some(delivery) = pending.next().unwrap_or_else(|_| panic!()) {
+            let (answer, at) = answer();
+            let key = delivery.request().0.clone();
+            let saved = delivery.settle(answer).is_ok();
+            sent.push((at, key, saved));
+            if !saved {
+                return (sent, Some(answer));
+            }
+        }
+        (sent, None)
+    }
+}
+
+fn block_on<T>(future: impl Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+    }
+}
+
+/// Rows behind awaited transactions. The fault switch is the value "ack".
+struct Awaited(AsyncMemory<bool>);
+
+impl Faults for AsyncMemory<bool> {
+    fn refuses_ack(tx: &DeclaredTx<'_, bool>) -> bool {
+        matches!(tx.value("ack"), Ok(Some(true)))
+    }
+}
+
+/// Only `apply` reads the switch.
+impl Declare<String, String, Answer> for Remote {
+    type Needs = Vec<String>;
+    fn prepare_needs(&self, _: &String) -> Declared<Vec<String>> {
+        Declared::default()
+    }
+    fn apply_needs(&self, _: &String, _: &String, _: &Answer) -> Declared<Vec<String>> {
+        Declared::app(vec!["ack".into()])
+    }
+}
+
+impl Lane for Awaited {
+    fn open(_: &tempfile::TempDir) -> Self {
+        Self(AsyncMemory::default())
+    }
+    fn ack_fault(&self) -> bool {
+        let read = self.0.memory().read(|tx| Ok(tx.app().get("ack").copied()));
+        read == Ok(Some(true))
+    }
+    fn set_ack_fault(&self, on: bool) {
+        let needs = Declared::app(vec!["ack".into()]);
+        let set = self.0.write(needs, |tx| tx.set_value("ack", Some(on)));
+        assert!(block_on(set).is_ok());
+    }
+    fn schedule(&self, key: String) {
+        let needs = Declared::default().and(NOTES.row(&key));
+        let scheduled = self.0.write(needs, |tx| NOTES.schedule(tx, key, "user"));
+        assert!(block_on(scheduled).is_ok());
+    }
+    fn pending(&self) -> usize {
+        let rows = self
+            .0
+            .memory()
+            .read(|tx| tx.page("notes", 0, i64::MAX, usize::MAX));
+        rows.map_or_else(|_| panic!(), |rows| rows.len())
+    }
+    fn import(&self, from: i64, victim: Option<String>) {
+        // The import says which request it may remove before it opens.
+        let mut needs = Declared::default();
+        if let Some(victim) = &victim {
+            needs = needs.and(NOTES.row(victim));
+        }
+        let imported = FEED.commit_async(&self.0, from, from + 1, needs, |tx| {
+            if let Some(victim) = victim
+                && let Some(row) = tx.find("notes", &Key::Text(victim))?
+            {
+                tx.remove(row.seq)?;
+            }
+            Ok(())
+        });
+        assert!(block_on(imported).is_ok());
+    }
+    fn drain(
+        &self,
+        batch: &mut Batch,
+        answer: &mut dyn FnMut() -> (Answer, Duration),
+    ) -> (Vec<(Duration, String, bool)>, Option<Answer>) {
+        block_on(async {
+            let mut sent = Vec::new();
+            let mut pending = NOTES.deliveries_async(&self.0, &Remote, batch);
+            while let Some(delivery) = pending.next().await.unwrap_or_else(|_| panic!()) {
+                let (answer, at) = answer();
+                let key = delivery.request().0.clone();
+                let saved = delivery.settle(answer).await.is_ok();
+                sent.push((at, key, saved));
+                if !saved {
+                    return (sent, Some(answer));
+                }
+            }
+            (sent, None)
+        })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 enum Answer {
     Done,
@@ -167,7 +331,7 @@ struct World<S> {
     hold_pulls: bool,
 }
 
-impl<S: Fixture> World<S> {
+impl<S: Lane> World<S> {
     fn new(dir: &tempfile::TempDir, seed: u64) -> Self {
         let start = Instant::now();
         let clock = Arc::new(Mutex::new(start));
@@ -211,10 +375,7 @@ impl<S: Fixture> World<S> {
     }
 
     fn pending(&self) -> usize {
-        let rows = |tx: &Tx<'_, S>| tx.page("notes", 0, i64::MAX, usize::MAX);
-        self.db
-            .read(rows)
-            .map_or_else(|_| panic!(), |rows| rows.len())
+        self.db.pending()
     }
 
     /// Something outside the sync loop happens.
@@ -248,8 +409,7 @@ impl<S: Fixture> World<S> {
     }
 
     fn schedule(&self, key: String) {
-        let scheduled = |tx: &Tx<'_, S>| NOTES.schedule(tx, key, "user");
-        assert!(self.db.write(scheduled).is_ok());
+        self.db.schedule(key);
     }
 
     /// The pull imports a remote deletion of a request, frozen or not.
@@ -265,13 +425,7 @@ impl<S: Fixture> World<S> {
         if ack_fault {
             self.db.set_ack_fault(false);
         }
-        let imported = FEED.commit(&*self.db, from, from + 1, |tx| {
-            if remove && let Some(row) = tx.find("notes", &Key::Text(victim))? {
-                tx.remove(row.seq)?;
-            }
-            Ok(())
-        });
-        assert!(imported.is_ok());
+        self.db.import(from, remove.then_some(victim));
         if ack_fault {
             self.db.set_ack_fault(true);
         }
@@ -311,23 +465,21 @@ impl<S: Fixture> World<S> {
             match step {
                 None => break,
                 Some(Step::Push(batch)) => {
-                    let mut pending = NOTES.deliveries(&*db, &Remote, batch);
-                    while let Some(delivery) = pending.next().unwrap_or_else(|_| panic!()) {
+                    let mut answer = || {
                         let took = SECOND * self.rng.below(2) as u32;
                         self.advance(took);
-                        let answer = self.answer();
-                        let key = delivery.request().0.clone();
-                        let saved = delivery.settle(answer);
-                        self.sent.push((self.elapsed(), key, saved.is_ok()));
-                        if saved.is_err() {
-                            let f = match answer {
-                                Answer::Stop(f) => f,
-                                // The acknowledgement rolled back.
-                                _ => Failure::Transient,
-                            };
-                            failure = Some(StepFailure::Push(f));
-                            break 'steps;
-                        }
+                        (self.answer(), self.elapsed())
+                    };
+                    let (sent, failed) = db.drain(batch, &mut answer);
+                    self.sent.extend(sent);
+                    if let Some(answer) = failed {
+                        let f = match answer {
+                            Answer::Stop(f) => f,
+                            // The acknowledgement rolled back.
+                            _ => Failure::Transient,
+                        };
+                        failure = Some(StepFailure::Push(f));
+                        break 'steps;
                     }
                 }
                 Some(Step::Pull(_)) => {
@@ -366,7 +518,7 @@ impl<S: Fixture> World<S> {
     }
 }
 
-fn simulate<S: Fixture>(seed: u64) -> Vec<(Duration, String, bool)> {
+fn simulate<S: Lane>(seed: u64) -> Vec<(Duration, String, bool)> {
     let dir = tempfile::tempdir().unwrap();
     let mut world = World::<S>::new(&dir, seed);
     world.event(Event::Resumed);
@@ -432,7 +584,7 @@ fn simulate<S: Fixture>(seed: u64) -> Vec<(Duration, String, bool)> {
     world.sent
 }
 
-fn random_faults_with_the_real_runner_still_deliver_everything<S: Fixture>() {
+fn random_faults_with_the_real_runner_still_deliver_everything<S: Lane>() {
     // Each seed is independent and mostly waits on its store.
     const THREADS: u64 = 4;
     std::thread::scope(|scope| {
@@ -455,6 +607,29 @@ fn random_faults_in_memory() {
 #[test]
 fn random_faults_in_sqlite() {
     random_faults_with_the_real_runner_still_deliver_everything::<whit_sqlite::Database>();
+}
+
+#[test]
+fn random_faults_in_an_awaited_store() {
+    random_faults_with_the_real_runner_still_deliver_everything::<Awaited>();
+}
+
+/// Awaiting the store changes nothing: every seed sends the same requests
+/// at the same times and saves the same replies as without.
+#[test]
+fn an_awaited_store_sends_the_same_requests() {
+    for seed in 0..100 {
+        let awaited = simulate::<Awaited>(seed);
+        assert!(
+            awaited.len() > 10,
+            "seed {seed}: only {} requests",
+            awaited.len()
+        );
+        assert!(
+            awaited == simulate::<Memory<bool>>(seed),
+            "seed {seed}: the stores took different paths"
+        );
+    }
 }
 
 /// The decisions do not depend on the store: the same seed sends the same
