@@ -574,11 +574,22 @@ engine.run(Timer, Notes).await; // until handle.stop()
 - **A new engine.** Its first job pushes. That sends every request an
   earlier engine left frozen, exactly as it was frozen, and at once:
   the deadlines of the earlier engine are gone with it. This is what a
-  new process does on a thread.
+  new process does on a thread. A store that outlives its engine still
+  tells the old one of new work, which ignores it. Give the store the
+  new engine's waker, with `notify` on the stores in `memory`.
 - **Panics.** The engine catches none, since such a host often cannot
   unwind. After a panic, build a new engine on the same store.
 - **Stopping.** `stop` lets the running step finish and starts no other.
-  Dropping the future of `run` abandons the step where it waits.
+  Dropping the future of `run` abandons the step where it waits. The
+  handles then report no job and ignore requests.
+- **Giving up a wait.** A host can drop any future of this path where
+  it waits, for example for a timeout. A dropped `next` loses no
+  request: call `next` again and the scan goes on where it was, also if
+  the store had already frozen a request for it. A run that ends
+  instead reports `Batch::exhausted`, so the driver starts another. A
+  dropped `settle` or `checkpoint` may or may not have been saved. The
+  request stays frozen and is sent again after a backoff, as an
+  unsettled delivery is. A request is never frozen twice.
 
 The same inputs give the same requests in the same order, and leave the
 same rows, with an awaited store as with a synchronous one. The

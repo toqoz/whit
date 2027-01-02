@@ -6,8 +6,8 @@
 use super::diagnostics;
 use super::storage::AsyncTx;
 use super::{
-    Ask, AsyncStore, Backend, Batch, Declare, Declared, Delivery, Outbox, OutboxKey, Pull, Push,
-    Read, Reserved, Scan, SyncTx, decode_checkpoint, encode_checkpoint, invalid, scan,
+    Ask, AsyncStore, Attempt, Backend, Batch, Declare, Declared, Delivery, Outbox, OutboxKey, Pull,
+    Push, Read, Reserved, Scan, SyncTx, decode_checkpoint, encode_checkpoint, invalid, scan,
     store_checkpoint, stored_checkpoint,
 };
 use serde::{Serialize, de::DeserializeOwned};
@@ -63,12 +63,44 @@ where
     P: Push<S::Backend, K, R, Error = S::Error> + Declare<K, R, P::Reply, Needs = S::Needs>,
 {
     /// The returned delivery borrows this scan until settled or dropped.
+    ///
+    /// The caller can drop this future while it waits. Nothing is lost
+    /// by that: the next call goes on where this one was, and a run that
+    /// ends without another call reports that it left work behind, as
+    /// [`Batch::exhausted`] does for a scan budget.
     pub async fn next(&mut self) -> Result<Option<Delivery<'_, Self, K, R>>, S::Error> {
         // A span is entered for each synchronous part only, never across
         // a wait.
         #[cfg(feature = "tracing")]
         let phase = self.batch.span();
-        self.batch.back_off_unsettled();
+        // After a caller gave up on a reservation, the row it was for is
+        // not a failed delivery: this call asks for it again.
+        if !self.scan.interrupted() {
+            self.batch.back_off_unsettled();
+        }
+        // True for as long as the scan is under way. It stays true if the
+        // caller gives up before the scan has an answer.
+        self.batch.interrupted = true;
+        let found = self.find().await;
+        self.batch.interrupted = false;
+        let Some((key, attempt)) = found? else {
+            return Ok(None);
+        };
+        #[cfg(feature = "tracing")]
+        let _entered = phase.enter();
+        Ok(Some(Delivery {
+            #[cfg(feature = "tracing")]
+            trace: diagnostics::Attempt::new(),
+            pending: self,
+            key,
+            attempt,
+        }))
+    }
+
+    /// The next request to send, frozen in the store.
+    async fn find(&mut self) -> Result<Option<(K, Attempt<R>)>, S::Error> {
+        #[cfg(feature = "tracing")]
+        let phase = self.batch.span();
         let name = self.queue.name;
         loop {
             match self.scan.ask(self.batch) {
@@ -92,22 +124,23 @@ where
                         return Ok(None);
                     }
                 }
-                Ask::Reserve { id, key } => {
-                    let needs = self.push.prepare_needs(&key).and(self.queue.row(&key));
-                    let reserve = |tx: &AsyncTx<'_, S>| self.queue.reserve(tx, &key, self.push);
-                    let outcome = self.store.write(needs, reserve).await?;
+                Ask::Reserve => {
+                    let key = self.scan.reserving();
+                    let needs = self.push.prepare_needs(key).and(self.queue.row(key));
+                    let reserve = |tx: &AsyncTx<'_, S>| self.queue.reserve(tx, key, self.push);
+                    // If the caller gives up here, the scan still knows
+                    // the row and asks for it again.
+                    let outcome = match self.store.write(needs, reserve).await {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            self.scan.refused(self.batch);
+                            return Err(error);
+                        }
+                    };
                     #[cfg(feature = "tracing")]
                     let _entered = phase.enter();
-                    match self.scan.reserved(self.batch, id, outcome) {
-                        Reserved::Deliver(attempt) => {
-                            return Ok(Some(Delivery {
-                                #[cfg(feature = "tracing")]
-                                trace: diagnostics::Attempt::new(),
-                                pending: self,
-                                key,
-                                attempt,
-                            }));
-                        }
+                    match self.scan.reserved(self.batch, outcome) {
+                        Reserved::Deliver(key, attempt) => return Ok(Some((key, attempt))),
                         // A panic here is not caught: the host rebuilds
                         // its core, and the next one replays the queue.
                         Reserved::Rejected(reason) => self.push.on_prepare_rejected(reason),

@@ -424,12 +424,20 @@ where
                         return Ok(None);
                     }
                 }
-                Ask::Reserve { id, key } => {
+                Ask::Reserve => {
+                    let key = self.scan.reserving();
                     let outcome = self
                         .store
-                        .write(|tx| self.queue.reserve(tx, &key, self.push))?;
-                    match self.scan.reserved(self.batch, id, outcome) {
-                        Reserved::Deliver(attempt) => {
+                        .write(|tx| self.queue.reserve(tx, key, self.push));
+                    let outcome = match outcome {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            self.scan.refused(self.batch);
+                            return Err(error);
+                        }
+                    };
+                    match self.scan.reserved(self.batch, outcome) {
+                        Reserved::Deliver(key, attempt) => {
                             return Ok(Some(Delivery {
                                 #[cfg(feature = "tracing")]
                                 trace: diagnostics::Attempt::new(),
@@ -587,6 +595,8 @@ pub struct Batch {
     scan_limit: Option<u32>,
     scans: HashMap<&'static str, u32>,
     exhausted: bool,
+    /// An awaited scan was under way when its caller gave up.
+    interrupted: bool,
     clock: Option<Deadlines>,
 }
 
@@ -612,10 +622,11 @@ struct Deadlines {
 }
 
 impl Batch {
-    /// A scan or concurrent wake was deferred by the budget. Schedule a
-    /// fresh run after the driver finishes. This does not guarantee backlog.
+    /// A scan or concurrent wake was deferred by the budget, or the
+    /// caller of an awaited scan gave up while it was under way. Schedule
+    /// a fresh run after the driver finishes. This does not guarantee backlog.
     pub fn exhausted(&self) -> bool {
-        self.exhausted
+        self.exhausted || self.interrupted
     }
 
     /// The earliest alarm the runner holds for a failed delivery,

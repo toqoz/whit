@@ -15,6 +15,9 @@ pub(crate) const PAGE: usize = 64;
 pub(crate) struct Scan<K> {
     queue: &'static str,
     work: std::vec::IntoIter<(i64, K, i64)>,
+    /// The row whose reservation was asked for and not yet reported. A
+    /// caller that gave up in between is asked for it again.
+    reserving: Option<(i64, K, i64)>,
     after: i64,
     through: i64,
     /// The boundary of the round that is starting has been read.
@@ -26,21 +29,22 @@ pub(crate) struct Scan<K> {
 }
 
 /// The storage access a scan needs next.
-pub(crate) enum Ask<K> {
+pub(crate) enum Ask {
     /// Read the queue's last `seq`, then call [`Scan::bounded`].
     Boundary,
     /// Read this page, then call [`Scan::paged`].
     Page { after: i64, through: i64 },
-    /// Reserve `key` in a write, then call [`Scan::reserved`] with `id`.
-    Reserve { id: (i64, i64), key: K },
+    /// Reserve [`Scan::reserving`] in a write, then call
+    /// [`Scan::reserved`], or [`Scan::refused`] if the write failed.
+    Reserve,
     /// Nothing more in this run.
     Done,
 }
 
 /// What a committed reservation means for the caller.
-pub(crate) enum Reserved<R> {
-    /// Hand this request to the transport.
-    Deliver(Attempt<R>),
+pub(crate) enum Reserved<K, R> {
+    /// Hand this request for this key to the transport.
+    Deliver(K, Attempt<R>),
     /// Tell `Push::on_prepare_rejected`, then ask again.
     Rejected(&'static str),
     /// Ask again.
@@ -52,6 +56,7 @@ impl<K: OutboxKey> Scan<K> {
         Self {
             queue,
             work: Vec::new().into_iter(),
+            reserving: None,
             after: 0,
             through: 0,
             bounded: false,
@@ -60,15 +65,35 @@ impl<K: OutboxKey> Scan<K> {
         }
     }
 
-    pub(crate) fn ask(&mut self, batch: &mut Batch) -> Ask<K> {
+    /// The key to reserve, after [`Ask::Reserve`].
+    pub(crate) fn reserving(&self) -> &K {
+        let (_, key, _) = self
+            .reserving
+            .as_ref()
+            .expect("a reservation was asked for");
+        key
+    }
+
+    /// Whether a reservation was asked for and never reported, because
+    /// its caller gave up while the store worked.
+    pub(crate) fn interrupted(&self) -> bool {
+        self.reserving.is_some()
+    }
+
+    pub(crate) fn ask(&mut self, batch: &mut Batch) -> Ask {
+        if self.reserving.is_some() {
+            return Ask::Reserve;
+        }
         for (seq, key, revision) in self.work.by_ref() {
             if batch.blocked.contains(&(seq, revision)) || batch.deferred(seq, revision) {
                 continue;
             }
-            return Ask::Reserve {
-                id: (seq, revision),
-                key,
-            };
+            // The store may freeze this row without the caller ever
+            // hearing of it. Until the result is known, the row counts
+            // as handed out: a run that goes on without it retries it.
+            batch.unsettled = Some((self.queue, (seq, revision)));
+            self.reserving = Some((seq, key, revision));
+            return Ask::Reserve;
         }
         // Freeze the scan boundary too: a busy producer can keep adding
         // new keys while the transport is suspended.
@@ -123,12 +148,21 @@ impl<K: OutboxKey> Scan<K> {
         }
     }
 
+    /// The write of a reservation failed, and nothing of it is stored.
+    /// The scan goes on with the next row, as it always did.
+    pub(crate) fn refused(&mut self, batch: &mut Batch) {
+        self.reserving = None;
+        batch.unsettled = None;
+    }
+
     pub(crate) fn reserved<R>(
         &mut self,
         batch: &mut Batch,
-        id: (i64, i64),
         outcome: Reservation<R>,
-    ) -> Reserved<R> {
+    ) -> Reserved<K, R> {
+        let (seq, key, revision) = self.reserving.take().expect("a reservation was asked for");
+        let id = (seq, revision);
+        batch.unsettled = None;
         let attempt = match outcome {
             Reservation::Ready(attempt) => attempt,
             Reservation::Skipped => {
@@ -173,6 +207,6 @@ impl<K: OutboxKey> Scan<K> {
         // This attempt is what the delivery's alarm was for.
         batch.take_alarm(id);
         batch.unsettled = Some((self.queue, id));
-        Reserved::Deliver(attempt)
+        Reserved::Deliver(key, attempt)
     }
 }
