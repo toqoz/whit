@@ -4,7 +4,8 @@ import WhitQuery
 
 /// A field over a hand-written model that another screen changes one second
 /// after the text first ends with `after`, which an IME test types and leaves
-/// unconfirmed. The log has each step in order.
+/// unconfirmed. The log has each step in order. After the change it appears
+/// only at the end, as each line would draw the field once more.
 struct NoteFieldDemo: View {
     struct Setup {
         /// EditBinding, or a plain binding to compare.
@@ -74,6 +75,7 @@ struct NoteFieldDemo: View {
 private final class NoteDraft {
     var text = "" { didSet { note("model \(text)") } }
     private(set) var log: [String] = []
+    @ObservationIgnored private var steps: [String] = []
     @ObservationIgnored var setup: NoteFieldDemo.Setup?
     @ObservationIgnored private var busy = false
     @ObservationIgnored private var started = false
@@ -123,6 +125,7 @@ private final class NoteDraft {
 
     private func note(_ event: String) {
         print("NoteField", event)
-        log.append(event)
+        steps.append(event)
+        if !started || event == "done" { log = steps }
     }
 }

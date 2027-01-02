@@ -9,6 +9,8 @@ public final class FieldText {
     public private(set) var shown: Swift.String
     /// Whether an operation of this field has yet to finish or be drawn.
     public var expecting: Swift.Bool { expected != nil }
+    /// Whether edit refused the last input.
+    fileprivate var refused = false
     private var expected: (text: Swift.String, draw: () -> Swift.Bool)?
 
     public init(_ shown: Swift.String = "") { self.shown = shown }
@@ -20,7 +22,8 @@ public final class FieldText {
     public func typed(
         _ text: Swift.String, edit: (_ text: Swift.String, _ from: Swift.String) -> Swift.Bool
     ) -> Swift.Bool {
-        guard edit(text, shown) else { return false }
+        refused = !edit(text, shown)
+        guard !refused else { return false }
         drew(text)
         return true
     }
@@ -73,6 +76,7 @@ public struct EditBinding<Content: SwiftUI.View>: SwiftUI.View {
     private let edit: (Swift.String, Swift.String) -> Swift.Bool
     private let content: (SwiftUI.Binding<Swift.String>) -> Content
     @SwiftUI.State private var field = FieldText()
+    @SwiftUI.State private var redraws = 0
 
     public init(
         _ text: Swift.String,
@@ -87,9 +91,18 @@ public struct EditBinding<Content: SwiftUI.View>: SwiftUI.View {
     public var body: some SwiftUI.View {
         // SwiftUI draws the field from this text before it takes more input.
         let _ = field.drew(text)
+        let _ = redraws
         // A TextEditor reads the binding back right after an edit, before this
         // body runs again. The text from before the edit would end a conversion.
         content(SwiftUI.Binding(get: { field.shown }, set: { field.typed($0, edit: edit) }))
+            // If a change and a refusal come before the next drawing, a
+            // TextField ignores the change in that drawing and keeps the
+            // refused text. It takes the change when it is drawn once more.
+            .onChange(of: text) {
+                guard field.refused else { return }
+                field.refused = false
+                redraws += 1
+            }
     }
 }
 #endif
