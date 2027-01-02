@@ -39,7 +39,18 @@ pub trait AsyncHandler {
 enum Lifecycle {
     Running,
     Paused,
+    /// A stop was asked for. The step in progress finishes, its job is
+    /// reported, and nothing else starts.
+    Stopping,
+    /// The future of `run` has ended or was dropped. Nothing runs.
     Stopped,
+}
+
+impl Lifecycle {
+    /// No further request is taken.
+    fn ending(self) -> bool {
+        matches!(self, Self::Stopping | Self::Stopped)
+    }
 }
 
 enum Todo {
@@ -72,7 +83,7 @@ impl Shared {
     /// outside the lock, since it may poll the engine at once.
     fn request(&self, change: impl FnOnce(&mut State, Instant)) {
         let mut state = self.lock();
-        if state.lifecycle == Lifecycle::Stopped {
+        if state.lifecycle.ending() {
             return;
         }
         change(&mut state, self.options.clock.now());
@@ -88,7 +99,7 @@ impl Shared {
     fn next(&self) -> (Todo, u64) {
         let mut state = self.lock();
         let todo = match state.lifecycle {
-            Lifecycle::Stopped => Todo::End,
+            Lifecycle::Stopping | Lifecycle::Stopped => Todo::End,
             Lifecycle::Paused => Todo::Wait(None),
             Lifecycle::Running => match state.driver.poll(self.options.clock.now()) {
                 Next::Push(job) => Todo::Run(job, JobKind::Push),
@@ -245,7 +256,7 @@ async fn run_job(
             Step::Push(_) => StepFailure::Push,
             Step::Pull(_) => StepFailure::Pull,
         };
-        if shared.lock().lifecycle == Lifecycle::Stopped {
+        if shared.lock().lifecycle.ending() {
             failure = Some(phase(Failure::Interrupted));
             break;
         }
@@ -318,7 +329,12 @@ impl AsyncHandle {
     /// stays frozen and is replayed by the next engine.
     pub fn stop(&self) {
         let mut state = self.0.lock();
-        state.lifecycle = Lifecycle::Stopped;
+        if state.lifecycle.ending() {
+            return;
+        }
+        // The engine is stopped once its future has ended. Until then a
+        // job can still be running, and the handles say so.
+        state.lifecycle = Lifecycle::Stopping;
         state.requests += 1;
         let waiting = state.waiting.take();
         drop(state);
@@ -327,7 +343,10 @@ impl AsyncHandle {
         }
     }
 
-    /// A job is running. Memory-only, for the UI.
+    /// A job is running. Memory-only, for the UI. After [`Self::stop`]
+    /// this stays true until the step in progress has finished and its
+    /// job is reported. It is false once the future of `run` has ended
+    /// or was dropped.
     pub fn is_syncing(&self) -> bool {
         let state = self.0.lock();
         state.lifecycle != Lifecycle::Stopped && state.driver.is_syncing()

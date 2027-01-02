@@ -547,6 +547,36 @@ fn a_stop_runs_no_further_step() {
     assert!(!handle.is_syncing());
 }
 
+/// A stop waits for the step in progress. Until that step has ended and
+/// the job is reported, a handle says that the job runs.
+#[test]
+fn a_stopped_engine_is_syncing_until_its_job_has_ended() {
+    let time = Time::new();
+    let engine = AsyncEngine::new(options(&time));
+    let handle = engine.handle();
+    let world = World::new(&engine);
+    world.write("a");
+    world.wire.hold();
+    let mut running: Running<'_> = pin!(engine.run(time.clone(), world.handler()));
+    assert!(!world.turn(&mut running));
+    assert!(handle.is_syncing());
+
+    handle.stop();
+    assert!(handle.is_syncing());
+    assert!(!world.turn(&mut running));
+    assert!(handle.is_syncing());
+    // A second stop and a request change nothing.
+    handle.stop();
+    handle.refresh();
+    assert!(handle.is_syncing());
+
+    world.wire.release();
+    assert!(world.turn(&mut running));
+    assert!(!handle.is_syncing());
+    assert_eq!(world.seen().last().unwrap(), "end sent=1 retried=0 ok");
+    assert!(world.queued().is_empty());
+}
+
 #[test]
 fn a_new_engine_sends_what_the_last_one_left_frozen() {
     let time = Time::new();
