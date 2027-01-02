@@ -158,15 +158,18 @@ impl Shared {
 /// database, so commit signals reach it from the first write.
 ///
 /// ```
+/// # #[cfg(feature = "sqlite")] mod example {
 /// # use whit_sqlite::{Config, Database};
 /// # use whit_sync::{Engine, OutboxScheduled, SCHEMA};
-/// # fn main() -> whit_sqlite::Result<()> {
+/// # pub fn main() -> whit_sqlite::Result<()> {
 /// # let dir = tempfile::tempdir().unwrap();
 /// let engine = Engine::default();
 /// let db = Database::open(dir.path().join("app.db"), Config::default(), &[SCHEMA])?
 ///     .on_signal::<OutboxScheduled>(engine.waker());
 /// # Ok(())
 /// # }
+/// # }
+/// # fn main() { #[cfg(feature = "sqlite")] example::main().unwrap(); }
 /// ```
 pub struct Engine {
     shared: Arc<Shared>,
@@ -508,15 +511,15 @@ fn work(shared: &Shared, handler: &mut impl Handler) {
 #[cfg(all(test, shuttle))]
 mod shuttle_tests;
 
-#[cfg(all(test, not(shuttle)))]
+#[cfg(all(test, not(shuttle), feature = "sqlite"))]
 mod tests {
     use super::*;
-    use crate::{Decision, Outbox, Prepare, Push, Revision, SCHEMA};
+    use crate::{Decision, Outbox, Prepare, Push, Revision, SCHEMA, Sqlite};
     use whit_sqlite::{Config, Database, Error, Session};
 
     const NOTES: Outbox<String, String> = Outbox::new("notes");
     struct Sink;
-    impl Push<String, String> for Sink {
+    impl Push<Sqlite, String, String> for Sink {
         type Error = Error;
         type Reply = ();
         fn owner(&self) -> &str {

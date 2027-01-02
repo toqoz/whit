@@ -1,5 +1,7 @@
 //! Real threads with short backoffs. Every wait has a generous timeout,
 //! so a regression fails instead of hanging.
+#![cfg(feature = "sqlite")]
+
 use std::{
     sync::{
         Arc, Mutex,
@@ -9,6 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 use whit_sqlite::{Config, Database, Error, Session};
+use whit_sync::Sqlite;
 use whit_sync::{
     Backoff, Batch, Decision, Engine, Failure, Handler, Options, Outbox, OutboxScheduled, Prepare,
     PullOutcome, Push, Revision, SCHEMA, Step, Worker,
@@ -256,7 +259,7 @@ fn no_step_runs_after_the_worker_is_dropped() {
 }
 
 struct Sink(Arc<Mutex<Vec<String>>>);
-impl Push<String, String> for Sink {
+impl Push<Sqlite, String, String> for Sink {
     type Error = Error;
     type Reply = bool;
     fn owner(&self) -> &str {

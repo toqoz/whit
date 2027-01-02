@@ -57,13 +57,13 @@ SUITES = {
     ],
     # The real Runner and outbox under the Driver. A fault names its file.
     f"{MODEL}::runner::deliveries_with_the_real_runner": [
-        ("NotBefore", "            Decision::Retry => batch.back_off(pending.queue.name, id),",
+        ("NotBefore", "            Decision::Retry => self.back_off(queue, id),",
          "            Decision::Retry => {}", "sync/src/lib.rs"),
         ("NotBefore", UNSETTLED, "            let _ = (queue, id);", "sync/src/lib.rs"),
         ("IdleWithWork", UNSETTLED, UNSETTLED + " self.take_alarm(id);", "sync/src/lib.rs"),
-        ("RetryForgotten", "            for id in std::mem::take(&mut self.unseen) {\n"
-         "                self.batch.forget(id);\n            }",
-         "            self.unseen.clear();", "sync/src/lib.rs"),
+        ("RetryForgotten", "        for id in std::mem::take(&mut self.unseen) {\n"
+         "            batch.forget(id);\n        }",
+         "        self.unseen.clear();", "sync/src/scan.rs"),
     ],
     f"{MODEL}::scenarios::completion_identity": [
         ("CompletionIdentity", "self.running.filter(|r| r.job == job)", "self.running"),

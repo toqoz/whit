@@ -1,6 +1,9 @@
 //! Simulated time only: no test here sleeps or reads the clock after setup.
+#![cfg(feature = "sqlite")]
+
 use std::time::{Duration, Instant};
 use whit_sqlite::{Config, Database, Error, Session};
+use whit_sync::Sqlite;
 use whit_sync::{
     Backoff, Decision, Driver, Event, Failure, Job, Next, Outbox, Prepare, Pull, Push, PushReport,
     Report, Revision, Runner, SCHEMA, Step, StepFailure,
@@ -460,7 +463,7 @@ fn backoff_rejects_settings_that_spin_or_overflow() {
 }
 
 struct Sink;
-impl Push<String, String> for Sink {
+impl Push<Sqlite, String, String> for Sink {
     type Error = Error;
     type Reply = bool;
     fn owner(&self) -> &str {
@@ -794,7 +797,7 @@ fn a_retry_deadline_counts_from_its_settlement() {
 }
 
 struct Stopper;
-impl Push<String, String> for Stopper {
+impl Push<Sqlite, String, String> for Stopper {
     type Error = Error;
     type Reply = Option<bool>;
     fn owner(&self) -> &str {

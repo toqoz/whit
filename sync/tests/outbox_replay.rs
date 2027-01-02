@@ -1,17 +1,121 @@
 //! One mutable target, up to three edits (A, B, A), one delivery at a time.
-//! Each branch starts from an independent SQLite file. The editor assigns
+//! Each branch starts from an independent store. The editor assigns
 //! operation IDs even when the newest body equals an earlier body.
+//!
+//! The scenario knows no storage. It runs on every [`Fixture`]: a SQLite
+//! file and rows in memory.
 use std::cell::Cell;
-use whit_sqlite::{Config, Database, Error, Result, Session};
-use whit_sync::{Batch, Decision, Outbox, Prepare, Pull, Push, Revision, SCHEMA};
+use std::sync::Arc;
+use whit_sync::memory::{Memory, MemoryTx};
+use whit_sync::{
+    Backend, Batch, Decision, Error, Key, Outbox, Prepare, Pull, Push, Revision, Store, SyncTx, Tx,
+};
 
 use Action::*;
 
 type Request = (u8, String);
 const NOTES: Outbox<i64, Request> = Outbox::new("notes");
 const FEED: Pull = Pull::new("feed");
-const DOC: &str = "CREATE TABLE doc(edit INTEGER, body TEXT, receipt INTEGER);
-                   INSERT INTO doc VALUES(0, '', 0);";
+
+/// The application's single row next to the outbox.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Doc {
+    edit: u8,
+    body: String,
+    receipt: u8,
+}
+
+/// The application data of the scenario in one kind of storage.
+trait DocBackend: Backend<Error: std::fmt::Display> {
+    fn doc(tx: &Self::Tx<'_>) -> Result<Doc, Self::Error>;
+    fn put(tx: &Self::Tx<'_>, doc: &Doc) -> Result<(), Self::Error>;
+}
+
+/// A store that can be closed and opened again over the same data.
+trait Fixture: Store<Backend: DocBackend, Error = Fault<Self>> + Sized {
+    type Home;
+    fn home() -> Self::Home;
+    fn open(home: &Self::Home) -> Self;
+}
+
+type Fault<S> = <<S as Store>::Backend as Backend>::Error;
+
+impl DocBackend for Memory<Doc> {
+    fn doc(tx: &MemoryTx<Doc>) -> Result<Doc, Error> {
+        Ok(tx.app().clone())
+    }
+    fn put(tx: &MemoryTx<Doc>, doc: &Doc) -> Result<(), Error> {
+        *tx.app_mut()? = doc.clone();
+        Ok(())
+    }
+}
+
+/// Memory does not outlive its owner, so a reopened store shares it.
+struct Shared(Arc<Memory<Doc>>);
+
+impl Store for Shared {
+    type Backend = Memory<Doc>;
+    type Error = Error;
+    fn read<T>(&self, f: impl FnOnce(&MemoryTx<Doc>) -> Result<T, Error>) -> Result<T, Error> {
+        self.0.read(f)
+    }
+    fn write<T>(&self, f: impl FnOnce(&MemoryTx<Doc>) -> Result<T, Error>) -> Result<T, Error> {
+        self.0.write(f)
+    }
+}
+
+impl Fixture for Shared {
+    type Home = Arc<Memory<Doc>>;
+    fn home() -> Self::Home {
+        Arc::default()
+    }
+    fn open(home: &Self::Home) -> Self {
+        Self(home.clone())
+    }
+}
+
+#[cfg(feature = "sqlite")]
+mod sqlite {
+    use super::{Doc, DocBackend, Fixture};
+    use whit_sqlite::{Config, Database, Result, Session};
+    use whit_sync::{SCHEMA, Sqlite};
+
+    const DOC: &str = "CREATE TABLE doc(edit INTEGER, body TEXT, receipt INTEGER);
+                       INSERT INTO doc VALUES(0, '', 0);";
+
+    impl DocBackend for Sqlite {
+        fn doc(tx: &Session<'_>) -> Result<Doc> {
+            tx.one("SELECT edit, body, receipt FROM doc", [], |r| {
+                Ok(Doc {
+                    edit: r.get(0)?,
+                    body: r.get(1)?,
+                    receipt: r.get(2)?,
+                })
+            })
+        }
+        fn put(tx: &Session<'_>, doc: &Doc) -> Result<()> {
+            tx.execute(
+                "UPDATE doc SET edit=?1, body=?2, receipt=?3",
+                (doc.edit, &doc.body, doc.receipt),
+            )?;
+            Ok(())
+        }
+    }
+
+    impl Fixture for Database {
+        type Home = tempfile::TempDir;
+        fn home() -> Self::Home {
+            tempfile::tempdir().unwrap()
+        }
+        fn open(home: &Self::Home) -> Self {
+            let config = Config {
+                readers: 1,
+                ..Config::default()
+            };
+            Database::open(home.path().join("notes"), config, &[SCHEMA, DOC]).unwrap()
+        }
+    }
+}
 
 fn request(edit: u8) -> Request {
     (edit, ["", "A", "B", "A"][edit as usize].into())
@@ -33,28 +137,27 @@ struct Notes {
     applied: Cell<Option<(Request, Revision)>>,
 }
 
-impl Push<i64, Request> for Notes {
-    type Error = Error;
+impl<B: DocBackend> Push<B, i64, Request> for Notes {
+    type Error = B::Error;
     type Reply = Action;
 
     fn owner(&self) -> &str {
         "user"
     }
 
-    fn prepare(&self, tx: &Session<'_>, _: &i64) -> Result<Prepare<Request>> {
-        tx.one("SELECT edit, body FROM doc", [], |row| {
-            Ok(Prepare::Ready((row.get(0)?, row.get(1)?)))
-        })
+    fn prepare(&self, tx: &B::Tx<'_>, _: &i64) -> Result<Prepare<Request>, B::Error> {
+        let doc = B::doc(tx)?;
+        Ok(Prepare::Ready((doc.edit, doc.body)))
     }
 
     fn apply(
         &self,
-        tx: &Session<'_>,
+        tx: &B::Tx<'_>,
         _: &i64,
         sent: &Request,
         reply: Self::Reply,
         revision: Revision,
-    ) -> Result<Decision<Error>> {
+    ) -> Result<Decision<B::Error>, B::Error> {
         assert!(
             self.applied
                 .replace(Some((sent.clone(), revision)))
@@ -65,14 +168,16 @@ impl Push<i64, Request> for Notes {
         }
         // Apply a server echo only to a still-current edit. The receipt
         // and the queue change must both roll back if local storage fails.
+        let mut doc = B::doc(tx)?;
         if revision == Revision::Current && reply != Reject {
-            tx.execute("UPDATE doc SET body=?1", [&sent.1])?;
+            doc.body.clone_from(&sent.1);
         }
-        tx.execute("UPDATE doc SET receipt=?1", [sent.0])?;
+        doc.receipt = sent.0;
+        B::put(tx, &doc)?;
         match reply {
             Ack => Ok(Decision::Done),
             Reject => Ok(Decision::Rejected),
-            Rollback => Err(Error::Invalid("roll back receipt")),
+            Rollback => Err(Error::Invalid("roll back receipt").into()),
             _ => unreachable!(),
         }
     }
@@ -91,12 +196,14 @@ struct State {
 }
 
 impl State {
-    fn edit(&mut self, db: &Database) -> Result<()> {
+    fn edit<S: Fixture>(&mut self, db: &S) -> Result<(), S::Error> {
         self.latest += 1;
         self.row_revision += 1;
-        let (id, body) = request(self.latest);
+        let (edit, body) = request(self.latest);
         NOTES.schedule_with(db, "user", |tx| {
-            tx.execute("UPDATE doc SET edit=?1, body=?2", (id, body))?;
+            let mut doc = S::Backend::doc(tx)?;
+            (doc.edit, doc.body) = (edit, body);
+            S::Backend::put(tx, &doc)?;
             Ok(((), 1))
         })
     }
@@ -115,19 +222,9 @@ impl State {
     }
 }
 
-fn replay(path: &[Action]) -> Result<State> {
-    let dir = tempfile::tempdir().unwrap();
-    let open = || {
-        Database::open(
-            dir.path().join("notes"),
-            Config {
-                readers: 1,
-                ..Config::default()
-            },
-            &[SCHEMA, DOC],
-        )
-    };
-    let mut db = open()?;
+fn replay<S: Fixture>(path: &[Action]) -> Result<State, S::Error> {
+    let home = S::home();
+    let mut db = S::open(&home);
     FEED.commit(&db, 0, 7, |_| Ok(()))?;
     let mut state = State::default();
     let mut actions = path.iter().copied().peekable();
@@ -156,7 +253,7 @@ fn replay(path: &[Action]) -> Result<State> {
             drop(delivery);
             drop(scan);
             drop(db);
-            db = open()?;
+            db = S::open(&home);
             continue;
         }
         let expected = if sent == state.latest {
@@ -171,7 +268,7 @@ fn replay(path: &[Action]) -> Result<State> {
             "{path:?}"
         );
         if reply == Rollback {
-            assert!(matches!(result, Err(Error::Invalid("roll back receipt"))));
+            assert_eq!(result.unwrap_err().to_string(), "roll back receipt");
         } else {
             result?;
             if reply != Retry {
@@ -184,36 +281,37 @@ fn replay(path: &[Action]) -> Result<State> {
         }
     }
 
-    let (edit, body, receipt): (u8, String, u8) = db.read(|tx| {
-        tx.one("SELECT edit, body, receipt FROM doc", [], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-        })
-    })?;
-    assert_eq!((edit, body), request(state.latest), "{path:?}");
-    assert_eq!(receipt, state.settled, "{path:?}");
+    let doc = db.read(|tx| S::Backend::doc(tx))?;
+    assert_eq!((doc.edit, doc.body), request(state.latest), "{path:?}");
+    assert_eq!(doc.receipt, state.settled, "{path:?}");
     assert_eq!(FEED.position(&db)?, 7, "{path:?}");
-    let rows: Vec<(u8, Option<u8>, Option<String>)> = db.read(|tx| {
-        tx.query(
-            "SELECT revision, frozen, payload FROM sync_outbox",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
+    // The only row there can be, as (revision, frozen revision, payload).
+    let rows = db.read(|tx: &Tx<'_, S>| {
+        let queued = tx.page("notes", 0, i64::MAX, usize::MAX)?;
+        let row = tx.find("notes", &Key::Integer(1))?;
+        assert_eq!(queued.len(), usize::from(row.is_some()), "{path:?}");
+        Ok(row.map(|row| {
+            let (frozen, payload) = row
+                .frozen
+                .map(|frozen| (frozen.revision, String::from_utf8(frozen.payload).unwrap()))
+                .unzip();
+            (row.revision, frozen, payload)
+        }))
     })?;
     let expected = (state.latest != state.settled).then(|| {
         let frozen = state
             .frozen
-            .map(|edit| state.row_revision - (state.latest - edit));
+            .map(|edit| i64::from(state.row_revision - (state.latest - edit)));
         let payload = state
             .frozen
             .map(|edit| serde_json::to_string(&request(edit)).unwrap());
-        (state.row_revision, frozen, payload)
+        (i64::from(state.row_revision), frozen, payload)
     });
-    assert_eq!(rows, expected.into_iter().collect::<Vec<_>>(), "{path:?}");
+    assert_eq!(rows, expected, "{path:?}");
     Ok(state)
 }
 
-#[test]
-fn a_reply_only_settles_its_frozen_edit() {
+fn a_reply_only_settles_its_frozen_edit<S: Fixture>() {
     let graph = whit_machine::explore(
         (Vec::new(), State::default()),
         64,
@@ -225,7 +323,7 @@ fn a_reply_only_settles_its_frozen_edit() {
                 .map(|a| {
                     let mut next = path.clone();
                     next.push(a);
-                    let observed = replay(&next).unwrap_or_else(|e| panic!("{next:?}: {e}"));
+                    let observed = replay::<S>(&next).unwrap_or_else(|e| panic!("{next:?}: {e}"));
                     (a, (next, observed))
                 })
                 .collect()
@@ -256,9 +354,8 @@ fn a_reply_only_settles_its_frozen_edit() {
 
 // Reopen, retry and a failed transaction lead to the same abstract state.
 // Also exercise a full recovery without merging those histories.
-#[test]
-fn replay_after_reopen_and_a_rolled_back_receipt() {
-    let state = replay(&[
+fn replay_after_reopen_and_a_rolled_back_receipt<S: Fixture>() {
+    let Ok(state) = replay::<S>(&[
         Edit,
         Send,
         Edit,
@@ -269,8 +366,30 @@ fn replay_after_reopen_and_a_rolled_back_receipt() {
         Ack,
         Send,
         Ack,
-    ])
-    .unwrap();
+    ]) else {
+        panic!("the recovery failed");
+    };
     assert_eq!(state.settled, 2);
     assert!(state.frozen.is_none());
 }
+
+/// The same scenarios on one kind of storage.
+macro_rules! on {
+    ($backend:ident, $store:ty) => {
+        mod $backend {
+            #[test]
+            fn a_reply_only_settles_its_frozen_edit() {
+                super::a_reply_only_settles_its_frozen_edit::<$store>();
+            }
+
+            #[test]
+            fn replay_after_reopen_and_a_rolled_back_receipt() {
+                super::replay_after_reopen_and_a_rolled_back_receipt::<$store>();
+            }
+        }
+    };
+}
+
+on!(in_memory, super::Shared);
+#[cfg(feature = "sqlite")]
+on!(in_sqlite, whit_sqlite::Database);

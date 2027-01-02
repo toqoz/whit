@@ -12,6 +12,11 @@ for manifest in Cargo.toml examples/catalog/Cargo.toml examples/otlp/Cargo.toml;
 done
 cargo test --locked -p whit-tracing --features inspect,ureq
 cargo test --locked -p whit-sync --features tracing
+# Whit Sync without SQLite: its rows in memory, and a target that cannot link SQLite.
+cargo clippy --locked -p whit-sync --no-default-features --all-targets -- -D warnings
+cargo test --locked -p whit-sync --no-default-features
+rustup target add wasm32-unknown-unknown
+cargo check --locked -p whit-sync --no-default-features --target wasm32-unknown-unknown
 cargo run --locked -p whit-build -- doctor --locked --manifest-path examples/catalog/Cargo.toml
 python3 tools/test_build.py
 if [[ -n "${HOST_CHECKS:-}" ]]; then
